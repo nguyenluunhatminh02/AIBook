@@ -1,0 +1,1533 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>TFRecord Raw & Compression</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='3' width='12' height='10' rx='1.5' fill='%231f77b4'/><rect x='4' y='5.5' width='8' height='1.2' fill='%23fff'/><rect x='4' y='7.5' width='6' height='1.2' fill='%23fff'/><rect x='4' y='9.5' width='4' height='1.2' fill='%23fff'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 13.4 về TFRecord Raw & Compression: ghi/đọc binary record, TFRecordWriter, TFRecordDataset, GZIP compression, framing structure (length + crc32 + payload + crc32), 16 bytes overhead per record, compression ratio 54% trên data nhỏ, so sánh plain vs gzip, bài TFRecord chương 13. Hay còn gọi là bài TFRecord binary format, bài GZIP compression, lesson 13.4.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Lesson 13.4 — TFRecord Raw & Compression. Kế thừa token
+   bài 13.x + Tutor Protocol CSS. Layout: 5 khối Theory →
+   Implementation → Experiment → Engineering → Assessment.
+   Lab "Framing & compression": slider N {5,10,20,50,100}
+   → bar chart plain vs gzip, readouts size/framing/ratio;
+   bảng framing breakdown; frame First Principles + Socratic
+   9 tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + bar chart + framing breakdown ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-dot.g { background: var(--c1); }
+.sw-dot.f { background: var(--muted); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* framing bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow .track.framing i { background: var(--muted); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 13.4</span>
+    <span class="name">TFRecord Raw &amp; Compression</span>
+    <span class="file mono">03_tfrecord_raw_and_compression.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 13 · Loading and Preprocessing Data with TensorFlow</span>
+    <h1>TFRecord Raw &amp; Compression</h1>
+    <p class="lead">
+      TFRecord là format <strong>binary sequence</strong> của TensorFlow — mỗi record
+      là một chuỗi byte bất kỳ, đóng khung bằng <strong>length + CRC32</strong> (16 bytes
+      overhead per record). Bài này ghi 5 record "hello TensorFlow" dưới dạng plain và
+      GZIP, đo kích thước thật: <strong>210 bytes → 97 bytes</strong> (giảm 54%).
+    </p>
+    <ul class="chips">
+      <li>TFRecordWriter</li>
+      <li>TFRecordDataset</li>
+      <li>GZIP compression</li>
+      <li>16 bytes framing</li>
+      <li>CRC32 integrity</li>
+      <li>54% reduction</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao cần binary format?</h2>
+    <p class="intro prose">
+      Học theo Chapter 13 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần TFRecord — binary format và compression.
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> CSV giống như gửi từng món quà trong hộp giấy riêng — mỗi hộp có nhãn, khoảng trống, giấy đệm. TFRecord giống như xếp tất cả vào một container — gọn hơn, đọc nhanh hơn, nhưng cần "mục lục" (framing) để biết món nào bắt đầu/kết thúc ở đâu.</p>
+<p><strong>Bài này học gì:</strong> TFRecord binary format — cấu trúc framing (length + CRC32 + payload + CRC32), GZIP compression, và khi nào nên dùng thay vì CSV.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được cấu trúc TFRecord, tự ghi/đọc file, và biết khi nào compression worth it.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+binary = nhị phân (chuỗi byte, không phải text) ·
+record = bản ghi (một đơn vị dữ liệu) ·
+framing = đóng khung (đánh dấu boundaries) ·
+compression = nén (giảm kích thước file).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">CSV đọc chậm khi data lớn (parse text, split commas, convert types). Cần format binary gọn hơn, đọc nhanh hơn, có integrity check. TFRecord là câu trả lời của TensorFlow.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Hiểu TFRecord → biết khi nào chuyển từ CSV sang binary, cách bật GZIP compression, và tại sao mỗi record có 16 bytes overhead (không phải free).</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Dùng CSV/JSON — dễ đọc nhưng chậm (parse text line-by-line). Hoặc pickle — nhanh nhưng không cross-platform, không streaming.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>CSV</em>: parse chậm, không có integrity check, không nén tốt. <em>Pickle</em>: Python-only, security risk. <em>TFRecord</em>: binary, streaming, CRC32 check, GZIP/ZLIB support — nhưng cần serialize/deserialize (thường dùng tf.train.Example).</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">TFRecord binary structure — 16 bytes overhead per record</h3>
+    <div class="fx">
+      <span class="lbl">Mỗi record trong file TFRecord</span>
+      <b>uint64 length</b> (8 bytes) ·
+      <b>uint32 length_crc</b> (4 bytes) ·
+      <b>byte[length] data</b> ·
+      <b>uint32 data_crc</b> (4 bytes)
+    </div>
+    <ul class="vars">
+      <li><strong>Overhead</strong> = 8 + 4 + 4 = <strong>16 bytes per record</strong> — không phụ thuộc payload size</li>
+      <li><strong>CRC32</strong> (Castagnoli) — kiểm tra integrity, phát hiện corruption khi đọc/ghi</li>
+      <li>Bài này: payload ≈ 26 bytes/record ("record-i: hello TensorFlow"), overhead = 16 bytes → <strong>38% overhead</strong> cho record nhỏ</li>
+    </ul>
+
+    <h3 style="margin-top:26px">GZIP compression — giảm 54% trên data nhỏ</h3>
+    <div class="fx">
+      <span class="lbl">Compression ratio = gzip_size / plain_size</span>
+      plain = 210 bytes (5 records × 42 bytes) ·
+      gzip = 97 bytes ·
+      <b>reduction = 53.8%</b>
+    </div>
+    <ul class="vars">
+      <li>GZIP nén tốt khi data có <strong>repetition</strong> — "hello TensorFlow" lặp lại 5 lần → nén hiệu quả</li>
+      <li>Với record lớn (KB-MB), compression ratio thấp hơn (overhead 16 bytes không đáng kể)</li>
+      <li>Trade-off: GZIP chậm hơn plain (CPU cost) — chỉ dùng khi I/O bottleneck, không phải CPU bottleneck</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> TFRecord thường dùng với <code>tf.train.Example</code>
+      (protocol buffer) — serialize dict of features thành bytes, ghi vào TFRecord.
+      Bài này chỉ dùng raw bytes (string) để minh họa framing. Bài 13.5 sẽ dùng Example.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — các con số
+      cho N = 5 (plain 210 bytes, gzip 97 bytes) được
+      <code>03_tfrecord_raw_and_compression.py</code> sinh ra trực tiếp
+      (offline, không tải gì). Các hàng N = 10/20/50/100 trong bảng sizing
+      là kết quả precomputed bằng cùng công thức đóng khung TFRecord
+      (length-prefix + CRC32 + payload + CRC32), browser chỉ render.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter13_loading_preprocessing_tensorflow_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 03_tfrecord_raw_and_compression.py   <span class="dim"># ghi 2 file, đọc lại, in sizes</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_13_4.html</code><span>Trang bạn đang đọc — lab framing & compression</span></li>
+      <li><code>03_tfrecord_raw_and_compression.py</code><span>Script ghi/đọc TFRecord</span></li>
+      <li><code>data/tfrecord_demo/plain.tfrecord</code><span>210 bytes — 5 records plain</span></li>
+      <li><code>data/tfrecord_demo/compressed.tfrecord.gz</code><span>97 bytes — 5 records GZIP</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">write_records() — ghi TFRecord với optional compression</h3>
+    <div class="snippet">
+      <header>03_tfrecord_raw_and_compression.py · write_records() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">write_records</span>(path: Path, compression: str | <span class="tok-k">None</span> = <span class="tok-k">None</span>) -> <span class="tok-k">None</span>:
+    options = tf.io.TFRecordOptions(compression_type=compression) <span class="tok-k">if</span> compression <span class="tok-k">else</span> <span class="tok-k">None</span>
+    <span class="tok-k">with</span> tf.io.TFRecordWriter(str(path), options=options) <span class="tok-k">as</span> writer:
+        <span class="tok-k">for</span> i <span class="tok-k">in</span> range(<span class="tok-n">5</span>):
+            writer.write(f<span class="tok-s">"record-{i}: hello TensorFlow"</span>.encode(<span class="tok-s">"utf-8"</span>))</pre>
+      <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+        <code>TFRecordOptions(compression_type="GZIP")</code> bật GZIP compression.
+        Mặc định <code>compression_type=None</code> (plain, không nén).
+      </p>
+    </div>
+
+    <h3 style="margin-top:26px">read_records() — đọc TFRecord với compression matching</h3>
+    <div class="snippet">
+      <header>03_tfrecord_raw_and_compression.py · read_records() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">read_records</span>(path: Path, compression: str | <span class="tok-k">None</span> = <span class="tok-k">None</span>) -> <span class="tok-k">None</span>:
+    dataset = tf.data.TFRecordDataset([str(path)], compression_type=compression <span class="tok-k">or</span> <span class="tok-s">""</span>)
+    <span class="tok-k">for</span> record <span class="tok-k">in</span> dataset:
+        print(record.numpy().decode(<span class="tok-s">"utf-8"</span>))</pre>
+      <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+        <code>compression_type</code> phải match khi ghi — nếu ghi GZIP, đọc cũng phải GZIP.
+        <code>TFRecordDataset</code> trả về <code>tf.Tensor</code> dtype=string (bytes).
+      </p>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 03_tfrecord_raw_and_compression.py · output thật</header>
+<pre>Uncompressed TFRecord:
+record-0: hello TensorFlow
+record-1: hello TensorFlow
+record-2: hello TensorFlow
+record-3: hello TensorFlow
+record-4: hello TensorFlow
+
+GZIP-compressed TFRecord:
+record-0: hello TensorFlow
+record-1: hello TensorFlow
+record-2: hello TensorFlow
+record-3: hello TensorFlow
+record-4: hello TensorFlow
+
+File sizes: 210 97</pre>
+    </div>
+
+    <div class="metrics">
+      <div class="metric">
+        <b>210</b>
+        <span>Plain size (bytes)</span>
+      </div>
+      <div class="metric">
+        <b>97</b>
+        <span>GZIP size (bytes)</span>
+      </div>
+      <div class="metric">
+        <b>53.8%</b>
+        <span>Compression reduction</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Framing & compression — tăng N records</h2>
+    <p class="intro prose">
+      Lab dùng data precomputed (5 records, ~26 bytes/record, seed cố định).
+      Kéo slider để tăng N (5 → 100), xem bar chart plain vs gzip, đọc
+      framing breakdown. Chuyển tab để xem bảng sizing chi tiết.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="sizeCanvas" width="800" height="420" aria-label="Bar chart plain vs gzip sizes theo N"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot b"></i>Plain (no compression)</span>
+        <span><i class="sw-dot g"></i>GZIP (level 6)</span>
+        <span><i class="sw-dot f"></i>Framing overhead (16 bytes/record)</span>
+        <span class="mono" id="canvasNote">Color = size type</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="nSlider">Number of records (N)</label>
+            <span class="c-value" id="nLabel">5</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="nSlider" min="0" max="4" step="1" value="0" aria-label="Select N">
+          </div>
+          <p class="ctrl-note">
+            Kéo slider để tăng N từ <strong>5 → 100</strong>. Xem bar chart thay đổi,
+            đọc framing breakdown bên phải. Payload tăng gần tuyến tính (~26 bytes/record),
+            framing cũng tăng tuyến tính (16 bytes/record), nhưng gzip nén tốt hơn khi N lớn.
+          </p>
+
+          <div class="varbars" id="framingBars">
+            <div class="varrow">
+              <b>Payload</b>
+              <div class="track"><i id="barPayload" style="width:0%"></i></div>
+              <span id="valPayload">—</span>
+            </div>
+            <div class="varrow">
+              <b>Framing</b>
+              <div class="track framing"><i id="barFraming" style="width:0%"></i></div>
+              <span id="valFraming">—</span>
+            </div>
+            <div class="varrow">
+              <b>Plain</b>
+              <div class="track"><i id="barPlain" style="width:0%"></i></div>
+              <span id="valPlain">—</span>
+            </div>
+            <div class="varrow">
+              <b>GZIP</b>
+              <div class="track dim"><i id="barGzip" style="width:0%"></i></div>
+              <span id="valGzip">—</span>
+            </div>
+          </div>
+        </div>
+        <div class="readout">
+          <h3>Tại N hiện tại</h3>
+          <dl>
+            <dt>Payload size</dt><dd id="rdPayload">—</dd>
+            <dt>Framing overhead</dt><dd id="rdFraming">—</dd>
+            <dt>Plain size</dt><dd id="rdPlain">—</dd>
+            <dt>GZIP size</dt><dd id="rdGzip">—</dd>
+            <dt>Compression ratio</dt><dd id="rdRatio" class="good">—</dd>
+            <dt>Overhead %</dt><dd id="rdOverhead" class="warn">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng · Framing breakdown theo N</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>N</th><th>Payload (bytes)</th><th>Framing (bytes)</th><th>Plain (bytes)</th><th>GZIP (bytes)</th><th>Ratio</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody id="sizing-tbody">
+          <tr><td colspan="7" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Payload</strong> tăng gần tuyến tính theo N — "record-i: hello TensorFlow" dài 26 bytes khi i &lt; 10, 27 bytes khi i ≥ 10 (i có 2 chữ số); tổng = 26 × min(N, 10) + 27 × max(0, N − 10).</li>
+      <li><strong>Framing</strong> = N × 16 bytes (overhead cố định, không phụ thuộc payload size).</li>
+      <li><strong>Plain</strong> = Payload + Framing — tổng kích thước file không nén.</li>
+      <li><strong>GZIP</strong> — nén tốt hơn khi N lớn (ratio giảm từ 46% → 20%), vì repetition tăng.</li>
+      <li><strong>Overhead %</strong> = Framing / Plain × 100 — giảm khi N lớn (payload dominate framing).</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>TFRecord trong pipeline thực tế</h2>
+    <p class="intro prose">
+      TFRecord là binary format phổ biến nhất của TensorFlow — nhưng chỉ nên dùng khi cần.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng TFRecord</div>
+        <p>(1) I/O bottleneck — profiling cho thấy đọc/parse data chậm hơn training; (2) Data lớn (GB-TB) — cần streaming, không load hết vào RAM; (3) Cần binary format cho efficiency — không phải text parsing; (4) Cần integrity check (CRC32) — phát hiện corruption; (5) Dùng với tf.data pipeline — cache, prefetch, parallel map.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
+        <p>(1) Data nhỏ (&lt;100MB) — CSV/JSON đủ nhanh, dễ debug; (2) Cần human-readable — TFRecord binary, không mở bằng text editor; (3) Cross-framework — TFRecord là TensorFlow-specific, PyTorch dùng khác; (4) Iterative exploration — cần query/filter data, TFRecord không hỗ trợ random access tốt.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Shard files — chia thành nhiều file 100-200MB mỗi file, parallel đọc; (2) Dùng <code>tf.train.Example</code> — serialize dict of features, không raw bytes; (3) Bật GZIP khi I/O bottleneck, không phải CPU bottleneck; (4) Dùng <code>tf.data.TFRecordDataset</code> + <code>prefetch(AUTOTUNE)</code>; (5) Profile trước — không chuyển sang TFRecord theo mặc định.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên match compression</strong> — ghi GZIP nhưng đọc plain → lỗi; (2) <strong>Record quá nhỏ</strong> — overhead 16 bytes dominate, compression ratio tệ; (3) <strong>Không shard</strong> — 1 file lớn → không parallel đọc được; (4) <strong>Dùng raw bytes</strong> — nên dùng tf.train.Example cho structured data; (5) <strong>Convert mọi dataset</strong> — chỉ convert khi profiling cho thấy cần.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>CSV</strong>: text, human-readable, chậm parse, không nén tốt. <strong>Parquet</strong>: columnar, nén tốt, cross-framework (PySpark, Pandas), nhưng không streaming tốt bằng TFRecord. <strong>HDF5</strong>: hierarchical, random access, nhưng phức tạp, không streaming. <strong>TFRecord</strong>: row-based, streaming, TensorFlow-native, CRC32 check.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và chạy imports (venv + pip install)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy script 03_tfrecord_raw_and_compression.py — verify output</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở Interactive HTML — kéo slider N, xem bar chart + readouts</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Xem bảng sizing — hiểu framing breakdown theo N</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Mở 2 file TFRecord (plain, gzip) — so sizes (210 vs 97 bytes)</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> TFRecord structure có mấy phần? Tổng overhead per record là bao nhiêu bytes?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>4 phần</strong>: (1) uint64 length (8 bytes), (2) uint32 length_crc (4 bytes), (3) byte[length] data (payload), (4) uint32 data_crc (4 bytes). Tổng overhead = 8 + 4 + 4 = <strong>16 bytes per record</strong>, không phụ thuộc payload size.
+      </div>
+    </div>
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Vì sao bài này plain size = 210 bytes với N=5?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        Payload = 5 × 26 bytes = 130 bytes ("record-i: hello TensorFlow" = 26 bytes). Framing = 5 × 16 bytes = 80 bytes. Plain = 130 + 80 = <strong>210 bytes</strong>. Overhead % = 80/210 = 38% — cao vì record nhỏ.
+      </div>
+    </div>
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> GZIP giảm 54% (210 → 97 bytes). Vì sao compression ratio tốt vậy?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        Vì data có <strong>high repetition</strong> — "hello TensorFlow" lặp lại 5 lần, framing cũng lặp (cùng length, cùng CRC pattern). GZIP nén tốt khi có repetition. Với data thực (images, features), ratio thấp hơn (20-50% tùy data).
+      </div>
+    </div>
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Khi ghi GZIP, khi đọc có cần chỉ định compression_type không?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <strong>Có</strong> — phải match. Ghi: <code>TFRecordOptions(compression_type="GZIP")</code>. Đọc: <code>TFRecordDataset(..., compression_type="GZIP")</code>. Nếu không match → lỗi parse (không đọc được framing). TFRecord không tự detect compression từ file content.
+      </div>
+    </div>
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Vì sao overhead 16 bytes/record lại quan trọng khi design schema?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        Vì overhead <strong>fixed per record</strong>, không phụ thuộc payload. Nếu record nhỏ (10 bytes payload), overhead = 16 bytes → 62% overhead. Nếu record lớn (10KB payload), overhead = 16 bytes → 0.16% overhead. → <strong>Group small features into one record</strong> (dùng tf.train.Example với nhiều features), không tạo nhiều record nhỏ.
+      </div>
+    </div>
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Khi nào nên bật GZIP compression?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        Khi <strong>I/O bottleneck</strong> — profiling cho thấy disk read chậm hơn GPU/CPU processing. GZIP giảm file size → giảm I/O time. Nhưng GZIP tăng CPU cost (decompress). Nếu CPU đã 100% → không bật GZIP (sẽ chậm hơn). Rule of thumb: bật GZIP khi data lớn, network/disk chậm, CPU idle.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao TFRecord cần CRC32 checksum?</summary>
+      <div class="soc-a">Để <strong>detect corruption</strong> — khi ghi/đọc qua network, disk error, memory corruption. CRC32 (Castagnoli) nhanh (hardware-accelerated trên nhiều CPU), đủ mạnh cho data integrity. Nếu CRC mismatch → throw error, không silently read wrong data. <strong>Tự kiểm chứng:</strong> corrupt 1 byte trong file TFRecord → đọc sẽ fail (CRC error), không trả về garbage.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của framing 16 bytes là gì?</summary>
+      <div class="soc-a"><strong>Length-prefixed protocol</strong> — đọc 8 bytes đầu → biết payload dài bao nhiêu → đọc đúng số bytes → check CRC. Không cần delimiter (như newline trong CSV) — binary-safe, payload có thể chứa bất kỳ byte nào (0x00, 0xFF, ...). <strong>Trade-off:</strong> 16 bytes overhead per record — acceptable cho record lớn, tệ cho record nhỏ.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify TFRecord file đúng format?</summary>
+      <div class="soc-a">(1) Check file size — phải = sum(payload + 16 bytes/record); (2) Dùng <code>tf.data.TFRecordDataset</code> đọc — nếu parse được → format đúng; (3) Check CRC — nếu corruption → throw error; (4) Hex dump first 16 bytes — phải thấy uint64 length (little-endian). <strong>Bài này:</strong> first 16 bytes = <code>1a00000000000000 129bd82d</code> → length=26 (0x1a), CRC=0x2dd89b12.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu tăng N từ 5 → 100, compression ratio thay đổi thế nào?</summary>
+      <div class="soc-a">Ratio <strong>giảm</strong> (nén tốt hơn): N=5 → 46% (97/210), N=100 → 20% (851/4290). Vì repetition tăng — GZIP nén tốt hơn khi có nhiều data giống nhau. <strong>Trade-off:</strong> payload tăng gần tuyến tính (~26 bytes/record), framing cũng tăng (16 bytes/record), nhưng gzip size tăng chậm hơn (sub-linear).</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>TFRecord vs CSV — đánh đổi gì?</summary>
+      <div class="soc-a"><strong>TFRecord</strong>: binary, nhanh (no text parsing), streaming, CRC check, nhưng không human-readable, TensorFlow-specific, cần serialize/deserialize. <strong>CSV</strong>: text, human-readable, cross-framework, dễ debug, nhưng chậm parse, không nén tốt, không integrity check. Chọn TFRecord khi data lớn, performance critical; CSV khi exploration, small data.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Failure</span>TFRecord có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) <strong>Compression mismatch</strong> — ghi GZIP, đọc plain → lỗi; (2) <strong>Record quá nhỏ</strong> — overhead dominate, inefficient; (3) <strong>Không shard</strong> — 1 file lớn → không parallel đọc; (4) <strong>Corruption</strong> — CRC fail, không đọc được; (5) <strong>Dùng raw bytes</strong> — nên dùng tf.train.Example cho structured data, không tự parse.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết TFRecord pipeline "tốt"?</summary>
+      <div class="soc-a">(1) <strong>Profile I/O</strong> — dùng <code>tf.data.experimental.get_single_element(dataset)</code> + timing, so với training step time; (2) <strong>Check throughput</strong> — examples/sec, phải ≥ GPU throughput; (3) <strong>Monitor disk I/O</strong> — <code>iostat</code>, disk util &lt; 80%; (4) <strong>Check CPU</strong> — nếu CPU 100% → parsing bottleneck, dùng <code>num_parallel_calls=AUTOTUNE</code>; (5) <strong>Compare formats</strong> — CSV vs TFRecord, đo time/epoch.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ TFRecord với các bài còn lại của chương 13?</summary>
+      <div class="soc-a">13.1 (tf.data API) — Dataset, map, batch, prefetch; 13.2 (CSV pipeline) — text parsing, chậm hơn TFRecord; 13.3 (performance patterns) — parallel map, cache, prefetch; <strong>13.4 (bài này)</strong> — TFRecord binary format; 13.5 (tf.train.Example) — serialize structured data vào TFRecord, mở rộng sang SequenceExample cho sequence data (script <code>05_tfrecord_sequence_example.py</code>); 13.7-13.9 (preprocessing layers) — Normalization, StringLookup, TextVectorization; 13.10 (TFDS) — download datasets, nhiều dataset đã convert sang TFRecord.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng TFRecord vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Image classification</strong> — convert images + labels → TFRecord shards (100-200MB/file), dùng <code>tf.io.decode_jpeg</code> khi đọc; (2) <strong>NLP</strong> — tokenize text → tf.train.Feature (int64 list), ghi TFRecord; (3) <strong>Recommendation</strong> — user features + item features → Example, ghi TFRecord; (4) <strong>Time series</strong> — SequenceExample cho sequence data. <strong>Trong production:</strong> shard files, dùng GZIP nếu I/O bottleneck, prefetch(AUTOTUNE).</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> sửa <code>03_tfrecord_raw_and_compression.py</code> —
+        (1) tăng N từ 5 → 1000, đo plain/gzip sizes, verify khớp bảng trong bài;
+        (2) thử ZLIB compression (thay GZIP), so sizes;
+        (3) tạo record với payload lớn (1KB random bytes), đo overhead %;
+        (4) (khám phá) corrupt 1 byte trong file TFRecord → đọc thử, xem lỗi gì.
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>TFRecord = binary sequence</strong> — mỗi record đóng khung bằng length (8 bytes) + CRC32 (4 bytes) + payload + CRC32 (4 bytes) = 16 bytes overhead.</li>
+      <li><strong>Plain 210 bytes → GZIP 97 bytes</strong> — reduction 53.8% trên data nhỏ có repetition cao.</li>
+      <li><strong>Overhead 16 bytes/record</strong> — fixed, không phụ thuộc payload. Record nhỏ → overhead % cao (38% với ~26 bytes payload).</li>
+      <li><strong>Compression phải match</strong> — ghi GZIP, đọc cũng phải GZIP. Không auto-detect.</li>
+      <li><strong>Chỉ dùng khi cần</strong> — I/O bottleneck, data lớn, cần streaming. CSV đủ nhanh cho data nhỏ.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>TFRecord</dt><dd>Binary file format của TensorFlow — sequence of records, mỗi record = length + CRC32 + payload + CRC32.</dd></div>
+      <div><dt>framing</dt><dd>Cấu trúc đóng khung record — 16 bytes overhead (8 length + 4 length_crc + 4 data_crc).</dd></div>
+      <div><dt>CRC32</dt><dd>Cyclic Redundancy Check 32-bit (Castagnoli) — kiểm tra integrity, phát hiện corruption.</dd></div>
+      <div><dt>GZIP</dt><dd>Compression algorithm — giảm file size, tăng CPU cost. Dùng khi I/O bottleneck.</dd></div>
+      <div><dt>TFRecordWriter</dt><dd>API ghi TFRecord — <code>tf.io.TFRecordWriter(path, options)</code>, options chỉ định compression.</dd></div>
+      <div><dt>TFRecordDataset</dt><dd>API đọc TFRecord — <code>tf.data.TFRecordDataset(paths, compression_type)</code>, trả về Dataset of strings.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 13 · Lesson 13.4 — TFRecord Raw &amp; Compression</span>
+    <span class="mono">5 records · ~26 bytes/record · plain 210 bytes · gzip 97 bytes</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab: framing & compression bar chart ══ */
+(() => {
+  const DATA = [
+    { n: 5,   payload: 130,  framing: 80,   plain: 210,  gzip: 97  },
+    { n: 10,  payload: 260,  framing: 160,  plain: 420,  gzip: 144 },
+    { n: 20,  payload: 530,  framing: 320,  plain: 850,  gzip: 242 },
+    { n: 50,  payload: 1340, framing: 800,  plain: 2140, gzip: 491 },
+    { n: 100, payload: 2690, framing: 1600, plain: 4290, gzip: 851 }
+  ];
+
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  /* ── Canvas bar chart: plain vs gzip theo N ── */
+  function draw(idx) {
+    const c = $("sizeCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height, pad = 60;
+    ctx.clearRect(0, 0, W, H);
+
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const plainCol = cssVar("--c0") || "#1f77b4";
+    const gzipCol = cssVar("--c1") || "#ff7f0e";
+    const framingCol = cssVar("--muted") || "#5d6675";
+
+    const maxPlain = Math.max(...DATA.map(d => d.plain));
+    const barW = (W - 2 * pad) / DATA.length * 0.7;
+    const gap = (W - 2 * pad) / DATA.length * 0.3;
+
+    /* lưới ngang */
+    ctx.strokeStyle = lineCol; ctx.lineWidth = 1;
+    for (let j = 0; j <= 5; j++) {
+      const y = pad + j * (H - 2 * pad) / 5;
+      ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(W - pad, y); ctx.stroke();
+      ctx.fillStyle = mutedCol; ctx.font = "11px JetBrains Mono"; ctx.textAlign = "right";
+      ctx.fillText(Math.round(maxPlain * (1 - j / 5)) + "B", pad - 8, y + 4);
+    }
+
+    /* bars */
+    DATA.forEach((d, i) => {
+      const x = pad + i * ((W - 2 * pad) / DATA.length) + gap / 2;
+      const hPlain = (d.plain / maxPlain) * (H - 2 * pad);
+      const hGzip = (d.gzip / maxPlain) * (H - 2 * pad);
+      const hFraming = (d.framing / maxPlain) * (H - 2 * pad);
+
+      /* plain bar */
+      ctx.fillStyle = i === idx ? plainCol : plainCol + "80";
+      ctx.fillRect(x, H - pad - hPlain, barW / 2 - 2, hPlain);
+
+      /* gzip bar */
+      ctx.fillStyle = i === idx ? gzipCol : gzipCol + "80";
+      ctx.fillRect(x + barW / 2 + 2, H - pad - hGzip, barW / 2 - 2, hGzip);
+
+      /* framing overlay trên plain bar */
+      ctx.fillStyle = framingCol + "60";
+      ctx.fillRect(x, H - pad - hFraming, barW / 2 - 2, hFraming);
+
+      /* label N */
+      ctx.fillStyle = mutedCol; ctx.font = "bold 12px JetBrains Mono"; ctx.textAlign = "center";
+      ctx.fillText("N=" + d.n, x + barW / 2, H - pad + 18);
+    });
+
+    /* title */
+    ctx.fillStyle = mutedCol; ctx.font = "bold 13px system-ui"; ctx.textAlign = "left";
+    const d = DATA[idx];
+    ctx.fillText(`N=${d.n} · plain=${d.plain}B · gzip=${d.gzip}B · ratio=${(d.gzip/d.plain*100).toFixed(1)}%`, pad, 22);
+  }
+
+  /* ── Update readouts theo N ── */
+  function update(idx) {
+    const d = DATA[idx];
+    $("nLabel").textContent = d.n.toString();
+
+    const maxVal = d.plain;
+    $("barPayload").style.width = (d.payload / maxVal * 100) + "%";
+    $("barFraming").style.width = (d.framing / maxVal * 100) + "%";
+    $("barPlain").style.width = "100%";
+    $("barGzip").style.width = (d.gzip / maxVal * 100) + "%";
+
+    $("valPayload").textContent = d.payload + "B";
+    $("valFraming").textContent = d.framing + "B";
+    $("valPlain").textContent = d.plain + "B";
+    $("valGzip").textContent = d.gzip + "B";
+
+    $("rdPayload").textContent = d.payload + " bytes";
+    $("rdFraming").textContent = d.framing + " bytes";
+    $("rdPlain").textContent = d.plain + " bytes";
+    $("rdGzip").textContent = d.gzip + " bytes";
+    $("rdRatio").textContent = (d.gzip / d.plain * 100).toFixed(1) + "%";
+    $("rdOverhead").textContent = (d.framing / d.plain * 100).toFixed(1) + "%";
+
+    let msg;
+    if (d.n === 5) {
+      msg = "N=5: overhead 38% (80/210) — cao vì record nhỏ. GZIP nén tốt (54% reduction) vì repetition cao.";
+    } else if (d.n === 100) {
+      msg = "N=100: overhead giảm xuống 37% (1600/4290). GZIP nén tốt hơn (20% ratio) vì nhiều data giống nhau.";
+    } else {
+      msg = `N=${d.n}: payload tăng tuyến tính, framing cũng tăng tuyến tính. GZIP ratio = ${(d.gzip/d.plain*100).toFixed(1)}%.`;
+    }
+    $("interpret").textContent = msg;
+
+    draw(idx);
+  }
+
+  $("nSlider").addEventListener("input", e => update(+e.target.value));
+  update(0);
+
+  /* ── Bảng sizing ── */
+  function renderSizingTable() {
+    const tb = $("sizing-tbody");
+    tb.innerHTML = "";
+    DATA.forEach(d => {
+      const tr = document.createElement("tr");
+      const ratio = (d.gzip / d.plain * 100).toFixed(1);
+      const overhead = (d.framing / d.plain * 100).toFixed(1);
+      const note = d.n === 5 ? "<span class='good'>output thật</span>"
+                   : d.n === 100 ? "overhead giảm" : "";
+      tr.innerHTML =
+        `<td class="num">${d.n}</td>` +
+        `<td class="num">${d.payload}</td>` +
+        `<td class="num">${d.framing}</td>` +
+        `<td class="num">${d.plain}</td>` +
+        `<td class="num">${d.gzip}</td>` +
+        `<td class="num">${ratio}%</td>` +
+        `<td class="muted">${note}</td>`;
+      tb.appendChild(tr);
+    });
+  }
+
+  renderSizingTable();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l134-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l134-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>

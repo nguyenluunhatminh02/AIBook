@@ -1,0 +1,1628 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>15.14 WaveNet Causal Dilated CNN</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='1' y='7' width='3' height='2' fill='%231f77b4'/><rect x='5' y='5' width='3' height='6' fill='%23ff7f0e'/><rect x='9' y='2' width='3' height='12' fill='%232ca02c'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 15.14 về WaveNet Causal Dilated CNN: Conv1D padding causal với dilation_rate tăng theo cấp số nhân (1,2,4,8) lặp 2 lần, tính receptive field 31 time steps, WaveNet giản lược cho sequence forecasting, bài processing sequences RNN CNN chương 15. Hay còn gọi là bài WaveNet, bài convolution nhân quả có hở, bài dilated convolution, lesson 15.14.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/8.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Receptive field explorer": select schedule
+   {wavenet, once, triad, nodil, deep} + slider kernel k=2..5 →
+   canvas cumulative RF bars + input-offset coverage strip;
+   readout RF/params/max-d/baseline; bảng so sánh 5 schedule;
+   frame First Principles + Socratic 9 tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+</head>
+<body>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 15.14</span>
+    <span class="name">WaveNet Causal Dilated CNN</span>
+    <span class="file mono">13_wavenet_causal_dilated_cnn.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 15 · Processing Sequences phần 14</span>
+    <h1>WaveNet Causal Dilated CNN</h1>
+    <p class="lead">
+      WaveNet giản lược: <strong>Conv1D causal</strong> với <strong>dilation_rate</strong> tăng theo
+      cấp số nhân <strong>(1, 2, 4, 8) × 2</strong> — receptive field nở nhanh mà
+      <strong>params gần như không đổi</strong>. Tính receptive field bằng tay trước khi train:
+      stack này phủ <strong>31 time steps</strong> với kernel=2.
+    </p>
+    <ul class="chips">
+      <li>padding="causal"</li>
+      <li>dilation (1,2,4,8)×2</li>
+      <li>Receptive field 31</li>
+      <li>15,077 params</li>
+      <li>8 Conv1D + pointwise</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao CNN cho sequence cần "causal" và "dilation"?</h2>
+    <p class="intro prose">
+      Học theo Chapter 15 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron) — nối tiếp Conv1D thuần causal (bài 15.13: 4 lớp, RF=16), bài này
+      mở rộng stack thành 8 lớp × 32 filters với block dilation lặp (1,2,4,8)×2 để receptive field tăng từ 16 → 31.
+    </p>
+<div class="easybox">
+<div class="easybox-h">Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> dự báo thời tiết lúc 6 giờ chiều — bạn chỉ được dùng thông tin từ 6 giờ chiều trở về trước, và muốn "nhìn" xa 31 giờ thay vì chỉ 8 giờ gần nhất mà không cần mạng sâu hơn.</p>
+<p><strong>Bài này học gì:</strong> Conv1D causal (không nhìn tương lai) + dilation_rate nhân đôi mỗi lớp (1,2,4,8,1,2,4,8) — cách WaveNet mở receptive field theo cấp số nhân.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> tự tính receptive field của một stack Conv1D bằng tay, giải thích vì sao dilation không tăng params, và biết stack nào đủ "nhìn" cho cửa sổ T=256.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+Causal = nhân quả (chỉ nhìn quá khứ) ·
+Dilation = khoảng cách giữa các tap của kernel ·
+Receptive field = số time step đầu vào ảnh hưởng tới 1 output ·
+Pointwise Conv1D = conv kernel=1, trộn channel.</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Forecast 256 bước quá khứ → bước kế tiếp. Output tại t không được "thấy" giá trị sau t, nhưng vẫn cần ngữ cảnh đủ xa để bắt pattern tuần/ngày.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">RNN xử lý sequence tuần tự, khó song song. Causal dilated CNN cho receptive field lớn, train song song toàn bộ — nền tảng của WaveNet, TCN và nhiều mô hình sequence hiện đại.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Conv1D thường (padding="same"): receptive field tăng tuyến tính theo depth, và kernel "nhìn" cả tương lai — hợp cho classification offline, sai cho forecasting.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Không causal</em> → data leakage: output dùng chính target tương lai. <em>Dilation=1</em> → 8 lớp chỉ phủ 9 steps, phải xếp rất nhiều lớp để phủ 31 steps. Dilation cấp số nhân giải quyết cả hai.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Causal padding — chỉ nhìn quá khứ</h3>
+    <div class="fx">
+      <span class="lbl">Conv1D padding="causal": pad (k−1)·d zeros bên trái, output t phụ thuộc input ≤ t</span>
+      output[t] = f( x[t − (k−1)·d] … x[t − d], x[t] ) &nbsp;·&nbsp; KHÔNG dùng x[t+1], x[t+2], …
+    </div>
+    <ul class="vars">
+      <li><strong>padding="same"</strong>: pad hai bên — output t dùng cả quá khứ lẫn tương lai → <em>leakage</em> khi forecast (mặc định Keras là "valid", không phải "same")</li>
+      <li><strong>padding="causal"</strong>: chỉ pad bên trái — an toàn cho autoregressive/forecasting, giống "nhìn ngược" của RNN</li>
+      <li>Kernel=2, dilation=d → tap tại <code>t</code> và <code>t−d</code>, độ trễ tối đa = <code>(k−1)·d = d</code></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Dilation — mở rộng phạm vi theo cấp số nhân</h3>
+    <div class="fx">
+      <span class="lbl">Dilation rate d: kernel k=2 nhảy d ô thay vì kề nhau</span>
+      d=1: tap {t−1, t} &nbsp;·&nbsp; d=2: tap {t−2, t} &nbsp;·&nbsp; d=4: tap {t−4, t} &nbsp;·&nbsp; d=8: tap {t−8, t}
+    </div>
+    <ul class="vars">
+      <li>Script dùng <code>dilation_rate in (1, 2, 4, 8) * 2</code> → 8 lớp: 1,2,4,8,1,2,4,8</li>
+      <li><strong>Dilation không tăng params</strong>: params conv = k · in_channels · filters + filters — không phụ thuộc d</li>
+      <li>Thay vì "độ sâu tuyến tính", receptive field nở <strong>exponential</strong> theo số lớp</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Receptive field — tính bằng tay trước khi train</h3>
+    <div class="fx">
+      <span class="lbl">Stack conv: RF = 1 + Σ (kᵢ − 1) · dᵢ (cộng dồn theo từng lớp)</span>
+      kernel=2, rates (1,2,4,8,1,2,4,8): RF = 1 + 1·(1+2+4+8+1+2+4+8) = 1 + 30 = <b>31 time steps</b>
+    </div>
+    <ul class="vars">
+      <li>Mỗi lớp thêm đúng <code>(k−1)·d</code> ô đầu vào mới vào "cửa sổ nhìn" — vì causal, dồn về quá khứ</li>
+      <li>So sánh: 8 lớp <strong>không</strong> dilation (d=1) chỉ cho RF = 1 + 8·1 = <strong>9</strong> steps</li>
+      <li>RF=31 ≪ cửa sổ T=256: mỗi output chỉ "thấy" 31 bước gần nhất — đủ cho pattern ngắn, chưa đủ cho chu kỳ dài (bài 15.16 mở rộng sang multi-output)</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> Luôn tính RF = 1 + Σ(k−1)·d trước khi chọn seq_length.
+      Nếu RF &gt; T thì thừa (tốn compute); nếu RF quá nhỏ so với chu kỳ cần bắt, thêm lớp
+      hoặc tăng dilation — không cần tăng params.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script. TensorFlow cần được cài đặt —
+      script sinh 5 chuỗi sin/cos tổng hợp (N=1200, T=256, FEATURES=5), train 5 epochs.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter15_processing_sequences_rnns_cnns_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 13_wavenet_causal_dilated_cnn.py    <span class="dim"># WaveNet giản lược, 5 epochs</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_15_14.html</code><span>Trang bạn đang đọc — lab receptive field</span></li>
+      <li><code>13_wavenet_causal_dilated_cnn.py</code><span>Script causal dilated stack + in RF</span></li>
+      <li><code>common.py</code><span>Helpers: require_tensorflow, load_ridership</span></li>
+      <li><code>requirements.txt</code><span>numpy, pandas, tensorflow, matplotlib, statsmodels, scikit-learn</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Dữ liệu tổng hợp — 5 chuỗi sin/cos</h3>
+    <div class="snippet">
+      <header>13_wavenet_causal_dilated_cnn.py · data (trích)</header>
+<pre>N, T, FEATURES = 1200, 256, 5
+rng = np.random.default_rng(42)
+t = np.arange(N + T + 1, dtype=np.float32)
+series = np.stack([np.sin(t/5), np.cos(t/13), np.sin(t/27),
+                   np.sin(t/5+.4), np.cos(t/13+.2)], axis=-1)
+series += rng.normal(0, .03, series.shape)      <span class="tok-c"># noise sigma=0.03</span>
+X = np.stack([series[i:i+T] for i in range(N)]) <span class="tok-c"># [1200, 256, 5]</span>
+Y = np.stack([series[i+1:i+T+1] for i in range(N)])  <span class="tok-c"># target lệch 1 bước</span></pre>
+    </div>
+
+    <h3 style="margin-top:26px">Model — 8 lớp causal dilation + pointwise head</h3>
+    <div class="snippet">
+      <header>13_wavenet_causal_dilated_cnn.py · model definition (trích)</header>
+<pre>model = tf.keras.Sequential([tf.keras.layers.Input(shape=(None, FEATURES))])
+for rate in (1, 2, 4, 8) * 2:                  <span class="tok-c"># → 1,2,4,8,1,2,4,8</span>
+    model.add(tf.keras.layers.Conv1D(filters=32, kernel_size=2, padding="causal",
+                                     activation="relu", dilation_rate=rate))
+model.add(tf.keras.layers.Conv1D(filters=FEATURES, kernel_size=1))  <span class="tok-c"># pointwise</span>
+model.compile(optimizer="adam", loss="mse", metrics=["mae"])</pre>
+    </div>
+
+    <h3 style="margin-top:26px">In receptive field — công thức ngay trong script</h3>
+    <div class="snippet">
+      <header>13_wavenet_causal_dilated_cnn.py · print (trích)</header>
+<pre>print("Causal stack receptive-field span (kernel=2, rates 1,2,4,8 repeated):",
+      1 + sum((2 - 1) * r for r in (1, 2, 4, 8) * 2), "time steps")</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 13_wavenet_causal_dilated_cnn.py · expected output (from script docs)</header>
+<pre><span class="dim"># docstring: A simplified WaveNet with causal Conv1D and exponentially
+# growing dilation. TensorFlow chưa có trong môi trường đóng gói
+# (README §6) — dòng dưới đây tính từ công thức trong source, đã xác minh.</span>
+
+Causal stack receptive-field span (kernel=2, rates 1,2,4,8 repeated): 31 time steps
+
+<span class="dim"># model.summary() (tính từ kiến trúc source, không cần chạy TF):
+#   8 × Conv1D(32, k=2, causal, dilation 1,2,4,8,1,2,4,8) + Conv1D(5, k=1)
+#   params: 352 + 7×2080 + 165 = 15,077 · trainable: 15,077
+# fit(train, validation_data=valid, epochs=5, verbose=2):
+#   30 steps/epoch (960 train, batch=32) — loss/mae từng epoch
+#   chỉ có sau khi chạy local với TensorFlow.</span></pre>
+    </div>
+
+    <div class="metrics">
+      <div class="metric">
+        <b>31</b>
+        <span>Receptive field (time steps)</span>
+      </div>
+      <div class="metric">
+        <b>15,077</b>
+        <span>Parameters (8 conv + pointwise)</span>
+      </div>
+      <div class="metric">
+        <b>9</b>
+        <span>RF nếu bỏ dilation (cùng depth)</span>
+      </div>
+    </div>
+
+    <div class="defn" style="margin-top:20px">
+      <strong>So với Conv1D thuần (15.13):</strong> 15.13 dùng 4 lớp × 64 filters × dilation (1,2,4,8) → RF=16.
+      Bài này lặp 2 block (1,2,4,8)×2 với 32 filters → RF=31, depth gấp đôi, params khác do filters giảm
+      (32 thay vì 64). Đó là toàn bộ ý tưởng của WaveNet: lặp block dilation để RF tăng mà không cần depth quá lớn.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Receptive field explorer — đổi schedule, đổi kernel</h2>
+    <p class="intro prose">
+      Lab tính receptive field trực tiếp theo công thức <code>RF = 1 + Σ(k−1)·d</code>
+      (cùng công thức script in ra). Chọn dilation schedule và kéo kernel size để xem
+      RF, params và dải input thật sự ảnh hưởng tới 1 output. Folder
+      <code>outputs/</code> không có figure cho bài này — toàn bộ số liệu tính live từ source formula.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="rfCanvas" width="800" height="420" aria-label="Biểu đồ receptive field theo từng lớp dilated conv"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>RF tích lũy sau từng lớp</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Input offsets ảnh hưởng tới output</span>
+        <span class="mono" id="canvasNote">RF = 1 + Σ(k−1)·d</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="configSelect">Dilation schedule</label>
+            <span class="c-value" id="configLabel">(1,2,4,8)×2 — script default</span>
+          </div>
+          <select id="configSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="wavenet" selected>(1,2,4,8)×2 — WaveNet giản lược (script)</option>
+            <option value="once">(1,2,4,8) — 1 block duy nhất</option>
+            <option value="triad">(1,2,4)×2 — block lặp nhỏ</option>
+            <option value="nodil">(1)×8 — không dilation (baseline depth=8)</option>
+            <option value="deep">(1,2,4,8,16,32,64,128) — dilation lớn</option>
+          </select>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="kernelRange">Kernel size k</label>
+            <span class="c-value" id="kernelValue">2</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="kernelRange" min="2" max="5" step="1" value="2">
+          </div>
+          <p class="ctrl-note">
+            <strong>Schedule script</strong>: rates 1,2,4,8,1,2,4,8 — RF=31 với k=2.
+            <strong>Baseline nodil</strong>: 8 lớp d=1 — RF=9, params y hệt nhau vì dilation không đếm params.
+            <strong>Kernel lớn hơn</strong>: RF tăng (×(k−1)) nhưng params cũng tăng theo k.
+            <strong>Deep schedule</strong>: sum rates=255 → RF=256 với k=2, đúng bằng cửa sổ T=256.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Tại cấu hình hiện tại</h3>
+          <dl>
+            <dt>Receptive field</dt><dd class="good" id="valRF">—</dd>
+            <dt>Số lớp conv</dt><dd id="valLayers">—</dd>
+            <dt>Params</dt><dd id="valParams">—</dd>
+            <dt>Dilation lớn nhất</dt><dd id="valMaxD">—</dd>
+            <dt>RF vs baseline d=1</dt><dd id="valBaseline">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng · So sánh các dilation schedule (tại k đang chọn)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Schedule</th><th>Lớp</th><th>Σd</th><th>RF</th><th>Params</th><th>RF/param (×10⁻³)</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody id="cmp-tbody">
+          <tr><td colspan="7" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>nodil vs wavenet</strong>: cùng 8 lớp, cùng params (15,077 @ k=2) — nhưng RF 9 vs 31. Dilation là "miễn phí" receptive field.</li>
+      <li><strong>once vs wavenet</strong>: (1,2,4,8) một lần cho RF=16; lặp thêm lần 2 nâng lên 31 — thêm depth ≈ thêm Σd.</li>
+      <li><strong>deep (1..128)</strong>: Σd=255 → RF=256 với k=2 = đúng cửa sổ T=256 của script — mỗi output "thấy" toàn bộ input.</li>
+      <li><strong>Tăng kernel</strong>: RF và params cùng tăng — dilation vẫn là cách rẻ hơn để mở RF (cùng params, RF lớn hơn).</li>
+      <li><strong>Kết luận</strong>: chọn schedule sao cho RF ≈ độ dài dependency thật của bài toán, không thừa (compute) và không thiếu (bias).</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Causal dilated CNN trong pipeline thực tế</h2>
+    <p class="intro prose">
+      WaveNet giản lược là công cụ chuẩn cho sequence forecasting cần train song song — thay RNN khi chuỗi dài.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng</div>
+        <p>Sequence dài (hàng trăm/thousands steps) cần receptive field rộng; forecasting phải causal; muốn train song song trên GPU thay RNN tuần tự; audio/text generation theo từng bước (WaveNet gốc). Dùng sau khi đã có baseline Conv1D thuần (15.13).</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
+        <p>Dependency vượt quá RF đã thiết kế (RF=31 mà chu kỳ 365 ngày) — cần thêm lớp/dilation hoặc chuyển attention/RNN; dữ liệu rất ngắn (CNN dễ overfit); bài cần interpret từng bước như ARIMA.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Luôn padding="causal" cho forecasting; (2) tính RF = 1+Σ(k−1)·d trước, khớp với seq_length; (3) dilation nhân đôi mỗi lớp; (4) pointwise Conv1D(1) cuối để trộn channel về số features; (5) so RF với baseline không dilation để chứng minh giá trị.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Dùng padding="same"</strong> → output nhìn tương lai, validation "tốt" ảo, forecast thật tệ; (2) <strong>Quên tính RF</strong> → RF=31 nhưng tin vào dependency 100+ steps; (3) <strong>Không nhân đôi dilation</strong> (1,3,5,7…) → RF nở chậm, wasted depth; (4) <strong>So params sai</strong> → tưởng dilation "đắt", thật ra params chỉ đổi khi đổi k/filters; (5) <strong>Kernel quá lớn</strong> (k=9+) → params tăng nhanh hơn lợi RF so với dilation.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>15.11 LSTM/GRU</strong>: nhớ dependency dài bằng gates, tuần tự, khó song song. <strong>15.12 Conv1D+GRU</strong>: conv nén then GRU bắt context. <strong>15.13 Conv1D thuần</strong>: causal, 4 lớp, RF=16. <strong>15.14 (bài này)</strong>: causal + dilation lặp block → RF 31, song song hoàn toàn. <strong>15.16 seq2seq</strong>: mở rộng sang direct multi-output.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và chạy imports (venv + pip install tensorflow)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy script 13_wavenet_causal_dilated_cnn.py — verify dòng RF=31</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở Interactive HTML — đổi schedule/kernel, đọc readout RF + params</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Xem bảng so sánh — nodil vs wavenet cùng params, khác RF</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Tính tay RF cho 1 stack bất kỳ bằng RF = 1 + Σ(k−1)·d</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> padding="causal" khác padding="same" ở điểm nào? Vì sao forecasting bắt buộc causal?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>"same" pad cả hai bên, "causal" chỉ pad bên trái.</strong> Với same, output tại t là hàm của x[t−1]…x[t+1] — tức là nhìn thấy cả giá trị TƯƠNG LAI. Khi forecast, giá trị tương lai chính là target → dữ liệu bị rò rỉ (data leakage), validation "tốt" ảo. Causal giới hạn output[t] phụ thuộc x[≤t], đúng giả định "chỉ biết quá khứ" của bài toán dự báo — tương đương ràng buộc của RNN.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> dilation_rate=4 với kernel=2 nghĩa là kernel chạm vào những ô nào?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <strong>Tap {t−4, t}</strong> — thay vì kề nhau {t−1, t} (d=1), kernel nhảy 4 ô. Nhờ vậy mỗi lớp "kéo" thêm (k−1)·d = 4 ô quá khứ vào receptive field thay vì chỉ 1 ô. Tổng các dilation (1+2+4+8+1+2+4+8=30) cộng thêm 1 (chính ô t) cho RF=31. Kernel vẫn chỉ có k weights — dilation đổi vị trí tap, không đổi số tham số.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Vì sao receptive field của stack là RF = 1 + Σ(kᵢ−1)·dᵢ chứ không phải tích các RF?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>Vì conv tuyến tính chồng lớp, độ rộng dồn cộng.</strong> Lớp 1 với k=2,d=1 phủ {t−1,t} → độ rộng 2. Lớp 2 (d=2) mỗi output "gộp" 2 ô cách nhau 2 → mở thêm đúng (k−1)·d = 2 ô về quá khứ. Mở rộng receptive field của stack = độ rộng trước + phần mới lớp này thêm, nên là TỔNG (cộng dồn), không phải tích. (Tích chỉ xuất hiện khi tính "số ô khác nhau có thể chạm" trong trường hợp đặc biệt — công thức chuẩn cho stack conv là cộng dồn.)
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Cùng 8 lớp Conv1D(32, k=2): không dilation RF=9, dilation (1,2,4,8)×2 RF=31. Params khác nhau không?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <strong>Params giống hệt: 15,077.</strong> Công thức params Conv1D = k · in_channels · filters + filters — không có dilation. Layer 1: 2·5·32+32=352; lớp 2–8: 2·32·32+32=2,080 ×7 = 14,560; pointwise: 1·32·5+5=165. Dilation chỉ đổi khoảng cách tap (vị trí đọc input) — "miễn phí" 24 extra steps of context. Đây là lý thuyết WaveNet: receptive field exponential theo depth, params linear.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Vì sao script in ra RF trước/sau khi train, và RF=31 có đủ với cửa sổ T=256 không?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <strong>RF là đặc tính kiến trúc — tính được trước khi train</strong>, không phụ thuộc weights; in ra để verify nhanh (31 steps) mà không cần huấn luyện. RF=31 ≪ T=256 nghĩa là mỗi output chỉ dùng 31 bước gần nhất, 225 bước còn lại bị "bỏ qua" — với chuỗi sin có chu kỳ 5/13/27 bước thì 31 đủ thấy, nhưng nếu dependency dài hơn (weekly, yearly) phải thêm lớp/dilation (vd schedule 1..128 cho RF=256). Thiếu RF → underfit ngữ cảnh; thừa RF → compute lãng phí.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> WaveNet so với LSTM/GRU (bài 15.11) — mạnh/yếu ở đâu?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>WaveNet (causal dilated CNN): train song song toàn sequence</strong>, receptive field kiểm soát được bằng công thức, không có vấn đề gradient qua chuỗi dài. <strong>Yếu</strong>: chỉ "nhìn" đúng RF đã thiết kế — không có bộ nhớ dài hạn linh hoạt như hidden state của LSTM/GRU; stacking nhiều lớp để RF lớn làm tăng depth/chi phí. <strong>LSTM/GRU mạnh</strong> ở dependency dài hạn biến động, <strong>yếu</strong> ở tuần tự (không song song), khó train trên chuỗi rất dài. Thực tế: conv nén + RNN (15.12) hoặc WaveNet + attention lai là phổ biến.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao forecasting bắt buộc causal, còn image classification thì không?</summary>
+      <div class="soc-a">Bản chất khác nhau về <strong>thời gian</strong>: image là tập cố định — mọi pixel cùng "thời điểm", nhìn cả ảnh là đúng. Sequence forecasting có thứ tự: output tại t phải suy ra từ thông tin <em>đã có</em> tại t (quá khứ). Nếu kernel đọc x[t+1] thì tại inference thật bạn chưa có x[t+1] → train/inference lệch nhau (mismatch), và validation gian lận vì x[t+1] chính là điều cần dự đoán. <strong>Tự kiểm chứng:</strong> train 2 mô hình same/causal trên cùng data — same thắng ảo trên val, nhưng khi forecast một bước thật (không có tương lai) thì causal đúng hơn.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất dilation thay đổi điều gì — weights, input, hay cả hai?</summary>
+      <div class="soc-a"><strong>Không weights, không số input — chỉ vị trí tap.</strong> Cùng k weights đọc {t−d, …, t} thay vì {t−k+1, …, t}. Nên: (1) params không đổi; (2) mỗi lớp "kéo" thêm (k−1)·d ô quá khứ; (3) information density giảm — giữa các tap có "lỗ" (gridding), được lấp dần bởi lớp sau có d nhỏ hơn (đó là lý do schedule lặp lại 1,2,4,8,1,2,4,8 thay vì 1,2,4,8,16,32,64,128 duy nhất).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao tính RF của MỘT lớp conv 1D bất kỳ?</summary>
+      <div class="soc-a">Công thức: <strong>RF_out = RF_in + (k − 1) · d</strong>, khởi tạo RF_in = 1 (chính ô output). Với stack: RF = 1 + Σ(kᵢ−1)·dᵢ. Ví dụ script: 1 + (2−1)(1+2+4+8+1+2+4+8) = 31. <strong>Tự kiểm chứng:</strong> viết vòng lặp trong notebook cộng dồn từng lớp, so với <code>1 + sum((2-1)*r for r in rates)</code> trong source — phải khớp 31. Nếu có stride &gt; 1 thì công thức tổng quát hơn (chia tỷ lệ theo stride) — bài này stride=1 nên đơn giản.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu bỏ hết dilation (8 lớp d=1) thì chuyện gì xảy ra?</summary>
+      <div class="soc-a">RF chỉ còn <strong>9</strong> steps (1 + 8·1). Params y hệt 15,077. Mô hình chỉ "thấy" 9 bước gần nhất — với chuỗi sin chu kỳ 13 và 27 (trong data) thì 9 steps <em>chưa đủ</em> thấy hết chu kỳ → underfit ngữ cảnh, loss cao hơn. Đây là baseline đối chứng trong bảng lab: cùng chi phí, RF thấp hơn 3.4×. Nếu depth tăng lên 32 lớp d=1 thì RF=33 ≈ 31 — đúng bằng WaveNet 8 lớp, nhưng depth 4×, train chậm hơn, gradient path dài hơn.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Expansion dilation nhanh (1,2,4,8,…) chậm (1,1,2,2,4,4,…) — đổi lấy gì?</summary>
+      <div class="soc-a"><strong>Nhanh (nhân đôi mỗi lớp):</strong> RF tăng exponential — 8 lớp được 31, nhưng giữa các tap xuất hiện lỗ (gridding artifact): mỗi lớp chỉ đọc 2 ô cách nhau d, thông tin ở ô giữa bị bỏ lọt cho tới khi lớp sau có d nhỏ lấp lại (schedule lặp 1,2,4,8,1,2,4,8 giúp lấp). <strong>Chậm (nhân đôi mỗi 2 lớp):</strong> RF nở chậm hơn nhưng denser, ít gridding. <strong>Chọn:</strong> WaveNet gốc dùng block lặp nhiều dilation nhỏ trong 1 block rồi mới nhân — cân bằng RF nhanh + phủ dày. Với RF=31 đủ cho chu kỳ ≤30 bước thì schedule script là hợp lý.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Causal dilated CNN có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) <strong>RF sai lệch bài toán</strong> — RF=31 nhưng dependency 100+ bước → ceiling loss; (2) <strong>Quên causal khi deploy</strong> — train causal nhưng pipeline inference cấp window lệch pha (dùng cả giá trị sau t) → sai thời điểm; (3) <strong>Gridding</strong> — dilation quá lớn, lớp sau không lấp lỗ → information thưa; (4) <strong>So sánh không công bằng</strong> — khen WaveNet nhưng bỏ sót tham số nhiều hơn baseline; (5) <strong>Normalization sai</strong> — BatchNorm trộn batch dọc trục thời gian có thể rò rỉ thống kê tương lai (nên dùng LayerNorm/causal norm).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao tự chứng minh model không nhìn tương lai?</summary>
+      <div class="soc-a">(1) <strong>Kiểm tra kiến trúc</strong>: mọi conv phải padding="causal"; (2) <strong>Gradient test</strong>: tính ∂output[t]/∂x[t+k] với k&gt;0 — phải bằng 0 (dùng GradientTape, giống bài 15.2); (3) <strong>Shuffle tương lai</strong>: hoán đổi x[t+1…] — output[t] không đổi; (4) <strong>RF formula</strong>: 1+Σ(k−1)·d = 31 khớp print của script; (5) <strong>Rolling-origin eval</strong>: forecast từng bước một bằng đúng cửa sổ có sẵn — nếu "tương lai" lọt vào thì MAE train/valid lệch xa nhau.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ bài này với các bài còn lại của chương 15?</summary>
+      <div class="soc-a">15.1–15.4 dựng nền RNN + baselines; 15.5–15.7 Dense/SimpleRNN/Deep RNN; 15.8 Multi-Step; 15.9 gradient + dropout; 15.10 custom cell; 15.11 LSTM/GRU; 15.12 Conv1D+GRU (conv nén trước RNN); 15.13 Conv1D thuần (causal, 4 lớp, RF=16); <strong>15.14 (bài này)</strong> thêm causal + dilation lặp block → RF 31 song song; 15.16 seq2seq multi-output. Chuỗi progression: từ "RNN nhớ dài nhưng chậm" → "CNN nhìn rộng nhưng phải thiết kế RF" → sau đó (nếu có) attention lai cả hai.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng causal dilated CNN vào sản phẩm thật?</summary>
+      <div class="soc-a">(1) <strong>Demand forecasting</strong> (CTA ridership): window 256 ngày, RF phải ≥ chu kỳ đang bắt (7/30) — RF=31 đủ weekly, thêm lớp nếu cần yearly; (2) <strong>Audio/speech generation</strong> (WaveNet gốc): từng sample một, dilation exponential cho ngữ cảnh hàng nghìn sample; (3) <strong>IoT sensor anomaly</strong>: causal để phát hiện "đến thời điểm này bất thường chưa"; (4) <strong>Click-stream/churn</strong>: sequence hành vi, train song song. Production: (a) tính RF trước, in vào model card; (b) test gradient=0 với tương lai; (c) monitor drift trên rolling window, retrain định kỳ.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> trong Notebook, (1) chạy script 13_wavenet_causal_dilated_cnn.py,
+        verify dòng RF=31 và model.summary() 15,077 params; (2) đổi schedule thành
+        (1,2,4,8,16,32,64,128) — RF bao nhiêu? So với T=256; (3) thay kernel_size=3
+        với rates (1,2,4,8)×2 — RF và params đổi bao nhiêu?; (4) viết test GradientTape:
+        ∂output[t]/∂x[t+5] phải = 0 (chứng minh causal).
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Causal + dilation</strong>: padding="causal" chặn tương lai; dilation_rate (1,2,4,8)×2 mở RF theo cấp số nhân.</li>
+      <li><strong>RF = 1 + Σ(k−1)·d = 31</strong> với kernel=2 — tính bằng tay trước khi train, in ngay trong script.</li>
+      <li><strong>Dilation miễn phí</strong>: cùng 15,077 params, RF 9 → 31 (+244%) so với baseline không dilation.</li>
+      <li><strong>RF phải khớp bài toán</strong>: RF=31 vs cửa sổ T=256 — đủ cho chu kỳ ngắn, chưa đủ cho dependency dài.</li>
+      <li><strong>Thế mạnh song song</strong>: thay RNN tuần tự khi chuỗi dài; điểm yếu là RF cố định, không có bộ nhớ dài hạn linh hoạt.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>Causal padding</dt><dd>Pad zeros chỉ bên trái; output[t] phụ thuộc input ≤ t — bắt buộc cho forecasting/autoregressive để không rò rỉ tương lai.</dd></div>
+      <div><dt>Dilation rate</dt><dd>Khoảng cách d giữa các tap của kernel: tap {t, t−d, …}. Không đổi số params, chỉ đổi vị trí đọc input.</dd></div>
+      <div><dt>Receptive field</dt><dd>Số time step đầu vào ảnh hưởng tới 1 output. Stack conv: RF = 1 + Σ(kᵢ−1)·dᵢ (cộng dồn theo lớp).</dd></div>
+      <div><dt>WaveNet</dt><dd>Kiến trúc conv nhân quả dilation cấp số nhân (van den Oord, 2016) cho audio generation; bản đây là phiên bản giản lược cho forecasting.</dd></div>
+      <div><dt>Pointwise Conv1D</dt><dd>Conv kernel=1 — trộn channel mà không mở rộng thời gian; dùng làm head 1×1 cuối stack.</dd></div>
+      <div><dt>Gridding artifact</dt><dd>Lỗ thông tin giữa các tap khi dilation quá lớn; mitigated bằng block nhiều dilation nhỏ lặp lại (1,2,4,8)×2.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 15 · Lesson 15.14 — WaveNet Causal Dilated CNN</span>
+    <span class="mono">dilation (1,2,4,8)×2 · RF 31 · 15,077 params</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab receptive field explorer: schedule + kernel → RF/params ══ */
+(() => {
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  const CONFIGS = {
+    wavenet: {
+      name: "(1,2,4,8)×2 — script default",
+      rates: [1, 2, 4, 8, 1, 2, 4, 8],
+      note: "WaveNet giản lược — 8 lớp, RF=31 với k=2"
+    },
+    once: {
+      name: "(1,2,4,8) — 1 block",
+      rates: [1, 2, 4, 8],
+      note: "Một block duy nhất — RF=16 với k=2"
+    },
+    triad: {
+      name: "(1,2,4)×2 — block lặp nhỏ",
+      rates: [1, 2, 4, 1, 2, 4],
+      note: "Lặp khối nhỏ — RF=15 với k=2"
+    },
+    nodil: {
+      name: "(1)×8 — không dilation",
+      rates: [1, 1, 1, 1, 1, 1, 1, 1],
+      note: "Baseline cùng depth — RF=9, cùng params"
+    },
+    deep: {
+      name: "(1,2,4,8,16,32,64,128) — dilation lớn",
+      rates: [1, 2, 4, 8, 16, 32, 64, 128],
+      note: "Σd=255 → RF=256 với k=2 = đúng cửa sổ T"
+    }
+  };
+
+  const FEATURES = 5, FILTERS = 32;
+
+  function rfOf(rates, k) {
+    return 1 + rates.reduce((s, d) => s + (k - 1) * d, 0);
+  }
+  function paramsOf(rates, k) {
+    const n = rates.length;
+    let p = k * FEATURES * FILTERS + FILTERS;          // lớp 1: in=5
+    p += (n - 1) * (k * FILTERS * FILTERS + FILTERS);  // lớp 2..n: in=32
+    p += FILTERS * FEATURES + FEATURES;                // pointwise 1×1 → 5
+    return p;
+  }
+  /* Tập offset input thực sự ảnh hưởng output (DP qua từng lớp) */
+  function reachableOffsets(rates, k) {
+    let set = new Set([0]);
+    for (const d of rates) {
+      const next = new Set();
+      for (const s of set) for (let j = 0; j < k; j++) next.add(s + j * d);
+      set = next;
+    }
+    return set;
+  }
+
+  function draw() {
+    const c = $("rfCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height, padL = 96, padR = 24, padT = 42;
+    ctx.clearRect(0, 0, W, H);
+
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const c1 = cssVar("--c1") || "#ff7f0e";
+    const surf2 = cssVar("--surface-2") || "#eef1f6";
+
+    const key = $("configSelect").value;
+    const k = +$("kernelRange").value;
+    const rates = CONFIGS[key].rates;
+    const n = rates.length;
+
+    /* RF tích lũy sau từng lớp */
+    const cums = [];
+    let acc = 1;
+    for (const d of rates) { acc += (k - 1) * d; cums.push(acc); }
+    const maxRF = acc;
+    const barH = Math.min(22, (H * 0.52 - padT) / n);
+    const plotW = W - padL - padR;
+
+    ctx.fillStyle = mutedCol; ctx.font = "bold 13px system-ui"; ctx.textAlign = "left";
+    ctx.fillText("Cumulative receptive field theo lớp (k=" + k + ")", padL, 24);
+
+    /* lưới dọc */
+    ctx.strokeStyle = lineCol; ctx.lineWidth = 1;
+    const tickStep = Math.max(1, Math.ceil(maxRF / 8));
+    for (let v = 0; v <= maxRF; v += tickStep) {
+      const x = padL + (v / maxRF) * plotW;
+      ctx.beginPath(); ctx.moveTo(x, padT - 6); ctx.lineTo(x, padT + n * barH + 8); ctx.stroke();
+      ctx.fillStyle = mutedCol; ctx.font = "10px system-ui"; ctx.textAlign = "center";
+      ctx.fillText(String(v), x, padT + n * barH + 22);
+    }
+
+    /* bars + nhãn lớp */
+    rates.forEach((d, i) => {
+      const y = padT + i * barH;
+      const w = (cums[i] / maxRF) * plotW;
+      ctx.fillStyle = i === n - 1 ? c0 : c0 + "99";
+      ctx.fillRect(padL, y + 2, w, barH - 6);
+      if (i === n - 1) { ctx.strokeStyle = c0; ctx.lineWidth = 2; ctx.strokeRect(padL, y + 2, w, barH - 6); }
+      ctx.fillStyle = mutedCol; ctx.font = "11px system-ui"; ctx.textAlign = "right";
+      ctx.fillText("L" + (i + 1) + " d=" + d, padL - 8, y + barH / 2 + 3);
+      ctx.textAlign = "left"; ctx.fillStyle = c0; ctx.font = "bold 10px JetBrains Mono, monospace";
+      ctx.fillText("RF=" + cums[i], padL + w + 6, y + barH / 2 + 3);
+    });
+
+    /* dải input offsets */
+    const reach = reachableOffsets(rates, k);
+    const stripY = padT + n * barH + 44;
+    ctx.fillStyle = mutedCol; ctx.font = "11px system-ui"; ctx.textAlign = "left";
+    ctx.fillText("Input offsets ảnh hưởng output[t] (0 = chính t, dương = quá khứ)", padL, stripY - 8);
+
+    const cellW = plotW / maxRF;
+    const cellH = 26;
+    for (let off = 0; off < maxRF; off++) {
+      const x = padL + off * cellW;
+      if (reach.has(off)) {
+        ctx.fillStyle = c1;
+        ctx.fillRect(x, stripY, Math.max(cellW - 0.5, 0.8), cellH);
+      } else {
+        ctx.fillStyle = surf2;
+        ctx.fillRect(x, stripY, Math.max(cellW - 0.5, 0.8), cellH);
+        ctx.strokeStyle = lineCol; ctx.lineWidth = 1;
+        ctx.strokeRect(x + 0.5, stripY + 0.5, Math.max(cellW - 1, 1), cellH - 1);
+      }
+    }
+    ctx.fillStyle = mutedCol; ctx.font = "10px system-ui"; ctx.textAlign = "left";
+    ctx.fillText("0", padL, stripY + cellH + 14);
+    ctx.textAlign = "right";
+    ctx.fillText(String(maxRF - 1), padL + plotW, stripY + cellH + 14);
+    ctx.textAlign = "center";
+    const covered = [...reach].length;
+    ctx.fillText(covered + "/" + maxRF + " offsets được chạm", padL + plotW / 2, stripY + cellH + 14);
+  }
+
+  function renderTable() {
+    const tb = $("cmp-tbody");
+    const k = +$("kernelRange").value;
+    const sel = $("configSelect").value;
+    tb.innerHTML = "";
+    Object.keys(CONFIGS).forEach(key => {
+      const cfg = CONFIGS[key];
+      const rf = rfOf(cfg.rates, k);
+      const p = paramsOf(cfg.rates, k);
+      const sumD = cfg.rates.reduce((s, d) => s + d, 0);
+      const ratio = (rf / p * 1000).toFixed(2);
+      const tr = document.createElement("tr");
+      const label = key === sel ? `<span class="good">${cfg.name}</span>` : cfg.name;
+      tr.innerHTML =
+        `<td class="mono">${label}</td>` +
+        `<td class="num">${cfg.rates.length}</td>` +
+        `<td class="num">${sumD}</td>` +
+        `<td class="num">${rf}</td>` +
+        `<td class="num">${p.toLocaleString()}</td>` +
+        `<td class="num">${ratio}</td>` +
+        `<td class="muted">${cfg.note}</td>`;
+      tb.appendChild(tr);
+    });
+  }
+
+  function update() {
+    const key = $("configSelect").value;
+    const cfg = CONFIGS[key];
+    const k = +$("kernelRange").value;
+    const rf = rfOf(cfg.rates, k);
+    const p = paramsOf(cfg.rates, k);
+    const baseRF = rfOf(cfg.rates.map(() => 1), k);   // cùng depth, d=1
+    const maxD = Math.max(...cfg.rates);
+
+    $("configLabel").textContent = cfg.name;
+    $("kernelValue").textContent = String(k);
+    $("valRF").textContent = rf + " steps";
+    $("valLayers").textContent = String(cfg.rates.length);
+    $("valParams").textContent = p.toLocaleString();
+    $("valMaxD").textContent = String(maxD);
+    $("valBaseline").textContent = baseRF + " → " + rf + " (×" + (rf / baseRF).toFixed(1) + ")";
+
+    let msg;
+    if (key === "wavenet") {
+      msg = "Script default: 8 lớp dilation 1,2,4,8,1,2,4,8. Với k=2 RF=31, params 15,077 — đủ cho chu kỳ ≤30 bước, cùng depth nên so sánh công bằng với nodil.";
+    } else if (key === "nodil") {
+      msg = "Baseline không dilation: cùng depth, cùng params, RF chỉ " + rf + ". Đây là đối chứng — cùng chi phí nhưng receptive field thấp hơn " + (rfOf(CONFIGS.wavenet.rates, k) / rf).toFixed(1) + "× so với schedule script tại k=" + k + ".";
+    } else if (key === "deep") {
+      msg = "Dilation lớn (1..128): Σd=255 → RF=" + rf + " với k=" + k + (rf >= 256 ? " — chạm đúng cửa sổ T=256 của script, mỗi output thấy toàn bộ input." : ". Thêm depth/dilation để chạm T=256.");
+    } else if (key === "once") {
+      msg = "Một block (1,2,4,8): RF=" + rf + " với k=" + k + " — nhẹ hơn script (4 lớp) nhưng RF nhỏ hơn, hợp khi dependency ngắn.";
+    } else {
+      msg = "Khối (1,2,4) lặp 2 lần: " + cfg.rates.length + " lớp, RF=" + rf + " với k=" + k + " — gridding được lấp tốt vì luôn có d=1 trong block.";
+    }
+    $("interpret").textContent = msg;
+    $("canvasNote").textContent = "RF = 1 + Σ(k−1)·d = " + rf + " · reachable " + [...reachableOffsets(cfg.rates, k)].length + "/" + rf;
+    draw();
+    renderTable();
+  }
+
+  $("configSelect").addEventListener("change", update);
+  $("kernelRange").addEventListener("input", update);
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l1514-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l1514-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+</body>
+</html>

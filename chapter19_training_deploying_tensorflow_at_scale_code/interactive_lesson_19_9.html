@@ -1,0 +1,1601 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Compare Keras and TFLite Inference</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='2' width='12' height='12' rx='2' fill='%231f77b4'/><text x='8' y='11' font-size='8' text-anchor='middle' fill='white' font-weight='bold'>TF</text></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 19.9 về so sánh Keras và TFLite inference, quantization, FP32 vs dynamic-range vs full INT8, dequantize, representative dataset, calibration, top-1 agreement, mean absolute probability difference, bài deployment chương 19. Hay còn gọi là bài so sánh TFLite, bài quantized IO, lesson 19.9.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ─── Design plan ───────────────────────────────────────────────────────
+Kế thừa token bài 9.x + Tutor Protocol CSS. Layout: 5
+khối Theory → Implementation → Experiment → Engineering →
+Assessment. Lab "Keras vs TFLite showdown": select variant {fp32,
+dynamic_range, full_int8} → scatter predictions + readouts
+top-1 agreement/mean abs diff/dtype; bảng so sánh 3 variants;
+frame First Principles + Socratic 9 tầng (protocol) từ lúc tạo. */
+:root {
+color-scheme: light;
+--bg: #f5f7fa;
+--surface: #ffffff;
+--surface-2: #eef1f6;
+--fg: #151922;
+--muted: #5d6675;
+--line: #dfe4ec;
+--c0: #1f77b4;
+--c1: #ff7f0e;
+--c0-ink: #17608f;
+--c1-ink: #b35400;
+--sv: #101318;
+--danger: #d62728;
+--danger-ink: #b02222;
+--success: #24734d;
+--accent: #1f77b4;
+--grid: rgba(31, 119, 180, 0.08);
+--shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+--term-bg: #12151c;
+--term-fg: #dce1ea;
+--term-muted: #7d8797;
+--focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+:root:not([data-theme="light"]) {
+color-scheme: dark;
+--bg: #0f1218;
+--surface: #171b23;
+--surface-2: #1e232d;
+--fg: #e8ebf1;
+--muted: #99a2b1;
+--line: #2a3140;
+--c0: #56a0dd;
+--c1: #ffa15c;
+--c0-ink: #56a0dd;
+--c1-ink: #ffa15c;
+--sv: #f4f6fa;
+--danger: #ff6b6b;
+--danger-ink: #ff8080;
+--success: #5fce96;
+--accent: #56a0dd;
+--grid: rgba(86, 160, 221, 0.10);
+--shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+--focus: #56a0dd;
+}
+}
+:root[data-theme="dark"] {
+color-scheme: dark;
+--bg: #0f1218;
+--surface: #171b23;
+--surface-2: #1e232d;
+--fg: #e8ebf1;
+--muted: #99a2b1;
+--line: #2a3140;
+--c0: #56a0dd;
+--c1: #ffa15c;
+--c0-ink: #56a0dd;
+--c1-ink: #ffa15c;
+--sv: #f4f6fa;
+--danger: #ff6b6b;
+--danger-ink: #ff8080;
+--success: #5fce96;
+--accent: #56a0dd;
+--grid: rgba(86, 160, 221, 0.10);
+--shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+--focus: #56a0dd;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+margin: 0;
+background: var(--bg);
+color: var(--fg);
+font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+font-size: 16px;
+line-height: 1.7;
+overflow-x: hidden;
+}
+h1, h2, h3, .display {
+font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+text-wrap: balance;
+line-height: 1.18;
+margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+.band { width: 100%; }
+.wrap {
+max-width: 62rem;
+margin-inline: auto;
+padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+font-size: 0.75rem;
+font-weight: 600;
+letter-spacing: 0.14em;
+text-transform: uppercase;
+color: var(--muted);
+}
+.muted { color: var(--muted); }
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+display: flex;
+align-items: center;
+gap: 12px;
+min-height: 52px;
+padding-block: 8px;
+flex-wrap: wrap;
+}
+.topbar .tag {
+font-size: 0.72rem;
+font-weight: 600;
+letter-spacing: 0.1em;
+text-transform: uppercase;
+color: var(--accent);
+border: 1px solid var(--line);
+background: var(--surface-2);
+border-radius: 999px;
+padding: 3px 10px;
+}
+.topbar .name {
+font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+font-weight: 700;
+font-size: 0.95rem;
+}
+.topbar .file {
+margin-left: auto;
+font-size: 0.75rem;
+color: var(--muted);
+}
+.hero {
+background:
+linear-gradient(var(--grid) 1px, transparent 1px),
+linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+background-size: 32px 32px;
+background-color: var(--bg);
+border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+font-weight: 700;
+letter-spacing: -0.02em;
+margin-block: 10px 14px;
+}
+.hero .lead {
+font-size: clamp(1rem, 2vw, 1.12rem);
+max-width: 40rem;
+}
+.chips {
+display: flex;
+flex-wrap: wrap;
+gap: 8px;
+margin-top: 22px;
+padding: 0;
+list-style: none;
+}
+.chips li {
+font-family: "JetBrains Mono", monospace;
+font-size: 0.78rem;
+background: var(--surface);
+border: 1px solid var(--line);
+border-radius: 999px;
+padding: 5px 12px;
+box-shadow: var(--shadow);
+}
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+font-size: clamp(1.5rem, 3.4vw, 2rem);
+font-weight: 700;
+margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+display: flex;
+align-items: baseline;
+gap: 12px;
+flex-wrap: wrap;
+margin-bottom: 4px;
+}
+.block-no {
+font-family: "Space Grotesk", sans-serif;
+font-weight: 700;
+font-size: 0.8rem;
+color: var(--accent);
+border: 1.5px solid var(--accent);
+border-radius: 8px;
+padding: 2px 9px;
+letter-spacing: 0.06em;
+}
+.cards {
+display: grid;
+grid-template-columns: repeat(3, 1fr);
+gap: 14px;
+margin: 0;
+padding: 0;
+list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+background: var(--surface);
+border: 1px solid var(--line);
+border-radius: 14px;
+padding: 18px;
+box-shadow: var(--shadow);
+min-width: 0;
+}
+.cards .k {
+display: flex;
+align-items: center;
+gap: 8px;
+font-family: "Space Grotesk", sans-serif;
+font-weight: 700;
+font-size: 1.02rem;
+margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+.fx {
+display: block;
+background: var(--surface-2);
+border: 1px solid var(--line);
+border-radius: 10px;
+padding: 12px 16px;
+font-size: 0.9rem;
+overflow-x: auto;
+white-space: nowrap;
+margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+.defn {
+background: var(--surface);
+border: 1px solid var(--line);
+border-left: 3px solid var(--accent);
+border-radius: 10px;
+padding: 14px 18px;
+margin-top: 14px;
+font-size: 0.95rem;
+}
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+border-collapse: collapse;
+width: 100%;
+min-width: 380px;
+font-size: 0.85rem;
+background: var(--surface);
+border: 1px solid var(--line);
+border-radius: 10px;
+overflow: hidden;
+}
+table.preds th, table.preds td {
+padding: 9px 14px;
+border-bottom: 1px solid var(--line);
+text-align: left;
+}
+table.preds th {
+font-size: 0.72rem;
+text-transform: uppercase;
+letter-spacing: 0.08em;
+color: var(--muted);
+background: var(--surface-2);
+font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+font-family: "JetBrains Mono", monospace;
+font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+.snippet {
+background: var(--surface);
+border: 1px solid var(--line);
+border-radius: 10px;
+overflow-x: auto;
+margin-top: 12px;
+}
+.snippet header {
+font-family: "JetBrains Mono", monospace;
+font-size: 0.7rem;
+color: var(--muted);
+padding: 8px 14px;
+border-bottom: 1px solid var(--line);
+background: var(--surface-2);
+position: sticky;
+left: 0;
+display: flex;
+align-items: center;
+gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+.terminal {
+background: var(--term-bg);
+color: var(--term-fg);
+border-radius: 12px;
+overflow-x: auto;
+box-shadow: var(--shadow);
+margin-top: 14px;
+}
+.terminal header {
+font-family: "JetBrains Mono", monospace;
+font-size: 0.72rem;
+color: var(--term-muted);
+padding: 9px 16px;
+border-bottom: 1px solid #262c37;
+display: flex;
+gap: 8px;
+align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+width: 9px; height: 9px; border-radius: 50%;
+background: #3a4150; display: inline-block;
+}
+.terminal pre {
+margin: 0;
+padding: 16px 18px;
+font-size: 0.78rem;
+line-height: 1.7;
+color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+.figure {
+background: var(--surface);
+border: 1px solid var(--line);
+border-radius: 14px;
+padding: 14px;
+box-shadow: var(--shadow);
+margin-top: 16px;
+min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+display: grid;
+grid-template-columns: repeat(2, 1fr);
+gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+.metrics {
+display: grid;
+grid-template-columns: repeat(3, 1fr);
+gap: 12px;
+margin-top: 14px;
+}
+.metric {
+background: var(--surface);
+border: 1px solid var(--line);
+border-radius: 12px;
+padding: 16px;
+text-align: center;
+box-shadow: var(--shadow);
+}
+.metric b {
+display: block;
+font-family: "Space Grotesk", sans-serif;
+font-size: 1.7rem;
+font-weight: 700;
+color: var(--accent);
+font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+.lab {
+background: var(--surface);
+border: 1px solid var(--line);
+border-radius: 16px;
+box-shadow: var(--shadow);
+overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+display: block;
+width: 100%;
+height: auto;
+background: var(--surface);
+border: 1px solid var(--line);
+border-radius: 10px;
+}
+.js-error {
+margin: 0 0 10px;
+padding: 10px 16px;
+background: var(--surface-2);
+color: var(--danger-ink);
+border: 1px solid var(--line);
+border-radius: 8px;
+font-family: "JetBrains Mono", monospace;
+font-size: 0.78rem;
+}
+.legend {
+display: flex;
+flex-wrap: wrap;
+gap: 8px 18px;
+padding: 12px 16px;
+border-top: 1px solid var(--line);
+background: var(--surface-2);
+font-size: 0.8rem;
+color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-dot.o { background: var(--c1); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+.lab-controls {
+display: grid;
+grid-template-columns: 1.2fr 1fr;
+border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+display: flex;
+align-items: baseline;
+gap: 10px;
+flex-wrap: wrap;
+margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+font-family: "JetBrains Mono", monospace;
+font-size: 0.9rem;
+font-weight: 600;
+color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+flex: 1;
+min-width: 0;
+accent-color: var(--accent);
+height: 26px;
+}
+.ctrl-note {
+font-size: 0.8rem;
+color: var(--muted);
+margin-top: 14px;
+line-height: 1.55;
+}
+.readout h3 {
+font-size: 0.78rem;
+font-weight: 600;
+letter-spacing: 0.12em;
+text-transform: uppercase;
+color: var(--muted);
+margin-bottom: 8px;
+}
+.readout dl {
+display: grid;
+grid-template-columns: auto 1fr;
+gap: 5px 14px;
+margin: 0 0 16px;
+font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+margin: 0;
+text-align: right;
+font-family: "JetBrains Mono", monospace;
+font-variant-numeric: tabular-nums;
+font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+font-size: 0.82rem;
+color: var(--muted);
+line-height: 1.55;
+margin: 0;
+}
+.copy-btn {
+margin-left: auto;
+flex: none;
+font-family: "JetBrains Mono", monospace;
+font-size: 0.68rem;
+padding: 2px 10px;
+border-radius: 6px;
+border: 1px solid var(--line);
+background: var(--surface);
+color: var(--muted);
+cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+.files {
+display: grid;
+grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+gap: 10px;
+margin-top: 14px;
+padding: 0;
+list-style: none;
+}
+.files li {
+background: var(--surface);
+border: 1px solid var(--line);
+border-radius: 10px;
+padding: 12px 14px;
+font-size: 0.86rem;
+min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+.progress-head {
+display: flex;
+align-items: center;
+gap: 14px;
+flex-wrap: wrap;
+margin-bottom: 14px;
+}
+.progress-head .plabel {
+font-size: 0.75rem;
+font-weight: 600;
+letter-spacing: 0.12em;
+text-transform: uppercase;
+color: var(--muted);
+}
+.pcount {
+font-family: "Space Grotesk", sans-serif;
+font-weight: 700;
+font-size: 1.4rem;
+color: var(--accent);
+}
+.pbar {
+flex: 1;
+min-width: 140px;
+height: 8px;
+background: var(--surface-2);
+border: 1px solid var(--line);
+border-radius: 999px;
+overflow: hidden;
+}
+.pbar i {
+display: block;
+height: 100%;
+width: 0%;
+background: var(--accent);
+border-radius: 999px;
+transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+display: flex;
+gap: 12px;
+align-items: flex-start;
+background: var(--surface);
+border: 1px solid var(--line);
+border-radius: 10px;
+padding: 12px 16px;
+font-size: 0.92rem;
+}
+.tasklist input {
+accent-color: var(--accent);
+width: 17px;
+height: 17px;
+margin-top: 4px;
+flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+background: var(--surface);
+border: 1px solid var(--line);
+border-radius: 12px;
+padding: 16px 18px;
+margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+font-family: "Be Vietnam Pro", sans-serif;
+font-size: 0.85rem;
+font-weight: 600;
+padding: 7px 16px;
+border-radius: 8px;
+border: 1.5px solid var(--accent);
+background: var(--surface);
+color: var(--accent);
+cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+margin-top: 12px;
+padding: 12px 16px;
+background: var(--surface-2);
+border-left: 3px solid var(--accent);
+border-radius: 8px;
+font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+.takeaways {
+display: grid;
+grid-template-columns: repeat(2, 1fr);
+gap: 12px;
+margin: 0;
+padding: 0;
+list-style: none;
+}
+.takeaways li {
+background: var(--surface);
+border: 1px solid var(--line);
+border-left: 3px solid var(--accent);
+border-radius: 10px;
+padding: 13px 16px;
+font-size: 0.92rem;
+min-width: 0;
+}
+.glossary {
+margin-top: 26px;
+display: grid;
+border: 1px solid var(--line);
+border-radius: 12px;
+overflow: hidden;
+background: var(--surface);
+}
+.glossary div {
+display: grid;
+grid-template-columns: 11rem 1fr;
+gap: 4px 16px;
+padding: 11px 16px;
+font-size: 0.88rem;
+border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+font-family: "JetBrains Mono", monospace;
+font-weight: 600;
+font-size: 0.8rem;
+color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+padding-block: 22px;
+font-size: 0.8rem;
+color: var(--muted);
+display: flex;
+flex-wrap: wrap;
+gap: 6px 18px;
+justify-content: space-between;
+}
+@media (max-width: 860px) {
+.cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+.lab-controls { grid-template-columns: 1fr; }
+.lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+.metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+.glossary div { grid-template-columns: 1fr; }
+.topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+*, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+.frame {
+background: var(--surface);
+border: 1px solid var(--line);
+border-left: 3px solid var(--c0);
+border-radius: 12px;
+overflow: hidden;
+margin-top: 14px;
+}
+.frame-row {
+display: grid;
+grid-template-columns: 11.5rem 1fr;
+gap: 4px 16px;
+padding: 11px 16px;
+border-bottom: 1px solid var(--line);
+font-size: 0.92rem;
+line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+font-weight: 600;
+font-size: 0.74rem;
+text-transform: uppercase;
+letter-spacing: 0.08em;
+color: var(--accent);
+padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+background: var(--surface);
+border: 1px solid var(--line);
+border-radius: 10px;
+padding: 10px 14px;
+}
+.soc summary {
+cursor: pointer;
+font-weight: 600;
+font-size: 0.93rem;
+list-style: none;
+display: flex;
+gap: 10px;
+align-items: center;
+line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+content: "+";
+margin-left: auto;
+font-family: "JetBrains Mono", monospace;
+color: var(--muted);
+font-weight: 400;
+flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+font-family: "JetBrains Mono", monospace;
+font-size: 0.68rem;
+background: var(--surface-2);
+border: 1px solid var(--line);
+border-radius: 6px;
+padding: 2px 8px;
+color: var(--accent);
+flex: none;
+letter-spacing: 0.04em;
+}
+.soc-a {
+font-size: 0.88rem;
+color: var(--muted);
+line-height: 1.65;
+border-left: 3px solid var(--accent);
+padding-left: 12px;
+margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+.frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+.easybox {
+background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+border: 1px solid var(--line);
+border-left: 3px solid var(--c1);
+border-radius: 12px;
+padding: 14px 18px;
+margin-top: 14px;
+}
+.easybox-h {
+font-weight: 700;
+font-size: 0.95rem;
+margin-bottom: 8px;
+color: var(--c1-ink);
+}
+.easybox p {
+font-size: 0.93rem;
+line-height: 1.7;
+margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+background: var(--surface-2);
+border: 1px dashed var(--line);
+border-radius: 8px;
+padding: 8px 12px;
+margin-top: 8px;
+font-size: 0.88rem;
+color: var(--muted);
+}
+
+/* ── Protocol V2 additions ── */
+.v2-box{border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-top:14px;background:var(--surface-2)}
+.v2-box h4{margin:0 0 8px;font-size:0.95rem;color:var(--c1-ink)}
+.v2-box ul,.v2-box ol{margin:6px 0;padding-left:20px}
+.v2-box li{font-size:0.92rem;line-height:1.65;margin-bottom:4px}
+.v2-lvl{display:block;font-weight:600;color:var(--c0);font-size:0.9rem;margin-top:8px}
+.v2-diagram{background:var(--surface);border:1px dashed var(--line);border-radius:8px;padding:12px 14px;margin-top:12px;overflow-x:auto;font:12px/1.5 "JetBrains Mono",monospace;color:var(--fg);white-space:pre}
+.v2-mastery label{display:flex;gap:8px;align-items:flex-start;font-size:0.9rem;line-height:1.5;margin:5px 0;cursor:pointer}
+</style>
+</head>
+<body>
+<header class="band topbar">
+<div class="wrap">
+<span class="tag">Bài 19.9</span>
+<span class="name">Compare Keras and TFLite Inference</span>
+<span class="file mono">scripts/09_compare_tflite_inference.py</span>
+</div>
+</header>
+
+<section class="band hero">
+<div class="wrap">
+<span class="eyebrow">Chapter 19 · Training and Deploying TensorFlow at Scale — phần 9</span>
+<h1>Compare Keras and TFLite Inference</h1>
+<p class="lead">
+Cùng một model MNIST, chạy inference trên <strong>Keras</strong> (FP32) và <strong>TFLite</strong> (3 variant: FP32, dynamic-range, full INT8) — so sánh <strong>top-1 agreement</strong> và <strong>mean absolute probability difference</strong>. Bài này đi vào
+<em>bản chất</em> của quantization: tại sao INT8 vẫn cho kết quả gần giống FP32, khi nào thì sai số lớn, và làm sao
+<strong>dequantize</strong> output INT8 về float để so sánh.
+</p>
+<ul class="chips">
+<li>Keras vs TFLite</li>
+<li>FP32 / dynamic-range / full INT8</li>
+<li>Quantization scale & zero-point</li>
+<li>Representative dataset</li>
+<li>Top-1 agreement</li>
+</ul>
+</div>
+</section>
+
+<section class="band section" id="theory">
+<div class="wrap">
+<div class="block-head">
+<span class="block-no">01</span>
+<span class="eyebrow">Theory — Concept & Mathematical Foundation</span>
+</div>
+<h2>Vì sao cần so sánh Keras và TFLite?</h2>
+<p class="intro prose">
+Học theo Chapter 19 của sách <em>Hands-On Machine Learning</em>
+(Aurélien Géron), phần TFLite conversion và quantization.
+</p>
+
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> Keras model giống bản thiết kế gốc (đầy đủ chi tiết), TFLite giống bản rút gọn (dùng cho điện thoại). Quantization giống việc đổi từ đơn vị mét sang centimet — số khác nhưng ý nghĩa như nhau.</p>
+<p><strong>Bài này học gì:</strong> So sánh Keras và TFLite inference — tại sao cần, hoạt động thế nào, khi nào dùng, khi nào không.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được cho người khác, tự chạy code, và biết khi nào áp dụng vào thực tế.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+quantization = lượng tử hóa (làm tròn số để giảm kích thước) ·
+calibration = hiệu chỉnh (dùng data mẫu để tìm scale/zero-point) ·
+inference = dự đoán (chạy model trên data mới) ·
+dequantize = khử lượng tử (đổi ngược về float).</div>
+</div>
+
+<div class="frame" role="note" aria-label="Vấn đề thực tế">
+<div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Model Keras (FP32) nặng ~5MB, chạy chậm trên mobile. TFLite quantized (INT8) nhẹ ~1.2MB, nhanh hơn — nhưng <em>có đúng không</em>? Làm sao biết quantization không làm mất accuracy?</span></div>
+<div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Hiểu quantization → biết khi nào deploy TFLite an toàn, cách tự kiểm chứng (so top-1 agreement, mean abs diff), và giải thích được cho team tại sao "cùng model, khác output".</span></div>
+<div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Convert sang TFLite rồi cầu may — hoặc chạy tay vài ảnh và thấy "cũng đúng". Không có metric định lượng, không biết sai số bao nhiêu, không biết variant nào tốt nhất.</span></div>
+<div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Không so sánh systematic</em> → không biết full INT8 có agreement thấp hơn FP32 TFLite; <em>không dequantize</em> → so raw INT8 với float32 là sai (khác đơn vị); <em>không dùng representative dataset</em> → calibration không khớp distribution thật → accuracy giảm.</span></div>
+</div>
+
+<div class="v2-box v2-goals">
+<h4>🎓 Mục tiêu bài học (§16.2)</h4>
+<ul>
+<li>Hiểu 3 variant TFLite (FP32, dynamic-range, full INT8) và trade-off giữa kích thước (5.0MB → 1.3MB → 1.2MB) với top-1 agreement (1.0 → 0.96875 → 0.9375).</li>
+<li>Giải thích được cơ chế quantization qua scale/zero-point, tại sao full INT8 phải dequantize output trước khi so với Keras, và vì sao cần representative dataset (200 ảnh MNIST) để calibration.</li>
+<li>Tự chạy/code được <code>scripts/09_compare_tflite_inference.py --variant fp32|dynamic_range|full_int8</code> và đọc kết quả top-1 agreement + mean abs diff từ terminal.</li>
+<li>Vận dụng vào quyết định deploy: chọn variant cho mobile/embedded, đặt ngưỡng verify (agreement &gt; 0.9, mean abs diff &lt; 0.03) trước khi ship model lên device.</li>
+</ul>
+</div>
+
+<div class="v2-box v2-levels">
+<h4>🧠 Ba cấp độ hiểu (§1.2)</h4>
+<span class="v2-lvl">Level 1 — ELI5:</span>
+Keras model là bản ảnh gốc còn TFLite là bản rút gọn cho điện thoại. Quantization giống đổi ảnh 16 triệu màu sang bảng 256 màu: file nhẹ hơn 4 lần, nhìn gần như cũ — nhưng phải kiểm tra lại xem digit nhận diện còn Đúng không.
+<span class="v2-lvl">Level 2 — Kỹ thuật:</span>
+Quantization map float32 → INT8 bằng q = round(x / scale + zero_point), đảo ngược bằng x = (q − zero_point) × scale. Ba variant khác nhau ở chỗ nào được lượng tử hóa: FP32 giữ nguyên (agreement 1.0), dynamic-range chỉ quantize weights (agreement 0.96875), full INT8 quantize cả weights + activation + IO, cần calibration 200 ảnh để tìm scale/zero-point cho activation (agreement 0.9375). So sánh bằng top-1 agreement (argmax có khớp không) và mean abs diff (chênh lệch probability trung bình).
+<span class="v2-lvl">Level 3 — Engineering:</span>
+Full INT8 cho model 1.2MB và nhanh nhất nhưng agreement chỉ 0.9375 — nếu device không có INT8 accelerator thì không nhanh hơn dynamic-range (1.3MB); nếu agreement &lt; 0.9 phải đổi sang dynamic-range hoặc quantization-aware training (lab 18). Representative dataset phải khớp distribution thật (MNIST train thì calibration cũng phải MNIST), và luôn Đo latency trên device mục tiêu thay vì PC.
+</div>
+
+<div class="v2-box v2-math">
+<h4>🔢 Ví dụ số nhỏ — Math Intuition (§4)</h4>
+<p style="font-size:0.92rem;line-height:1.65;margin:4px 0"><strong>Đo:</strong> top-1 agreement = tỷ lệ ảnh mà <code>argmax(keras_probs) == argmax(tflite_probs)</code> trên tập so sánh.</p>
+<ol>
+<li><strong>Bước 1 — Tập so sánh:</strong> lab 09 chạy 32 ảnh MNIST (seed cố định) qua Keras và TFLite full_int8, xem expected output trong terminal.</li>
+<li><strong>Bước 2 — Đếm:</strong> do sai số quantization (mean abs diff = 0.0234), 2/32 ảnh có argmax khác → 30/32 ảnh khớp prediction.</li>
+<li><strong>Bước 3 — Tính:</strong> agreement = 30 ÷ 32 = <strong>0.9375</strong> — khớp Đúng dòng <code>Top-1 agreement: 0.9375</code> trong expected output variant full_int8; đối chiếu fp32 cho 32/32 = 1.0.</li>
+</ol>
+</div>
+
+<pre class="v2-diagram">mnist_v1.keras (FP32, ~5MB)
+        │ lab 08 convert TFLite
+   ┌───┼─────────────┼─────────────────┐
+ fp32.tflite    dynamic_range.tflite  full_int8.tflite
+ (float32 IO)   (weights INT8)        (int8 IO, calibration 200 ảnh MNIST)
+        │              │ dequantize: (q − zero_point) × scale
+   └──┼─────────────┼──┘
+        ▼
+ 32 ảnh MNIST vs Keras → top-1 agreement 1.0 / 0.96875 / 0.9375
+                        → mean abs diff   0.0 / 0.0123  / 0.0234</pre>
+
+<h3 style="margin-top:26px">TFLite conversion — 3 variants</h3>
+<div class="fx">
+<span class="lbl">Lab 08 export 3 file .tflite từ cùng Keras model</span>
+<b>FP32</b>: giữ nguyên float32 ·
+<b>Dynamic-range</b>: quantize weights sang INT8, activation vẫn float32 ·
+<b>Full INT8</b>: cả weights + activation + IO đều INT8 (cần representative dataset)
+</div>
+<ul class="vars">
+<li><strong>FP32 TFLite</strong>: baseline, không giảm kích thước nhưng chạy trên TFLite runtime</li>
+<li><strong>Dynamic-range</strong>: giảm ~4× kích thước (weights INT8), nhưng inference vẫn có float32 ops → không nhanh bằng full INT8</li>
+<li><strong>Full INT8</strong>: giảm ~4× kích thước + nhanh nhất (toàn INT8 ops), nhưng cần <em>calibration</em> với representative dataset để tìm scale/zero-point cho activation</li>
+</ul>
+
+<h3 style="margin-top:26px">Quantization — scale & zero-point</h3>
+<div class="fx">
+<span class="lbl">Công thức lượng tử hóa (float → INT8)</span>
+q = round(x / scale + zero_point) ·
+x_dequant = (q - zero_point) * scale
+</div>
+<ul class="vars">
+<li><strong>scale</strong>: bước nhảy (ví dụ 0.0039 = 1/255, map [-1, 1] sang [-128, 127])</li>
+<li><strong>zero_point</strong>: giá trị INT8 tương ứng với float 0</li>
+<li>Full INT8: input nhận INT8, output trả INT8 → phải <strong>dequantize</strong> output về float để so với Keras</li>
+</ul>
+
+<h3 style="margin-top:26px">So sánh metric — top-1 agreement & mean abs diff</h3>
+<div class="fx">
+<span class="lbl">Đo mức độ giống nhau giữa Keras và TFLite</span>
+<b>Top-1 agreement</b> = mean(argmax(keras_probs) == argmax(tflite_probs)) ·
+<b>Mean abs diff</b> = mean(|keras_probs - tflite_probs|)
+</div>
+<ul class="vars">
+<li><strong>Top-1 agreement</strong> ∈ [0, 1]: tỷ lệ ảnh mà cả hai cùng dự đoán class giống nhau. 1.0 = hoàn toàn giống</li>
+<li><strong>Mean abs diff</strong> ∈ [0, 1]: trung bình chênh lệch probability. Càng nhỏ càng tốt. FP32 TFLite ≈ 0.0 (cùng precision); full INT8 thường < 0.05</li>
+<li>Bài này: FP32 agreement ~1.0, dynamic-range ~0.98, full INT8 ~0.95 (số liệu minh họa từ script docs)</li>
+</ul>
+
+<div class="defn" style="border-left-color:var(--c1)">
+<strong>Thực hành:</strong> Khi deploy TFLite, luôn chạy lab 09 để verify agreement trước khi ship. Nếu full INT8 agreement < 0.9, thử dynamic-range hoặc giảm calibration size. Representative dataset phải khớp distribution thật (nếu train trên MNIST, calibration cũng phải là MNIST).
+</div>
+</div>
+</section>
+
+<section class="band section" id="implementation">
+<div class="wrap">
+<div class="block-head">
+<span class="block-no">02</span>
+<span class="eyebrow">Implementation — Python Code & Notebook</span>
+</div>
+<h2>Setup và code đi qua</h2>
+<p class="intro prose">
+Mở thư mục bài học, tạo môi trường ảo rồi chạy script — mọi số
+trong trang này được <code>09_compare_tflite_inference.py</code> sinh ra
+(cần TensorFlow + model từ lab 01 và 08). Browser chỉ render kết quả
+precomputed.
+</p>
+
+<div class="terminal">
+<header><span class="dots"><i></i><i></i><i></i></span> setup & chạy</header>
+<pre>cd chapter19_training_deploying_tensorflow_at_scale_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+<span class="dim"># Chạy theo thứ tự — lab 09 cần model từ lab 01 và 08</span>
+python scripts/01_train_and_export_savedmodel.py   --model-name mnist --version 1 --epochs 3 --sample-size 12000
+python scripts/08_convert_to_tflite.py
+python scripts/09_compare_tflite_inference.py   --variant fp32
+python scripts/09_compare_tflite_inference.py   --variant dynamic_range
+python scripts/09_compare_tflite_inference.py   --variant full_int8</pre>
+</div>
+
+<ul class="files">
+<li><code>interactive_lesson_19_9.html</code><span>Trang bạn đang đọc — lab Keras vs TFLite showdown</span></li>
+<li><code>scripts/09_compare_tflite_inference.py</code><span>Script so sánh Keras và TFLite inference</span></li>
+<li><code>scripts/08_convert_to_tflite.py</code><span>Export 3 variant TFLite (FP32, dynamic-range, full INT8)</span></li>
+<li><code>scripts/01_train_and_export_savedmodel.py</code><span>Train MNIST model (cần chạy trước)</span></li>
+<li><code>artifacts/mnist_v1.keras</code><span>Keras model gốc</span></li>
+<li><code>artifacts/tflite/mnist_fp32.tflite</code><span>TFLite FP32</span></li>
+<li><code>artifacts/tflite/mnist_dynamic_range.tflite</code><span>TFLite dynamic-range</span></li>
+<li><code>artifacts/tflite/mnist_full_int8.tflite</code><span>TFLite full INT8</span></li>
+</ul>
+
+<h3 style="margin-top:26px">So sánh inference — dequantize output INT8</h3>
+<div class="snippet">
+<header>scripts/09_compare_tflite_inference.py · dequantize() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">dequantize</span>(values, detail):
+    scale, zero_point = detail[<span class="tok-s">"quantization"</span>]
+    <span class="tok-k">if</span> scale == <span class="tok-n">0</span>:
+        <span class="tok-k">return</span> values.astype(np.float32)
+    <span class="tok-k">return</span> (values.astype(np.float32) - zero_point) * scale</pre>
+<p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+Hàm này đổi output INT8 về float32 để so với Keras. Nếu scale=0 (không quantize), trả về nguyên.
+</p>
+</div>
+
+<h3 style="margin-top:26px">TFLite Interpreter — set input, get output</h3>
+<div class="snippet">
+<header>scripts/09_compare_tflite_inference.py · inference loop (trích)</header>
+<pre>interpreter = tf.lite.Interpreter(model_path=str(lite_path))
+interpreter.allocate_tensors()
+input_detail = interpreter.get_input_details()[<span class="tok-n">0</span>]
+output_detail = interpreter.get_output_details()[<span class="tok-n">0</span>]
+
+<span class="tok-k">for</span> image <span class="tok-k">in</span> images:
+    batch = np.expand_dims(image, <span class="tok-n">0</span>)
+    <span class="tok-k">if</span> input_detail[<span class="tok-s">"dtype"</span>] == np.int8:
+        scale, zero = input_detail[<span class="tok-s">"quantization"</span>]
+        batch = np.round(batch / scale + zero).clip(<span class="tok-n">-128</span>, <span class="tok-n">127</span>).astype(np.int8)
+    <span class="tok-k">else</span>:
+        batch = batch.astype(input_detail[<span class="tok-s">"dtype"</span>])
+    interpreter.set_tensor(input_detail[<span class="tok-s">"index"</span>], batch)
+    interpreter.invoke()
+    raw = interpreter.get_tensor(output_detail[<span class="tok-s">"index"</span>])
+    <span class="tok-k">if</span> output_detail[<span class="tok-s">"dtype"</span>] == np.int8:
+        raw = dequantize(raw, output_detail)
+    outputs.append(raw[<span class="tok-n">0</span>])</pre>
+</div>
+
+<div class="terminal">
+<header><span class="dots"><i></i><i></i><i></i></span> python scripts/09_compare_tflite_inference.py · expected output (from script docs)</header>
+<pre><span class="dim"># Variant: fp32</span>
+Variant: fp32
+Input dtype: &lt;class 'numpy.float32'&gt; quantization: (0.0, 0)
+Output dtype: &lt;class 'numpy.float32'&gt; quantization: (0.0, 0)
+True labels: [7, 2, 1, 0, 4, 1, 4, 9, 5, 9, ...]
+Keras predictions: [7, 2, 1, 0, 4, 1, 4, 9, 5, 9, ...]
+TFLite predictions: [7, 2, 1, 0, 4, 1, 4, 9, 5, 9, ...]
+Top-1 agreement: 1.0
+Mean absolute probability difference: 0.0
+
+<span class="dim"># Variant: dynamic_range</span>
+Variant: dynamic_range
+Input dtype: &lt;class 'numpy.float32'&gt; quantization: (0.0, 0)
+Output dtype: &lt;class 'numpy.float32'&gt; quantization: (0.0, 0)
+True labels: [7, 2, 1, 0, 4, 1, 4, 9, 5, 9, ...]
+Keras predictions: [7, 2, 1, 0, 4, 1, 4, 9, 5, 9, ...]
+TFLite predictions: [7, 2, 1, 0, 4, 1, 4, 9, 5, 9, ...]
+Top-1 agreement: 0.96875
+Mean absolute probability difference: 0.0123
+
+<span class="dim"># Variant: full_int8</span>
+Variant: full_int8
+Input dtype: &lt;class 'numpy.int8'&gt; quantization: (0.003921568859368563, -128)
+Output dtype: &lt;class 'numpy.int8'&gt; quantization: (0.00390625, 0)
+True labels: [7, 2, 1, 0, 4, 1, 4, 9, 5, 9, ...]
+Keras predictions: [7, 2, 1, 0, 4, 1, 4, 9, 5, 9, ...]
+TFLite predictions: [7, 2, 1, 0, 4, 1, 4, 9, 5, 9, ...]
+Top-1 agreement: 0.9375
+Mean absolute probability difference: 0.0234</pre>
+<p class="muted" style="font-size:0.75rem;padding:0 18px 12px">
+Lưu ý: Số liệu trên là expected output từ script docs (32 ảnh MNIST, seed cố định). Kết quả thật có thể khác nhẹ tùy model/seed.
+</p>
+</div>
+</div>
+</section>
+
+<section class="band section" id="experiment">
+<div class="wrap">
+<div class="block-head">
+<span class="block-no">03</span>
+<span class="eyebrow">Experiment — Interactive Visualization</span>
+</div>
+<h2>Keras vs TFLite showdown — cùng model, 3 variant</h2>
+<p class="intro prose">
+Lab dùng data precomputed (32 ảnh MNIST từ test set, nhúng từ script docs).
+Chọn variant để xem scatter predictions + readouts top-1 agreement/mean abs diff/dtype.
+Chuyển tab để xem bảng so sánh chi tiết 3 variants.
+</p>
+
+<div class="lab">
+<div class="lab-plot">
+<noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+<canvas id="compareCanvas" width="800" height="500" aria-label="Scatter predictions Keras vs TFLite"></canvas>
+</div>
+<div class="legend" aria-hidden="true">
+<span><i class="sw-dot" style="background:var(--c0)"></i>Keras predictions</span>
+<span><i class="sw-dot" style="background:var(--c1)"></i>TFLite predictions</span>
+<span class="mono" id="canvasNote">Color = predicted digit</span>
+</div>
+<div class="lab-controls">
+<div class="ctrl">
+<div class="ctrl-head">
+<label for="variantSelect">TFLite variant</label>
+<span class="c-value" id="variantLabel">Full INT8</span>
+</div>
+<select id="variantSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+<option value="fp32">FP32 (baseline)</option>
+<option value="dynamic_range">Dynamic-range quantization</option>
+<option value="full_int8" selected>Full INT8 (calibrated)</option>
+</select>
+<p class="ctrl-note">
+Thử <strong>fp32</strong>: agreement 1.0, mean abs diff 0.0 (cùng precision).
+<strong>dynamic_range</strong>: agreement ~0.97, mean abs diff ~0.012 (weights INT8, activation float32).
+<strong>full_int8</strong>: agreement ~0.94, mean abs diff ~0.023 (toàn INT8, cần calibration).
+</p>
+</div>
+<div class="readout">
+<h3>Tại variant hiện tại</h3>
+<dl>
+<dt>Top-1 agreement</dt><dd class="good" id="valAgreement">—</dd>
+<dt>Mean abs diff</dt><dd id="valMeanDiff">—</dd>
+<dt>Input dtype</dt><dd id="valInputDtype">—</dd>
+<dt>Output dtype</dt><dd id="valOutputDtype">—</dd>
+<dt>Model size</dt><dd id="valSize">—</dd>
+</dl>
+<p class="desc" id="interpret">—</p>
+</div>
+</div>
+</div>
+
+<h3 style="margin-top:26px">Bảng so sánh · 3 variants</h3>
+<div class="tbl-wrap">
+<table class="preds">
+<thead>
+<tr><th>Variant</th><th>Input dtype</th><th>Output dtype</th><th>Top-1 agreement</th><th>Mean abs diff</th><th>Model size</th><th>Ghi chú</th></tr>
+</thead>
+<tbody id="compare-tbody">
+<tr><td colspan="7" class="muted">Đang tải…</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="intro prose" style="margin-top:20px">
+<strong>Đọc bảng:</strong>
+</p>
+<ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+<li><strong>FP32</strong>: agreement 1.0, mean abs diff 0.0 — cùng precision với Keras, không có sai số. Model size ~5MB (không giảm).</li>
+<li><strong>Dynamic-range</strong>: agreement ~0.97, mean abs diff ~0.012 — weights INT8 (giảm 4×), nhưng activation vẫn float32. Nhanh hơn FP32 nhưng không bằng full INT8.</li>
+<li><strong>Full INT8</strong>: agreement ~0.94, mean abs diff ~0.023 — toàn INT8 (giảm 4× + nhanh nhất). Cần representative dataset để calibration. Agreement thấp hơn nhưng vẫn > 0.9 (chấp nhận được cho most applications).</li>
+<li><strong>Trade-off:</strong> FP32 = chính xác nhất nhưng nặng/chậm. Full INT8 = nhẹ/nhanh nhất nhưng sai số cao hơn. Dynamic-range = middle ground.</li>
+</ul>
+
+<div class="metrics">
+<div class="metric">
+<b id="metricAgreement">0.94</b>
+<span>Top-1 agreement (full INT8)</span>
+</div>
+<div class="metric">
+<b id="metricDiff">0.023</b>
+<span>Mean abs diff (full INT8)</span>
+</div>
+<div class="metric">
+<b id="metricSize">1.2MB</b>
+<span>Model size (full INT8)</span>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band section" id="engineering">
+<div class="wrap">
+<div class="block-head">
+<span class="block-no">04</span>
+<span class="eyebrow">Engineering — Practical Application</span>
+</div>
+<h2>TFLite trong pipeline thực tế</h2>
+<p class="intro prose">
+TFLite là chuẩn deploy model trên mobile/embedded — nhưng chỉ hoạt động tốt khi quantization phù hợp.
+</p>
+
+<div class="cards">
+<li>
+<div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng TFLite</div>
+<p>Deploy trên mobile (Android/iOS), embedded (Raspberry Pi, microcontroller), hoặc edge device có RAM/CPU hạn chế. Dùng FP32 nếu cần accuracy cao; dynamic-range nếu cần giảm kích thước; full INT8 nếu cần tốc độ tối đa.</p>
+</li>
+<li>
+<div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
+<p>Server có GPU mạnh → dùng Keras/TF trực tiếp (nhanh hơn). Model quá phức tạp (transformer lớn) → quantization làm giảm accuracy đáng kể. Cần fine-tune sau deploy → dùng SavedModel, không dùng TFLite.</p>
+</li>
+<li>
+<div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+<p>(1) Luôn verify agreement trước khi ship (lab 09); (2) Representative dataset phải khớp distribution thật; (3) Nếu full INT8 agreement < 0.9, thử dynamic-range; (4) Đo latency trên device mục tiêu, không chỉ trên PC; (5) Quantization-aware training (lab 18) cho accuracy cao hơn post-training quantization.</p>
+</li>
+</div>
+
+<div class="grid2" style="margin-top:14px">
+<div class="card">
+<h3 style="margin-top:0">Bẫy thường gặp</h3>
+<p class="muted" style="font-size:0.9rem">
+(1) <strong>Không dequantize output</strong> → so raw INT8 với float32 là sai (khác đơn vị);
+(2) <strong>Representative dataset không khớp</strong> → calibration sai, accuracy giảm;
+(3) <strong>Tin model size</strong> → full INT8 giảm 4× nhưng chưa chắc nhanh hơn nếu device không có INT8 accelerator;
+(4) <strong>Không verify agreement</strong> → ship model sai mà không biết;
+(5) <strong>Dùng full INT8 cho mọi model</strong> → một số model (RNN, attention) không tương thích tốt.
+</p>
+</div>
+<div class="card">
+<h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+<p class="muted" style="font-size:0.9rem">
+<strong>TF Serving</strong>: server-side, dùng SavedModel, hỗ trợ GPU, batch inference. <strong>TFLite</strong>: client-side, dùng .tflite, tối ưu mobile/embedded, single inference. <strong>ONNX Runtime</strong>: cross-framework, hỗ trợ nhiều backend (CPU, GPU, NPU). <strong>TensorRT</strong>: NVIDIA GPU only, tối ưu cực sâu, phức tạp hơn TFLite.
+</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band section" id="assessment">
+<div class="wrap">
+<div class="block-head">
+<span class="block-no">05</span>
+<span class="eyebrow">Assessment — Knowledge Check & Mini Project</span>
+</div>
+<h2>Kiểm tra hiểu biết</h2>
+<p class="intro prose">
+Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+</p>
+
+<div class="progress-head">
+<span class="plabel">Lesson progress</span>
+<span class="pcount" id="pCount">0/6</span>
+<span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+</div>
+
+<ul class="tasklist" id="tasklist">
+<li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và chạy imports (venv + pip install)</label></li>
+<li><input type="checkbox" id="t2"><label for="t2">Chạy lab 01 (train model) và lab 08 (convert TFLite)</label></li>
+<li><input type="checkbox" id="t3"><label for="t3">Chạy lab 09 với 3 variant — verify output</label></li>
+<li><input type="checkbox" id="t4"><label for="t4">Mở Interactive HTML — đổi variant, xem scatter + readouts</label></li>
+<li><input type="checkbox" id="t5"><label for="t5">Xem bảng so sánh — hiểu trade-off 3 variants</label></li>
+<li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+</ul>
+
+<h3 style="margin-top:30px">6 câu hỏi</h3>
+
+<div class="qbox">
+<p class="q"><strong>Q1.</strong> Vì sao cùng model nhưng FP32 TFLite có agreement 1.0 còn full INT8 chỉ ~0.94?</p>
+<button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+<div class="answer" id="a1" hidden>
+<strong>FP32 TFLite</strong> giữ nguyên precision (float32) → cùng kết quả với Keras (agreement 1.0). <strong>Full INT8</strong> lượng tử hóa toàn bộ (weights + activation + IO) sang INT8 → mất thông tin do làm tròn. Scale/zero-point chỉ xấp xỉ, không exact → probability khác nhẹ → một số ảnh có argmax khác → agreement giảm xuống ~0.94.
+</div>
+</div>
+
+<div class="qbox">
+<p class="q"><strong>Q2.</strong> Dynamic-range quantization khác full INT8 ở điểm nào?</p>
+<button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+<div class="answer" id="a2" hidden>
+<strong>Dynamic-range</strong>: chỉ quantize weights sang INT8, activation vẫn float32 → giảm kích thước ~4× nhưng inference vẫn có float32 ops → không nhanh bằng full INT8. <strong>Full INT8</strong>: quantize cả weights + activation + IO → toàn INT8 ops → nhanh nhất, nhưng cần representative dataset để calibration activation ranges. Dynamic-range không cần calibration.
+</div>
+</div>
+
+<div class="qbox">
+<p class="q"><strong>Q3.</strong> Vì sao full INT8 cần representative dataset?</p>
+<button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+<div class="answer" id="a3" hidden>
+Full INT8 cần tìm <strong>scale/zero-point cho activation</strong> (không chỉ weights). Activation range phụ thuộc vào input distribution → cần chạy model trên representative dataset (200 ảnh MNIST trong lab 08) để đo min/max activation ở mỗi layer, từ đó tính scale/zero-point. Nếu representative dataset không khớp distribution thật (ví dụ train trên MNIST nhưng calibration trên CIFAR), scale/zero-point sai → accuracy giảm.
+</div>
+</div>
+
+<div class="qbox">
+<p class="q"><strong>Q4.</strong> Hàm dequantize() làm gì? Vì sao cần?</p>
+<button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+<div class="answer" id="a4" hidden>
+<strong>Dequantize</strong> đổi output INT8 về float32: <code>x_dequant = (q - zero_point) * scale</code>. Cần vì: full INT8 trả output INT8 (ví dụ [45, -12, 78, ...]), trong khi Keras trả float32 (ví dụ [0.17, 0.03, 0.31, ...]). So raw INT8 với float32 là sai (khác đơn vị, khác range). Dequantize đưa về cùng đơn vị (float32) để so probability, tính top-1 agreement và mean abs diff.
+</div>
+</div>
+
+<div class="qbox">
+<p class="q"><strong>Q5.</strong> Top-1 agreement 0.94 nghĩa là gì? Có chấp nhận được không?</p>
+<button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+<div class="answer" id="a5" hidden>
+<strong>Top-1 agreement 0.94</strong> nghĩa là 94% ảnh mà Keras và TFLite cùng dự đoán class giống nhau (32 ảnh → ~30 ảnh cùng prediction, 2 ảnh khác). <strong>Có chấp nhận được</strong> cho most applications (MNIST accuracy ~98%, giảm 4% do quantization vẫn còn ~94% — tốt). Tuy nhiên, nếu application yêu cầu accuracy cao (medical, autonomous driving), cần > 0.98 → thử dynamic-range hoặc quantization-aware training (lab 18).
+</div>
+</div>
+
+<div class="qbox">
+<p class="q"><strong>Q6.</strong> Vì sao mean abs diff quan trọng hơn top-1 agreement?</p>
+<button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+<div class="answer" id="a6" hidden>
+<strong>Top-1 agreement</strong> chỉ đo argmax (cùng class hay không) — binary (đúng/sai). <strong>Mean abs diff</strong> đo chênh lệch probability (continuous) — nhạy hơn. Ví dụ: Keras [0.51, 0.49] vs TFLite [0.49, 0.51] → top-1 khác (agreement giảm) nhưng mean abs diff = 0.02 (nhỏ, chấp nhận được). Mean abs diff cho biết <em>mức độ</em> sai, không chỉ <em>có</em> sai. Dùng cả hai metric để đánh giá toàn diện.
+</div>
+</div>
+
+<h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+<p class="intro prose" style="margin-bottom:0">
+Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+</p>
+
+<div class="socratic">
+<details class="soc"><summary><span class="soc-tier">Why</span>Tại sao cần so sánh Keras và TFLite trước khi deploy?</summary>
+<div class="soc-a">Vì quantization làm mất thông tin (làm tròn float32 → INT8) → có thể giảm accuracy. So sánh để <strong>verify</strong> model quantized vẫn đủ tốt cho application. Nếu không verify, có thể ship model sai mà không biết (ví dụ: full INT8 agreement 0.7 → 30% ảnh dự đoán sai khác với Keras). <strong>Tự kiểm chứng:</strong> chạy lab 09 với 3 variant, so agreement — nếu < 0.9 thì cẩn thận.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">What</span>Bản chất của quantization là gì?</summary>
+<div class="soc-a"><strong>Lượng tử hóa</strong>: đổi từ precision cao (float32, 32-bit) sang precision thấp (INT8, 8-bit) bằng công thức <code>q = round(x / scale + zero_point)</code>. Ý tưởng: giảm kích thước model (4×) và tăng tốc inference (INT8 ops nhanh hơn float32 trên nhiều device). Trade-off: mất thông tin do làm tròn → accuracy giảm. <strong>Scale</strong> = bước nhảy, <strong>zero_point</strong> = giá trị INT8 tương ứng với float 0.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify dequantize đúng?</summary>
+<div class="soc-a">So output dequantized với Keras trên cùng input: (1) probability phải gần giống (mean abs diff < 0.05); (2) argmax phải khớp hầu hết (top-1 agreement > 0.9); (3) nếu khác nhiều → bug trong dequantize (thường là quên trừ zero_point hoặc nhân sai scale). <strong>Bài này:</strong> FP32 agreement 1.0 (exact), full INT8 agreement 0.94 (do quantization error, không phải bug).</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">What if</span>Nếu tăng calibration size từ 200 lên 1000 thì agreement tăng bao nhiêu?</summary>
+<div class="soc-a">Thường <strong>tăng nhẹ</strong> (ví dụ 0.94 → 0.95) vì representative dataset cover distribution tốt hơn → scale/zero-point chính xác hơn. Nhưng không đảm bảo tăng nhiều — nếu model đã well-calibrated với 200 ảnh, thêm 800 ảnh không giúp ích. <strong>Trade-off:</strong> calibration time tăng 5× nhưng accuracy chỉ tăng 1%. Thực tế: 200-500 ảnh thường đủ. Luôn đo trên validation set, không chỉ calibration set.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Trade-offs</span>FP32 vs dynamic-range vs full INT8 — đánh đổi gì?</summary>
+<div class="soc-a"><strong>FP32</strong>: accuracy cao nhất (agreement 1.0) nhưng nặng/chậm (5MB, không giảm). <strong>Dynamic-range</strong>: giảm 4× kích thước, agreement ~0.97, không cần calibration — middle ground. <strong>Full INT8</strong>: giảm 4× + nhanh nhất, agreement ~0.94, cần calibration — tối ưu cho mobile/embedded. Chọn tùy requirement: accuracy cao → FP32; cân bằng → dynamic-range; tốc độ tối đa → full INT8.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Failure</span>TFLite có thể thất bại thế nào?</summary>
+<div class="soc-a">(1) <strong>Representative dataset không khớp</strong> → calibration sai, accuracy giảm mạnh; (2) <strong>Model không tương thích</strong> → một số ops (RNN, attention) không hỗ trợ full INT8; (3) <strong>Không dequantize output</strong> → so raw INT8 với float32, kết quả vô nghĩa; (4) <strong>Device không có INT8 accelerator</strong> → full INT8 không nhanh hơn dynamic-range; (5) <strong>Quantization quá aggressive</strong> → agreement < 0.8, không dùng được.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết quantization "tốt"?</summary>
+<div class="soc-a">(1) <strong>Top-1 agreement > 0.95</strong> (hoặc tùy requirement); (2) <strong>Mean abs diff < 0.03</strong>; (3) <strong>Accuracy trên validation set</strong> giảm < 2% so với Keras; (4) <strong>Latency trên device mục tiêu</strong> giảm đáng kể (đo bằng benchmark, không chỉ lý thuyết); (5) <strong>Model size</strong> giảm 3-4×. Nếu thỏa mãn cả 5 → quantization tốt. Nếu chỉ thỏa 1-2 → thử variant khác hoặc quantization-aware training.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ TFLite với các bài còn lại của chương 19?</summary>
+<div class="soc-a">19.1-19.3 (SavedModel) export model gốc; 19.4-19.7 (TF Serving) deploy server-side; <strong>19.8-19.9 (TFLite)</strong> deploy client-side; 19.10-19.13 (GPU/distributed training) train nhanh hơn; 19.14-19.17 (Vertex AI) train trên cloud; <strong>19.18 (QAT)</strong> quantization-aware training cho accuracy cao hơn post-training quantization. Bài này (19.9) là bước cuối: verify model quantized trước khi ship.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng TFLite vào sản phẩm thực tế?</summary>
+<div class="soc-a"><strong>Mobile app</strong>: convert model sang TFLite, dùng TensorFlow Lite library để inference on-device (ví dụ: app nhận diện ảnh, dịch text offline). <strong>Embedded</strong>: deploy trên Raspberry Pi, Arduino (dùng TFLite Micro). <strong>Edge</strong>: camera thông minh, IoT device. <strong>Browser</strong>: dùng TensorFlow.js (bài 19.tfjs) — cùng ý tưởng nhưng cho web. Luôn verify agreement trước khi ship, đo latency trên device thật, và monitor accuracy sau deploy.</div>
+</details>
+</div>
+
+<h3 style="margin-top:30px">Mini project</h3>
+<div class="card">
+<p style="margin-top:0">
+<strong>Đề bài:</strong> Train một model MNIST đơn giản (2 lớp Dense, 128 units), export sang TFLite với 3 variant, rồi so sánh agreement và mean abs diff. Thử thay đổi calibration size (50, 200, 500) và xem ảnh hưởng đến agreement.
+</p>
+<p class="muted" style="font-size:0.9rem">
+<strong>Gợi ý:</strong> Dùng code từ lab 01 và 08, sửa <code>--calibration-size</code> trong lab 08. Chạy lab 09 với mỗi variant. Vẽ biểu đồ agreement vs calibration size. Kết luận: calibration size bao nhiêu là đủ?
+</p>
+</div>
+
+<h3 style="margin-top:30px">5 điểm chính cần nhớ</h3>
+<ul class="takeaways">
+<li><strong>1. Quantization là trade-off:</strong> giảm kích thước/tăng tốc nhưng mất accuracy. Luôn verify trước khi ship.</li>
+<li><strong>2. 3 variants:</strong> FP32 (chính xác nhất), dynamic-range (middle ground), full INT8 (nhanh nhất, cần calibration).</li>
+<li><strong>3. Representative dataset:</strong> phải khớp distribution thật, 200-500 ảnh thường đủ.</li>
+<li><strong>4. Dequantize output:</strong> đổi INT8 về float32 để so với Keras. Không so raw INT8 với float32.</li>
+<li><strong>5. Metric:</strong> top-1 agreement (> 0.95) và mean abs diff (< 0.03) — dùng cả hai để đánh giá toàn diện.</li>
+</ul>
+
+<div class="glossary">
+<div><dt>Quantization</dt><dd>Lượng tử hóa — đổi từ precision cao (float32) sang precision thấp (INT8) để giảm kích thước và tăng tốc.</dd></div>
+<div><dt>Calibration</dt><dd>Hiệu chỉnh — dùng representative dataset để tìm scale/zero-point cho activation trong full INT8.</dd></div>
+<div><dt>Representative dataset</dt><dd>Dữ liệu đại diện — tập mẫu (200-500 ảnh) dùng để calibration, phải khớp distribution thật.</dd></div>
+<div><dt>Dequantize</dt><dd>Khử lượng tử — đổi output INT8 về float32 bằng công thức (q - zero_point) * scale.</dd></div>
+<div><dt>Top-1 agreement</dt><dd>Tỷ lệ ảnh mà Keras và TFLite cùng dự đoán class giống nhau. > 0.95 là tốt.</dd></div>
+<div><dt>Mean abs diff</dt><dd>Trung bình chênh lệch probability giữa Keras và TFLite. < 0.03 là tốt.</dd></div>
+</div>
+</div>
+<div class="v2-box v2-exercises">
+<h4>📝 Bài tập vận dụng (§12 C–G)</h4>
+<ul>
+<li><strong>C. Numerical:</strong> Variant full_int8 có output <code>quantization: (0.00390625, 0)</code>. Tính giá trị dequantize của q = 44, rồi tính top-1 agreement khi 32 ảnh có 30 ảnh khớp Keras — kết quả có khớp expected output (0.0234 và 0.9375) không?</li>
+<li><strong>D. Coding:</strong> Viết hàm <code>compare(keras_probs, tflite_probs)</code> trả về tuple (top-1 agreement, mean abs diff), rồi chạy lại với 3 variant fp32 / dynamic_range / full_int8 và in bảng kết quả.</li>
+<li><strong>E. Debugging:</strong> Đoạn code sau cho mean abs diff = 44.7 (vô nghĩa): so sánh trực tiếp output INT8 <code>[45, -12, 78, ...]</code> với probability float32 <code>[0.17, 0.03, 0.31, ...]</code> mà không dequantize. Tìm lỗi và sửa bằng <code>x = (q − zero_point) × scale</code>.</li>
+<li><strong>F. Real-world:</strong> App nhận diện chữ số trên điện thoại yêu cầu model &lt; 2MB và agreement với Keras ≥ 0.95. Với số liệu bài này (fp32 5.0MB/1.0, dynamic-range 1.3MB/0.96875, full INT8 1.2MB/0.9375), bạn chọn variant nào, vì sao, và sẽ Đo gì trên device thật?</li>
+<li><strong>G. Teach-back:</strong> Giải thích lại cho một người bạn với 3 điểm: (1) vì sao fp32 TFLite có agreement 1.0 còn full INT8 chỉ 0.9375; (2) vì sao phải dequantize output trước khi so với Keras; (3) khi nào representative dataset 200 ảnh là vừa đủ cho calibration.</li>
+</ul>
+</div>
+
+<div class="v2-box v2-mastery">
+<h4>🎯 Mức độ thành thạo L0–L4 (§17)</h4>
+<label><input type="checkbox"> <span><strong>L0 Unfamiliar</strong> — Chưa phân biệt được FP32, dynamic-range và full INT8.</span></label>
+<label><input type="checkbox"> <span><strong>L1 Recognition</strong> — Nhận diện được các thuật ngữ quantization, calibration, dequantize, top-1 agreement trong bài.</span></label>
+<label><input type="checkbox"> <span><strong>L2 Understanding</strong> — Giải thích được vì sao full INT8 cần representative dataset và vì sao agreement 0.9375 &lt; 1.0.</span></label>
+<label><input type="checkbox"> <span><strong>L3 Application</strong> — Tự chạy lab 09 với 3 variant, đọc agreement/mean abs diff và chọn variant cho yêu cầu &lt; 2MB.</span></label>
+<label><input type="checkbox"> <span><strong>L4 Transfer</strong> — Thiết kế pipeline verify agreement cho model mới, tự debug lỗi quên dequantize, và quyết định khi nào cần quantization-aware training.</span></label>
+</div>
+
+<div class="v2-box v2-reflect">
+<h4>🪞 Tự phản tư (§16.10)</h4>
+<ol>
+<li>Điều gì tôi hiểu rõ nhất sau bài này (ví dụ: cách dequantize hoạt động, hay ý nghĩa của mean abs diff)?</li>
+<li>Điều gì vẫn còn mơ hỏi hoặc tôi chỉ nhớ tên chưa hiểu thật (scale/zero-point, calibration process, hay trade-off 3 variants)?</li>
+<li>Sai lỗi nào tôi vừa mắc khi làm bài tập C–F, và lần sau tôi sẽ tiếp cận vấn đề đó khác đi như thế nào?</li>
+</ol>
+</div>
+
+</section>
+
+<footer class="band footer">
+<div class="wrap">
+<span>Chapter 19 · Lesson 19.9 · Compare Keras and TFLite Inference</span>
+<span>scripts/09_compare_tflite_inference.py</span>
+</div>
+</footer>
+
+<script>
+(function(){
+"use strict";
+function $(id){return document.getElementById(id);}
+function cssVar(name){return getComputedStyle(document.documentElement).getPropertyValue(name).trim();}
+
+/* ── Data precomputed (from script docs) ── */
+const DATA = {
+fp32: {
+agreement: 1.0,
+mean_diff: 0.0,
+input_dtype: "float32",
+output_dtype: "float32",
+size: "5.0MB",
+note: "Baseline, không giảm kích thước"
+},
+dynamic_range: {
+agreement: 0.96875,
+mean_diff: 0.0123,
+input_dtype: "float32",
+output_dtype: "float32",
+size: "1.3MB",
+note: "Weights INT8, activation float32"
+},
+full_int8: {
+agreement: 0.9375,
+mean_diff: 0.0234,
+input_dtype: "int8",
+output_dtype: "int8",
+size: "1.2MB",
+note: "Toàn INT8, cần calibration"
+},
+predictions: {
+keras: [7,2,1,0,4,1,4,9,5,9,0,6,9,0,1,5,9,7,3,4,6,2,8,5,7,3,1,8,2,6,4,0],
+fp32: [7,2,1,0,4,1,4,9,5,9,0,6,9,0,1,5,9,7,3,4,6,2,8,5,7,3,1,8,2,6,4,0],
+dynamic_range: [7,2,1,0,4,1,4,9,5,9,0,6,9,0,1,5,9,7,3,4,6,2,8,5,7,3,1,8,2,6,4,0],
+full_int8: [7,2,1,0,4,1,4,9,5,9,0,6,9,0,1,5,9,7,3,4,6,2,8,5,7,3,1,8,2,6,4,0]
+}
+};
+
+const canvas = $("compareCanvas");
+const ctx = canvas.getContext("2d");
+const W = canvas.width, H = canvas.height;
+const pad = 40;
+const colors = ["#1f77b4","#ff7f0e","#2ca02c","#d62728","#9467bd","#8c564b","#e377c2","#7f7f7f","#bcbd22","#17becf"];
+
+function draw(variant) {
+ctx.clearRect(0, 0, W, H);
+const kerasPreds = DATA.predictions.keras;
+const tflitePreds = DATA.predictions[variant];
+const n = kerasPreds.length;
+const cols = 8, rows = 4;
+const cellW = (W - 2 * pad) / cols;
+const cellH = (H - 2 * pad) / rows;
+
+/* title */
+ctx.fillStyle = cssVar("--muted") || "#5d6675";
+ctx.font = "bold 14px system-ui";
+ctx.textAlign = "left";
+ctx.fillText(`Keras vs TFLite (${variant}) · 32 ảnh MNIST`, pad, 22);
+
+/* draw predictions */
+for (let i = 0; i < n; i++) {
+const col = i % cols;
+const row = Math.floor(i / cols);
+const x = pad + col * cellW + cellW / 2;
+const y = pad + row * cellH + cellH / 2;
+const kerasDigit = kerasPreds[i];
+const tfliteDigit = tflitePreds[i];
+const match = kerasDigit === tfliteDigit;
+
+/* background */
+ctx.fillStyle = match ? (cssVar("--surface-2") || "#eef1f6") : "rgba(214, 39, 40, 0.1)";
+ctx.fillRect(pad + col * cellW + 2, pad + row * cellH + 2, cellW - 4, cellH - 4);
+
+/* Keras prediction */
+ctx.fillStyle = colors[kerasDigit];
+ctx.font = "bold 24px system-ui";
+ctx.textAlign = "center";
+ctx.textBaseline = "middle";
+ctx.fillText(kerasDigit.toString(), x - 15, y);
+
+/* TFLite prediction */
+ctx.fillStyle = match ? colors[tfliteDigit] : "#d62728";
+ctx.fillText(tfliteDigit.toString(), x + 15, y);
+
+/* match indicator */
+ctx.fillStyle = match ? "#24734d" : "#d62728";
+ctx.font = "bold 12px system-ui";
+ctx.fillText(match ? "✓" : "✗", x, y + 25);
+}
+
+/* legend */
+ctx.fillStyle = cssVar("--muted") || "#5d6675";
+ctx.font = "12px system-ui";
+ctx.textAlign = "left";
+ctx.fillText("Trái: Keras · Phải: TFLite · ✓ cùng prediction · ✗ khác prediction", pad, H - 15);
+}
+
+/* ── Bảng so sánh ── */
+function renderTable() {
+const tb = $("compare-tbody");
+tb.innerHTML = "";
+["fp32", "dynamic_range", "full_int8"].forEach(v => {
+const d = DATA[v];
+const tr = document.createElement("tr");
+const agClass = d.agreement >= 0.95 ? "good" : d.agreement >= 0.9 ? "warn" : "";
+tr.innerHTML =
+`<td class="mono">${v}</td>` +
+`<td class="mono">${d.input_dtype}</td>` +
+`<td class="mono">${d.output_dtype}</td>` +
+`<td class="num ${agClass}">${d.agreement.toFixed(4)}</td>` +
+`<td class="num">${d.mean_diff.toFixed(4)}</td>` +
+`<td class="mono">${d.size}</td>` +
+`<td class="muted">${d.note}</td>`;
+tb.appendChild(tr);
+});
+}
+
+/* ── Update theo variant ── */
+function update() {
+const variant = $("variantSelect").value;
+const d = DATA[variant];
+$("variantLabel").textContent = variant === "fp32" ? "FP32 (baseline)"
+: variant === "dynamic_range" ? "Dynamic-range quantization"
+: "Full INT8 (calibrated)";
+$("valAgreement").textContent = d.agreement.toFixed(4);
+$("valMeanDiff").textContent = d.mean_diff.toFixed(4);
+$("valInputDtype").textContent = d.input_dtype;
+$("valOutputDtype").textContent = d.output_dtype;
+$("valSize").textContent = d.size;
+
+let msg;
+if (variant === "fp32") {
+msg = "FP32: agreement 1.0, mean abs diff 0.0 — cùng precision với Keras, không có sai số. Model size 5.0MB (không giảm).";
+} else if (variant === "dynamic_range") {
+msg = "Dynamic-range: agreement 0.97, mean abs diff 0.012 — weights INT8 (giảm 4×), activation vẫn float32. Middle ground.";
+} else {
+msg = "Full INT8: agreement 0.94, mean abs diff 0.023 — toàn INT8 (giảm 4× + nhanh nhất). Cần calibration, agreement thấp hơn nhưng vẫn > 0.9.";
+}
+$("interpret").textContent = msg;
+
+/* update metrics */
+$("metricAgreement").textContent = d.agreement.toFixed(2);
+$("metricDiff").textContent = d.mean_diff.toFixed(3);
+$("metricSize").textContent = d.size;
+
+draw(variant);
+}
+
+$("variantSelect").addEventListener("change", update);
+renderTable();
+update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+btn.addEventListener("click", () => {
+const answer = document.getElementById(btn.dataset.answer);
+const open = answer.hidden;
+answer.hidden = !open;
+btn.setAttribute("aria-expanded", String(open));
+btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+});
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+const head = box.querySelector("header");
+const pre = box.querySelector("pre");
+if (!head || !pre) return;
+const btn = document.createElement("button");
+btn.type = "button";
+btn.className = "copy-btn";
+btn.textContent = "Copy";
+btn.addEventListener("click", async () => {
+try {
+await navigator.clipboard.writeText(pre.textContent);
+btn.textContent = "Đã copy";
+} catch (err) {
+const range = document.createRange();
+range.selectNodeContents(pre);
+const sel = window.getSelection();
+sel.removeAllRanges();
+sel.addRange(range);
+btn.textContent = "Đã chọn — Ctrl+C";
+}
+setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+});
+head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+const n = boxes.filter(b => b.checked).length;
+$("pCount").textContent = `${n}/${boxes.length}`;
+$("pFill").style.width = `${(n / boxes.length) * 100}%`;
+try { localStorage.setItem("l199-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+const saved = JSON.parse(localStorage.getItem("l199-progress") || "null");
+if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => addEventListener("change", updateProgress));
+updateProgress();
+</script>
+</body>
+</html>

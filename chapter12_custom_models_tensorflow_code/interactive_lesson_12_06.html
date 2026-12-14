@@ -1,0 +1,1664 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>12.06 Custom Models and Internal Losses</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='2' width='5' height='12' rx='1' fill='%231f77b4'/><rect x='9' y='5' width='5' height='9' rx='1' fill='%23ff7f0e'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 12.06 về Custom Models and Internal Losses: subclassed Model với add_loss(), reconstruction auxiliary loss, metric Mean theo dõi reconstruction_error, metrics property, register_keras_serializable, get_config, model.losses, lưu load .keras, bài custom models chương 12 TensorFlow. Hay còn gọi là bài model con với loss nội tại, bài mất mát tái tạo, lesson 12.6.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Lesson 12.06: Custom Models & Internal Losses. Kế thừa token
+   bài 9.3. Layout: 5 khối Theory → Implementation → Experiment →
+   Engineering → Assessment. Lab "Reconstruction weight explorer":
+   slider reconstruction_weight (0.0, 0.05, 0.1, 0.5) → readout
+   bảng so sánh loss/metric; canvas vẽ model architecture; toggle
+   show/hide internal losses; bảng serialization config. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+</head>
+<body>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 12.06</span>
+    <span class="name">Custom Models and Internal Losses</span>
+    <span class="file mono">06_custom_models_and_internal_losses.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 12 · Custom Models and Training with TensorFlow phần 6</span>
+    <h1>Custom Models and Internal Losses</h1>
+    <p class="lead">
+      Một <strong>subclassed Model</strong> vừa dự đoán <code>y</code>, vừa
+      tự <em>tái tạo lại input</em> — và loss phụ đó nằm <strong>bên trong
+      <code>call()</code></strong>, được thêm bằng <code>add_loss()</code>
+      với trọng số <code>reconstruction_weight = 0.05</code>. Kèm một
+      <strong>metric <code>Mean</code></strong> theo dõi lỗi tái tạo, và
+      <code>get_config()</code> + <code>register_keras_serializable</code>
+      để model lưu/load lại đúng class.
+    </p>
+    <ul class="chips">
+      <li>Subclassed Model</li>
+      <li>add_loss() auxiliary</li>
+      <li>Reconstruction metric</li>
+      <li>metrics property</li>
+      <li>Save/load .keras</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Loss đến từ bên trong model</h2>
+    <p class="intro prose">
+      Theo Chapter 12 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần <em>Custom Models</em> và
+      <em>Losses and Metrics Based on Model Internals</em>. Lab nguồn:
+      <code>06_custom_models_and_internal_losses.py</code>.
+    </p>
+
+<div class="easybox">
+<div class="easybox-h">Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> một sinh viên vừa phải làm đúng bài tập (dự đoán <code>y</code>), vừa phải "tự giảng lại bài từ đầu" (tái tạo input) để chắc chắn đã hiểu — hai việc cùng lúc, cùng một buổi học.</p>
+<p><strong>Bài này học gì:</strong> viết một Keras Model bằng cách subclass <code>tf.keras.Model</code>, đưa loss phụ (reconstruction) vào ngay trong <code>call()</code> bằng <code>add_loss()</code>, theo dõi nó bằng metric, rồi lưu/load model đúng cách.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được <code>add_loss</code> khác gì <code>compile(loss=...)</code>, tự chạy được script, và biết khi nào cần loss nội tại thay vì custom training loop.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+model = mô hình (cấu trúc học từ dữ liệu) ·
+loss = hàm mất mát (đo mức sai lệch, càng nhỏ càng tốt) ·
+metric = chỉ số theo dõi (để nhìn, không để tối ưu) ·
+layer = tầng (ma trận + bias biến đổi dữ liệu).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v"><code>model.fit()</code> chỉ biết một loss dạng <code>loss(y_true, y_pred)</code>. Muốn thêm một loss phụ xuất phát từ <em>state bên trong</em> model (ví dụ: tái tạo lại input), không có chỗ nào trong <code>compile()</code> để đặt term đó.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Subclassed Model + <code>add_loss()</code> trong <code>call()</code> cho phép loss nội tại; property <code>metrics</code> + metric <code>Mean</code> để theo dõi riêng; <code>get_config()</code> + <code>register_keras_serializable</code> để model lưu ra <code>.keras</code> rồi load lại đúng class.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Hoặc viết <strong>custom training loop</strong> bằng <code>GradientTape</code> để tự tính mọi term (bài 12.07); hoặc "hack" multi-output — trả về <code>[y_hat, x_hat]</code> rồi gán weight cho nhánh tái tạo, làm rối output signature.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Custom loop</em> dài, dễ sai, mất callbacks / validation / early-stop của <code>fit()</code>. <em>Multi-output hack</em> làm API ngoài nhìn thấy nhánh bạn không cần. <code>add_loss()</code> gọn hơn — nhưng phải hiểu nó được gọi mỗi lần <code>call()</code> chạy.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Tổng loss = loss chính + loss nội tại</h3>
+    <div class="fx">
+      <span class="lbl">L_total = L_mse(y, ŷ) + λ · mean‖x − x̂‖²</span>
+      L_mse: loss chính từ <code>compile(loss="mse")</code> &nbsp;·&nbsp;
+      λ = <code>reconstruction_weight</code> (script: 0.05) &nbsp;·&nbsp;
+      x̂ = <code>reconstruction_layer(hidden)</code>
+    </div>
+    <ul class="vars">
+      <li><strong><code>add_loss()</code> nằm trong <code>call()</code></strong> — term được thêm vào <code>model.losses</code>, optimizer tối ưu tổng của mọi loss (chính + nội tại + regularization).</li>
+      <li>Script dùng <strong>5 hidden layer</strong> (ReLU, <code>he_normal</code>), hidden 24 unit, output 1 chiều — dữ liệu <code>X</code> (1200×8) cũng chính là đích tái tạo.</li>
+      <li><strong>Metric <code>Mean(name="reconstruction_error")</code></strong> chỉ <code>update_state</code> khi <code>training=True</code> — số theo dõi của train không bị trộn với validation.</li>
+      <li><strong>Property <code>metrics</code></strong> trả về <code>[self.reconstruction_error]</code> → <code>fit()</code> tự log nó mỗi epoch.</li>
+      <li><strong><code>get_config()</code></strong> trả về <code>output_dim</code>, <code>hidden_units</code>, <code>reconstruction_weight</code> → <code>load_model()</code> tái tạo đúng tham số.</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> <code>compile(loss="mse")</code> chỉ xử
+      lý phần <code>y</code>; phần <code>x</code> phải tự lo bằng
+      <code>add_loss()</code>. Sau khi <code>fit()</code>, đọc
+      <code>model.losses</code> — đó chính là giá trị loss nội tại của
+      lần forward gần nhất. Muốn thấy chúng "sống" trong training,
+      thêm một <code>Mean</code> metric và đưa vào <code>metrics</code>
+      property, giống script.
+    </div>
+  </div>
+</section>
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script. TensorFlow
+      nặng nên trang này <strong>không chạy lại training</strong> — khối
+      terminal dưới là <em>expected output</em> trích theo code/docstring
+      của <code>06_custom_models_and_internal_losses.py</code>; bạn tự
+      chạy để có số thật.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter12_custom_models_tensorflow_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt          <span class="dim"># tensorflow&gt;=2.15, numpy&gt;=1.24</span>
+python 06_custom_models_and_internal_losses.py</pre>
+    </div>
+
+    <ul class="files">
+      <li><code>06_custom_models_and_internal_losses.py</code><span>Script chính — subclass Model + add_loss + metric + save/load</span></li>
+      <li><code>outputs/reconstructing_regressor.keras</code><span>Model lưu sau fit (sinh ra khi bạn chạy script)</span></li>
+      <li><code>requirements.txt</code><span>tensorflow&gt;=2.15, numpy&gt;=1.24</span></li>
+      <li><code>README.md</code><span>Curriculum context — bảng 12 lab của chương 12</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Trọng tâm — add_loss ngay trong call()</h3>
+    <div class="snippet">
+      <header>06_custom_models_and_internal_losses.py · ReconstructingRegressor.call() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">call</span>(self, inputs, training=<span class="tok-k">False</span>):
+    hidden = inputs
+    <span class="tok-k">for</span> layer <span class="tok-k">in</span> self.hidden_layers:
+        hidden = layer(hidden)                          <span class="tok-c"># 5 × Dense(24, relu)</span>
+    reconstruction = self.reconstruction_layer(hidden)   <span class="tok-c"># x̂ (8 chiều, tạo trong build)</span>
+    recon_error = tf.reduce_mean(tf.square(reconstruction - inputs))
+    self.add_loss(self.reconstruction_weight * recon_error)   <span class="tok-c"># ← loss NỘI TẠI</span>
+    <span class="tok-k">if</span> training:
+        self.reconstruction_error.update_state(recon_error)   <span class="tok-c"># chỉ update khi train</span>
+    <span class="tok-k">return</span> self.output_layer(hidden)                    <span class="tok-c"># ŷ (1 chiều)</span></pre>
+    <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+      Ba việc trong một <code>call()</code>: forward chính,
+      <code>add_loss(λ · MSE(x, x̂))</code>, và cập nhật metric có điều kiện.
+      <code>add_loss</code> là API của <code>tf.keras.layers.Layer</code>
+      — Model cũng là Layer, nên dùng được.
+    </p>
+    </div>
+
+    <h3 style="margin-top:26px">Metrics property + serialization</h3>
+    <div class="snippet">
+      <header>06_custom_models_and_internal_losses.py · metrics &amp; get_config (trích)</header>
+<pre><span class="tok-k">@</span>tf.keras.utils.register_keras_serializable(package=<span class="tok-s">"Chapter12"</span>)
+<span class="tok-k">class</span> <span class="tok-n">ReconstructingRegressor</span>(tf.keras.Model):
+    ...
+    <span class="tok-k">@property</span>
+    <span class="tok-k">def</span> <span class="tok-n">metrics</span>(self):
+        <span class="tok-k">return</span> [self.reconstruction_error]   <span class="tok-c"># fit() tự log mỗi epoch</span>
+
+    <span class="tok-k">def</span> <span class="tok-n">get_config</span>(self):
+        <span class="tok-k">return</span> {**super().get_config(),
+                <span class="tok-s">"output_dim"</span>: self.output_dim,
+                <span class="tok-s">"hidden_units"</span>: self.hidden_units,
+                <span class="tok-s">"reconstruction_weight"</span>: self.reconstruction_weight}</pre>
+    </div>
+
+    <h3 style="margin-top:26px">Main — dữ liệu, fit, lưu/load</h3>
+    <div class="snippet">
+      <header>06_custom_models_and_internal_losses.py · main() (trích)</header>
+<pre>rng = np.random.default_rng(<span class="tok-n">12</span>)
+X = rng.normal(size=(<span class="tok-n">1200</span>, <span class="tok-n">8</span>)).astype(<span class="tok-s">"float32"</span>)
+y = (X @ coefficients + rng.normal(<span class="tok-n">0</span>, <span class="tok-n">0.15</span>, (<span class="tok-n">1200</span>, <span class="tok-n">1</span>))).astype(<span class="tok-s">"float32"</span>)
+
+model = ReconstructingRegressor(output_dim=<span class="tok-n">1</span>, hidden_units=<span class="tok-n">24</span>)
+model.compile(optimizer=<span class="tok-s">"adam"</span>, loss=<span class="tok-s">"mse"</span>, metrics=[<span class="tok-s">"mae"</span>])
+model.fit(X, y, validation_split=<span class="tok-n">0.2</span>, epochs=<span class="tok-n">4</span>, batch_size=<span class="tok-n">32</span>, verbose=<span class="tok-n">2</span>)
+<span class="tok-k">print</span>(<span class="tok-s">"Tracked reconstruction metric:"</span>, float(model.reconstruction_error.result().numpy()))
+<span class="tok-k">print</span>(<span class="tok-s">"Current internal losses:"</span>, [float(v.numpy()) <span class="tok-k">for</span> v <span class="tok-k">in</span> model.losses])
+model.save(<span class="tok-s">"outputs/reconstructing_regressor.keras"</span>)
+restored = tf.keras.models.load_model(<span class="tok-s">"outputs/reconstructing_regressor.keras"</span>)
+<span class="tok-k">print</span>(<span class="tok-s">"Restored prediction shape:"</span>, restored(X[:<span class="tok-n">5</span>]).shape)</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 06_custom_models_and_internal_losses.py · expected output (from script docs)</header>
+<pre><span class="dim"># Môi trường build trang này KHÔNG cài TensorFlow → chưa chạy thật.
+# Dưới đây là cấu trúc output theo code; dấu &lt;...&gt; là giá trị bạn
+# sẽ thấy khi tự chạy (không bịa số ở đây).</span>
+Epoch 1/4  ... loss / mae / val_loss / val_mae     <span class="dim"># verbose=2: 1 dòng/epoch</span>
+Epoch 2/4  ...
+Epoch 3/4  ...
+Epoch 4/4  ...
+Tracked reconstruction metric: 0.0   <span class="dim"># không phải mean 4 epoch — sau fit() metric đã bị reset lúc validate, guard if training chặn cập nhật val</span>
+Current internal losses: [&lt;float — reconstruction_weight × recon_error&gt;]
+Restored prediction shape: (5, 1)</pre>
+    </div>
+
+    <p class="muted" style="font-size:0.85rem;margin-top:10px">
+      Cố định từ code (không cần chạy): dữ liệu
+      <strong>1200×8</strong>, <code>validation_split=0.2</code> →
+      960 train / 240 val, <code>batch_size=32</code> → 30 step/epoch,
+      4 epoch. Shape <code>(5, 1)</code> vì <code>output_dim=1</code> và
+      <code>X[:5]</code> có 5 dòng. Ba dòng <code>Tracked / Current /
+      Restored</code> luôn được in theo thứ tự đó.
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Reconstruction weight explorer</h2>
+    <p class="intro prose">
+      Lab mô phỏng <strong>cấu trúc + số tham số</strong> của
+      <code>ReconstructingRegressor</code> bằng arithmetic thuần (đúng
+      công thức <code>Dense</code>: <code>in×out + out</code>) — không cần
+      TensorFlow, không bịa số training. Chọn <code>hidden_units</code> và
+      <code>λ = reconstruction_weight</code>, bật/tắt nhánh tái tạo trên
+      canvas, đọc bảng tham số.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ sơ đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="archCanvas" width="820" height="440" aria-label="Sơ đồ kiến trúc ReconstructingRegressor"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Hidden Dense ×5</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Reconstruction (add_loss)</span>
+        <span><i class="sw-dot" style="background:var(--success)"></i>Output ŷ</span>
+        <span class="mono" id="canvasNote">λ = 0.05 · H = 24</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="huSelect">Hidden units (5 layer)</label>
+            <span class="c-value" id="huLabel">24 — đúng script</span>
+          </div>
+          <select id="huSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="16">16</option>
+            <option value="24" selected>24 (script: hidden_units=24)</option>
+            <option value="32">32</option>
+          </select>
+
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="wSelect">reconstruction_weight (λ)</label>
+            <span class="c-value" id="wLabel">0.05 — đúng script</span>
+          </div>
+          <select id="wSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="0">0.00 — tắt loss nội tại</option>
+            <option value="0.05" selected>0.05 (script mặc định)</option>
+            <option value="0.1">0.10</option>
+            <option value="0.5">0.50</option>
+          </select>
+
+          <label style="display:flex;gap:8px;align-items:center;margin-top:16px;font-size:0.9rem">
+            <input type="checkbox" id="showRecon" checked>
+            Hiện nhánh reconstruction + <code>add_loss</code>
+          </label>
+
+          <p class="ctrl-note" id="ctrlNote">
+            <strong>24</strong> và <strong>0.05</strong> là đúng giá trị
+            trong script. λ = 0 → <code>add_loss(0 × recon_error)</code>,
+            term nội tại biến mất nhưng metric vẫn theo dõi được.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Tại cấu hình hiện tại</h3>
+          <dl>
+            <dt>Total params</dt><dd class="good mono" id="valParams">—</dd>
+            <dt>Recon layer</dt><dd class="mono" id="valRecon">—</dd>
+            <dt>λ (weight)</dt><dd class="mono" id="valWeight">—</dd>
+            <dt>add_loss term</dt><dd class="mono" id="valTerm">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng · Phân bổ tham số theo layer (đạo từ code)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Layer</th><th>Shape (W)</th><th>Bias</th><th>Params</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody id="param-tbody">
+          <tr><td colspan="5" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Params = in×out + out</strong> (công thức <code>Dense</code>): layer đầu 8→H, 4 layer giữa H→H, reconstruction H→8 (lazy — tạo trong <code>build()</code>), output H→1.</li>
+      <li><strong>H = 24 (script)</strong>: tổng <span class="mono good">2841</span> params — tăng H lên 32 → tổng nhảy vọt vì term H² của 4 layer giữa (24²=576 → 32²=1024 mỗi layer).</li>
+      <li><strong>λ không đổi số tham số</strong> — chỉ đổi độ lớn của term <code>add_loss</code> trong tổng loss: <span class="mono">L = MSE + λ·recon_error</span>.</li>
+      <li><strong>Nhánh reconstruction không tham gia inference</strong> — <code>output_layer(hidden)</code> mới là prediction; nhánh này chỉ phục vụ loss nội tại (và được bật/tắt bằng checkbox).</li>
+    </ul>
+  </div>
+</section>
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Custom model trong pipeline thực tế</h2>
+    <p class="intro prose">
+      <code>add_loss()</code> + subclassed Model là công cụ mạnh — nhưng
+      chỉ dùng khi loss thật sự đến từ <em>bên trong</em> model.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng custom model + add_loss</div>
+        <p>Auxiliary losses: reconstruction (autoencoder-ish), contrastive, physics-informed constraint. Multi-head mà term phụ nằm ở hidden state. Research prototype cần kiểm soát từng bước trong <code>call()</code>. Khi <code>compile(loss=...)</code> không đủ chỗ cho term bạn cần.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
+        <p>Pipeline standard — Functional API / Sequential đủ. Loss chỉ là hàm của <code>(y_true, y_pred)</code> → cứ <code>compile(loss=...)</code>. Khi team cần serialization tối đa, dễ audit — Functional graph dễ nhìn hơn subclass. Khi term phụ chỉ là regularization của weight → dùng <code>kernel_regularizer</code> thay vì <code>add_loss</code>.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Guard metric bằng <code>if training</code>; (2) λ nhỏ (0.05) để auxiliary không lấn main loss; (3) luôn <code>get_config()</code> + <code>register_keras_serializable</code>; (4) đọc <code>model.losses</code> sau <code>fit()</code> để verify; (5) layer tái tạo tạo trong <code>build()</code> — đúng input dim.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên <code>register_keras_serializable</code></strong> → <code>load_model()</code> không biết class, lỗi;
+          (2) <strong>Tạo reconstruction layer trong <code>__init__</code></strong> → không biết <code>input_shape[-1]</code>, sai dims — phải tạo trong <code>build()</code>;
+          (3) <strong>Update metric cả lúc eval</strong> → số train lẫn vào validation;
+          (4) <strong>λ quá lớn</strong> (0.5+) → auxiliary loss nuốt main task;
+          (5) <strong>Đọc <code>model.losses</code> không sau forward</strong> → rỗng vì chưa có <code>call()</code> nào chạy.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>Custom training loop (12.07)</strong>: toàn quyền tính từng term bằng <code>GradientTape</code>, nhưng dài và dễ sai — dùng khi <code>fit()</code> thật sự không đủ.
+          <strong>Multi-output hack</strong>: trả <code>[y_hat, x_hat]</code> — API ngoài bị rối.
+          <strong><code>activity_regularizer</code></strong>: tự thêm penalty vào <code>model.losses</code> từ layer — nếu term chỉ phụ thuộc activation thì dùng cách này, không cần viết <code>add_loss</code>.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường (venv + pip install -r requirements.txt)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy 06_custom_models_and_internal_losses.py — đọc 3 dòng output cuối</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở trang này — đổi hidden_units &amp; λ, đọc readout + bảng tham số</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Bật/tắt nhánh reconstruction trên canvas — hiểu nhánh nội tại</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Đọc snippet call() — chỉ ra add_loss và guard if training</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> <code>add_loss()</code> khác gì <code>compile(loss=...)</code>? Term được đặt ở đâu?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong><code>compile(loss=...)</code></strong> nhận một hàm của <code>(y_true, y_pred)</code> — chạy ngoài model, không biết hidden state.
+        <strong><code>add_loss()</code></strong> được gọi <em>bên trong</em> <code>call()</code> — term xuất phát từ state nội tại (ở đây: <code>MSE(x, x̂)</code> từ nhánh reconstruction) và được đẩy vào <code>model.losses</code>. Optimizer tối ưu tổng mọi loss trong danh sách đó, cùng regularization losses.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Vì sao <code>reconstruction_error.update_state()</code> chỉ chạy khi <code>training=True</code>?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        Metric là <strong>streaming Mean</strong> — nó cộng dồn theo batch và chỉ reset ở đầu epoch. Nếu <code>predict()</code>/<code>evaluate()</code> cũng update thì giá trị sẽ bị <strong>trộn giữa train và eval</strong>, mất ý nghĩa. Guard bằng <code>if training</code> để số "Tracked reconstruction metric" chỉ phản ánh training — đúng mục đích theo dõi.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> <code>reconstruction_weight = 0.05</code> nghĩa là gì? Đặt λ = 0 thì sao?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        λ là <strong>trọng số của loss phụ</strong>: <code>add_loss(0.05 × recon_error)</code> — mỗi step, optimizer thấy <code>L = MSE + 0.05·recon</code>. 0.05 là nhỏ: ưu tiên task chính (<code>y</code>), auxiliary chỉ "nhắc" model giữ hidden state đủ thông tin để tái tạo input. <strong>λ = 0</strong> → term bằng 0 (vô hiệu hóa loss nội tại), nhưng metric vẫn update được — useful để tách "theo dõi" khỏi "tối ưu".
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Vì sao <code>reconstruction_layer</code> tạo trong <code>build()</code> chứ không <code>__init__</code>?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Dense tái tạo phải có số neuron = <strong>số chiều input</strong> (<code>input_shape[-1]</code>, ở đây 8) — nhưng <code>__init__</code> chưa biết input shape. <code>build(input_shape)</code> được Keras gọi <em>lần forward đầu</em>, lúc đó có đủ thông tin: <code>Dense(n_inputs, name="reconstruction")</code>. Đây là pattern chuẩn của custom layer (bài 12.05).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Property <code>metrics</code> dùng để làm gì? Trả về gì trong script?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <code>metrics</code> nói cho <code>fit()</code> biết <strong>metric nào cần reset mỗi epoch và log mỗi batch</strong>. Script trả về <code>[self.reconstruction_error]</code> — nên bạn thấy nó trong output <code>fit()</code> dưới tên <code>reconstruction_error</code>. Nhờ <code>validation_split</code>, <code>fit()</code> cũng in cột <code>val_reconstruction_error</code> — nhưng cột này <strong>luôn là <code>0.0000e+00</code></strong>: validation chạy với <code>training=False</code>, guard <code>if training</code> chặn <code>update_state</code> nên metric không bao giờ nhận giá trị val. Không có property này thì metric vẫn chạy, nhưng <code>fit()</code> không tự log/reset — phải tự đọc <code>.result()</code>.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Làm sao model có loss nội tại lưu/load lại đúng cách?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        Hai thứ: <strong>(1)</strong> <code>@register_keras_serializable(package="Chapter12")</code> — đăng ký class với Keras để <code>load_model()</code> biết cách tái tạo nó; <strong>(2)</strong> <code>get_config()</code> trả về đủ tham số (<code>output_dim</code>, <code>hidden_units</code>, <code>reconstruction_weight</code>). Thiếu một trong hai → file <code>.keras</code> không load nổi (hoặc load với tham số sai). Script verify bằng cách in <code>Restored prediction shape: (5, 1)</code>.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao lại cần loss "nội tại" — <code>compile(loss=...)</code> không đủ sao?</summary>
+      <div class="soc-a">Vì <code>compile(loss)</code> chỉ nhận <code>(y_true, y_pred)</code> — nó không thấy hidden state, không thấy input <code>x</code> sau khi qua 5 layer. Muốn tối ưu một mục tiêu <em>phụ thuộc bên trong</em> forward pass (tái tạo input, consistency giữa 2 nhánh, constraint vật lý), phải tự thêm term ngay lúc tính được nó — đó là <code>add_loss()</code>. <strong>Tự kiểm chứng:</strong> thử viết <code>loss=lambda y, p: ...</code> — bạn không có <code>x</code> ở đó.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của <code>add_loss()</code> là gì?</summary>
+      <div class="soc-a">Nó append một tensor scalar vào danh sách <code>model.losses</code>. Training loop của Keras lấy <code>sum(self.losses) + compiled_loss(y, p)</code> làm tổng để <code>optimizer.minimize</code>. Về bản chất <code>Model</code> cũng là <code>Layer</code> — nên <code>add_loss</code> là API layer-level, không phải "hack". Term có gradient đi ngược vào các layer đã tham gia tính nó (reconstruction layer + 5 hidden layer).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify loss nội tại thực sự ảnh hưởng training?</summary>
+      <div class="soc-a">(1) Chạy 2 model — λ=0.05 và λ=0 (clone class với weight khác), so <code>val_mae</code> cuối; (2) in <code>model.losses</code> sau mỗi epoch — giá trị phải khác 0 khi λ&gt;0; (3) so <code>reconstruction_error.result()</code> giữa 2 run — λ lớn thường giảm recon error nhanh hơn nhưng có thể tăng val loss chính. Ở lab trang này: bảng tham số cho thấy λ <em>không</em> đổi số weight — chỉ đổi gradient balance.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu bỏ <code>register_keras_serializable</code> thì sao?</summary>
+      <div class="soc-a"><code>model.save("...keras")</code> vẫn chạy (file ghi được), nhưng <code>load_model(...)</code> sẽ <strong>lỗi</strong> — Keras không biết <code>ReconstructingRegressor</code> là class nào khi deserialize. Workaround cũ: truyền <code>custom_objects={"ReconstructingRegressor": ...}</code> khi load — thủ công, dễ quên khi model đi qua team khác. Register + <code>get_config</code> là đường chuẩn.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>add_loss vs custom training loop vs multi-output — đánh đổi gì?</summary>
+      <div class="soc-a"><strong><code>add_loss</code></strong>: gọn, giữ <code>fit()</code> (callbacks, validation, early-stop), nhưng logic ẩn trong <code>call()</code> — khó debug khi loss "tự nhiên" cao. <strong>Custom loop (12.07)</strong>: mọi term rõ ràng từng dòng, nhưng mất tiện ích <code>fit()</code> và dài gấp 3-4×. <strong>Multi-output</strong>: không cần API mới nhưng làm rối signature, mọi consumer phải biết 2 output. Chọn <code>add_loss</code> khi term thật sự là "phần của model"; custom loop khi cần step-level control.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Model này có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) <strong>λ quá lớn</strong> → model học tái tạo input tốt nhưng dự đoán <code>y</code> tệ (auxiliary nuốt main); (2) <strong>Quên <code>if training</code></strong> → metric lẫn train/eval, số log vô nghĩa; (3) <strong>Recon layer tạo sai chỗ</strong> → shape mismatch lúc forward; (4) <strong>Loss nội tại không decay</strong> → check <code>model.losses</code>, có thể gradient không đến được (dùng <code>stop_gradient</code> nhầm chỗ); (5) <strong>Load sai class</strong> → exception khi mở lại file.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết code này "đúng"?</summary>
+      <div class="soc-a">Ba lớp verify: <strong>(1) Structure</strong> — <code>model.summary()</code> có reconstruction layer với output dim = 8; <strong>(2) Runtime</strong> — sau <code>fit</code>, <code>model.losses[0] &gt; 0</code> và <code>reconstruction_error.result()</code> là float hợp lý; <strong>(3) Round-trip</strong> — save → load → cùng <code>get_config()</code> (3 key), prediction shape <code>(5, 1)</code> khớp trước/lưu. Script in cả 3 (dòng Tracked / Current / Restored).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ với các bài còn lại của chương 12?</summary>
+      <div class="soc-a"><strong>12.02</strong> custom Huber loss — loss vẫn là hàm <code>(y, p)</code> viết ngoài; <strong>12.04</strong> custom streaming metric — chính là <code>Mean</code> stateful mà bài này dùng cho reconstruction; <strong>12.05</strong> custom layers — pattern <code>build()</code>/<code>add_weight()</code>/<code>call()</code> được dùng lại nguyên vẹn; <strong>12.07</strong> custom training loop — cách tính tay mọi term khi <code>fit()</code> không đủ; <strong>12.08</strong> two optimizers — kiểm soát tối ưu sâu hơn nữa. Bài này là "cầu nối": vẫn dùng <code>fit()</code>, nhưng loss đã vào được bên trong model.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Denoising / compression model</strong>: loss tái tạo input buộc hidden state giữ đủ thông tin — dùng cho anomaly detection (recon error cao → bất thường); (2) <strong>Multi-task learning</strong>: task phụ từ shared representation, điều chỉnh bằng λ; (3) <strong>Physics-informed nets</strong>: add_loss cho sai số phương trình (vd. PDE residual); (4) <strong>Representation learning</strong>: consistency loss giữa 2 view. <strong>Production:</strong> luôn đăng ký class + get_config trước khi deploy, và log riêng auxiliary loss để bắt regressions.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> nhân rộng <code>06_...py</code>
+        — (1) viết vòng lặp chạy 4 giá trị λ ∈ {0, 0.05, 0.1, 0.5}, in
+        <code>model.losses</code> + <code>reconstruction_error</code> sau
+        mỗi lần fit, so sánh; (2) thêm một metric <code>Mean</code> thứ hai
+        theo dõi lỗi tái tạo <em>trên validation</em> (bỏ guard
+        <code>if training</code> ở nhánh eval — so sánh 2 cách);
+        (3) đếm tham số bằng <code>model.count_params()</code> cho H=16/24/32
+        — đối chiếu bảng lab này; (4) xóa <code>register_keras_serializable</code>
+        rồi thử load → quan sát lỗi, sửa lại cho chạy.
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong><code>add_loss()</code> đặt trong <code>call()</code></strong> — loss xuất phát từ state nội tại, nằm trong <code>model.losses</code>, optimizer tự cộng vào tổng.</li>
+      <li><strong>λ = 0.05 (reconstruction_weight)</strong> — trọng số auxiliary nhỏ, không lấn main task <code>mse</code>; λ = 0 thì tắt term nhưng metric vẫn chạy.</li>
+      <li><strong>Metric <code>Mean</code> + guard <code>if training</code></strong> — theo dõi riêng train, property <code>metrics</code> để <code>fit()</code> tự log.</li>
+      <li><strong>Layer tái tạo tạo trong <code>build()</code></strong> — cần <code>input_shape[-1]</code> (8) để Dense có đúng số neuron.</li>
+      <li><strong>Serialization trọn vòng</strong> — <code>register_keras_serializable</code> + <code>get_config()</code> → save/load <code>.keras</code>, verify bằng prediction shape <code>(5, 1)</code>.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>add_loss()</dt><dd>API của Layer/Model: append scalar vào <code>model.losses</code> — dùng cho loss xuất phát từ state nội tại, không phải <code>(y_true, y_pred)</code>.</dd></div>
+      <div><dt>auxiliary loss</dt><dd>Loss phụ song song với loss chính (bài này: reconstruction). Trọng số λ cân bằng 2 mục tiêu; λ nhỏ = ưu tiên task chính.</dd></div>
+      <div><dt>subclassed model</dt><dd>Model viết bằng Python kế thừa <code>tf.keras.Model</code>, tự viết <code>build()</code>/<code>call()</code> — linh hoạt hơn Functional/Sequential.</dd></div>
+      <div><dt>register_keras_serializable</dt><dd>Trang trí <code>@tf.keras.utils.register_keras_serializable(package=...)</code> — đăng ký class để <code>load_model()</code> tự tái tạo từ file <code>.keras</code>.</dd></div>
+      <div><dt>metrics property</dt><dd>Property trả về danh sách metric của model — <code>fit()</code> dùng để reset mỗi epoch và log mỗi batch.</dd></div>
+      <div><dt>reconstruction error</dt><dd>MSE giữa input <code>x</code> và bản tái tạo <code>x̂ = reconstruction_layer(hidden)</code> — đo hidden state giữ bao nhiêu thông tin về input.</dd></div>
+    </dl>
+  </div>
+</section>
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 12 · Lesson 12.06 — Custom Models and Internal Losses</span>
+    <span class="mono">1200×8 · hidden 24 · λ=0.05 · 4 epochs · .keras round-trip</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab: architecture explorer — param math + canvas + readouts ══ */
+(() => {
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const INPUT_DIM = 8;   // từ X shape (1200, 8)
+  const N_HIDDEN = 5;    // 5 × Dense trong script
+
+  /* Params Dense = in×out + out */
+  function layerRows(H) {
+    const rows = [];
+    rows.push({ name: "Dense #1 (hidden)", shape: INPUT_DIM + "→" + H, w: INPUT_DIM * H, b: H, note: "relu, he_normal — layer đầu" });
+    for (let i = 2; i <= N_HIDDEN; i++) {
+      rows.push({ name: "Dense #" + i + " (hidden)", shape: H + "→" + H, w: H * H, b: H, note: "relu, he_normal" });
+    }
+    rows.push({ name: "reconstruction (build)", shape: H + "→" + INPUT_DIM, w: H * INPUT_DIM, b: INPUT_DIM, note: "lazy — tạo trong build(), name='reconstruction'" });
+    rows.push({ name: "output layer", shape: H + "→1", w: H * 1, b: 1, note: "linear — ŷ" });
+    return rows;
+  }
+  const totalParams = H => layerRows(H).reduce((s, r) => s + r.w + r.b, 0);
+
+  /* ── Canvas: sơ đồ kiến trúc ── */
+  function box(ctx, x, y, w, h, fill, stroke, label, sub, dashed) {
+    ctx.save();
+    if (dashed) ctx.setLineDash([6, 4]);
+    ctx.fillStyle = fill;
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 10);
+    ctx.fill();
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = cssVar("--fg") || "#151922";
+    ctx.font = "bold 13px system-ui";
+    ctx.textAlign = "center";
+    ctx.fillText(label, x + w / 2, y + h / 2 - 2);
+    ctx.fillStyle = cssVar("--muted") || "#5d6675";
+    ctx.font = "12px system-ui";
+    ctx.fillText(sub, x + w / 2, y + h / 2 + 16);
+    ctx.restore();
+  }
+  function arrow(ctx, x1, y1, x2, y2, color, dashed) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = 2;
+    if (dashed) ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const ang = Math.atan2(y2 - y1, x2 - x1);
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - 9 * Math.cos(ang - 0.4), y2 - 9 * Math.sin(ang - 0.4));
+    ctx.lineTo(x2 - 9 * Math.cos(ang + 0.4), y2 - 9 * Math.sin(ang + 0.4));
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function draw(H, lam, showRecon) {
+    const c = $("archCanvas"), ctx = c.getContext("2d");
+    const W = c.width, Ht = c.height;
+    ctx.clearRect(0, 0, W, Ht);
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const c1 = cssVar("--c1") || "#ff7f0e";
+    const cS = cssVar("--success") || "#24734d";
+    const line = cssVar("--line") || "#dfe4ec";
+    const muted = cssVar("--muted") || "#5d6675";
+    const surf = cssVar("--surface-2") || "#eef1f6";
+
+    /* title */
+    ctx.fillStyle = muted;
+    ctx.font = "bold 13px system-ui";
+    ctx.textAlign = "left";
+    ctx.fillText("ReconstructingRegressor · X(8) → 5×Dense(" + H + ") → branches", 18, 24);
+
+    const yMid = 170;
+    /* input */
+    box(ctx, 30, yMid - 35, 110, 70, surf, muted, "Input x", INPUT_DIM + " chiều");
+    arrow(ctx, 145, yMid, 185, yMid, muted);
+
+    /* hidden block */
+    box(ctx, 190, yMid - 45, 230, 90, "rgba(31,119,180,0.12)", c0, "5 × Dense(" + H + ")", "relu · he_normal");
+    arrow(ctx, 425, yMid, 470, yMid, muted);
+
+    /* output branch (luôn hiện) */
+    box(ctx, 475, yMid + 40, 150, 70, "rgba(36,115,77,0.12)", cS, "output_layer", "ŷ · 1 chiều");
+    arrow(ctx, 550, yMid, 550, yMid + 35, cS);
+
+    /* recon branch */
+    if (showRecon) {
+      box(ctx, 475, yMid - 130, 190, 70, "rgba(255,127,14,0.12)", c1, "reconstruction_layer", "x̂ · " + INPUT_DIM + " chiều", true);
+      arrow(ctx, 550, yMid, 550, yMid - 65, c1, true);
+
+      /* MSE + add_loss badge */
+      const bx = 690, by = yMid - 130;
+      ctx.save();
+      ctx.fillStyle = lam === 0 ? surf : "rgba(255,127,14,0.16)";
+      ctx.strokeStyle = lam === 0 ? line : c1;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, 115, 70, 10);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = cssVar("--fg") || "#151922";
+      ctx.font = "bold 12px system-ui";
+      ctx.textAlign = "center";
+      ctx.fillText("add_loss", bx + 57, by + 28);
+      ctx.font = "11px ui-monospace, monospace";
+      ctx.fillStyle = muted;
+      ctx.fillText("λ · MSE(x,x̂)", bx + 57, by + 48);
+      ctx.fillText("λ = " + lam.toFixed(2), bx + 57, by + 62);
+      ctx.restore();
+      arrow(ctx, bx, by + 35, 670, by + 35, c1, true);
+      /* ghi chú x̂ vs x */
+      ctx.fillStyle = muted;
+      ctx.font = "11px system-ui";
+      ctx.textAlign = "center";
+      ctx.fillText("so với input x", 570, yMid - 150);
+    }
+
+    /* metric badge */
+    ctx.save();
+    ctx.fillStyle = surf;
+    ctx.strokeStyle = line;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(30, 330, 390, 78, 10);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = cssVar("--fg") || "#151922";
+    ctx.font = "bold 12px system-ui";
+    ctx.textAlign = "left";
+    ctx.fillText("Metric Mean('reconstruction_error') — update_state chỉ khi training=True", 44, 356);
+    ctx.fillStyle = muted;
+    ctx.font = "12px system-ui";
+    ctx.fillText("metrics property → [reconstruction_error] → fit() tự log mỗi epoch", 44, 378);
+    ctx.fillText("get_config: output_dim, hidden_units, reconstruction_weight", 44, 398);
+    ctx.restore();
+
+    /* legend note */
+    ctx.fillStyle = muted;
+    ctx.font = "11px system-ui";
+    ctx.textAlign = "right";
+    ctx.fillText(showRecon ? "nhánh cam = loss nội tại (không tham gia inference)" : "nhánh reconstruction đang TẮT", W - 16, Ht - 14);
+  }
+
+  /* ── Bảng tham số ── */
+  function renderTable(H) {
+    const tb = $("param-tbody");
+    tb.innerHTML = "";
+    layerRows(H).forEach(r => {
+      const tr = document.createElement("tr");
+      const isRecon = r.name.indexOf("reconstruction") === 0;
+      tr.innerHTML =
+        `<td class="mono">${r.name}</td>` +
+        `<td class="mono">${r.shape}</td>` +
+        `<td class="num">${r.b}</td>` +
+        `<td class="num">${r.w + r.b}</td>` +
+        `<td class="muted">${r.note}</td>`;
+      if (isRecon) tr.style.opacity = "0.95";
+      tb.appendChild(tr);
+    });
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td class="mono"><strong>TOTAL</strong></td><td colspan="2" class="muted">5 hidden + recon + output</td><td class="num"><strong>${totalParams(H)}</strong></td><td class="muted">đối chiếu model.count_params()</td>`;
+    tb.appendChild(tr);
+  }
+
+  /* ── Update theo control ── */
+  function update() {
+    const H = parseInt($("huSelect").value, 10);
+    const lam = parseFloat($("wSelect").value);
+    const showRecon = $("showRecon").checked;
+
+    $("huLabel").textContent = H === 24 ? "24 — đúng script" : String(H);
+    $("wLabel").textContent = lam === 0.05 ? "0.05 — đúng script" : lam.toFixed(2);
+    $("canvasNote").textContent = "λ = " + lam.toFixed(2) + " · H = " + H;
+
+    $("valParams").textContent = totalParams(H).toLocaleString("en-US");
+    $("valRecon").textContent = H + "→" + INPUT_DIM + " (" + (H * INPUT_DIM + INPUT_DIM) + " params)";
+    $("valWeight").textContent = lam.toFixed(2);
+    $("valTerm").textContent = lam === 0 ? "0.00 × recon_error = 0" : lam.toFixed(2) + " × recon_error";
+
+    let msg;
+    if (lam === 0) {
+      msg = "λ = 0: add_loss(0 × recon_error) — loss nội tại TẮT, nhưng metric Mean vẫn update_state khi training. Dùng để tách 'theo dõi' khỏi 'tối ưu'.";
+    } else if (lam === 0.05) {
+      msg = "Đúng cấu hình script (hidden_units=24, reconstruction_weight=0.05): " + totalParams(24) + " params, auxiliary nhỏ — ưu tiên task chính mse, recon chỉ giữ hidden state đủ thông tin.";
+    } else if (lam === 0.1) {
+      msg = "λ = 0.10 — auxiliary mạnh gấp 2× script: recon_error được ưu tiên hơn, có thể cải thiện tái tạo nhưng đẩy val_mae chính lên. So với λ=0.05 để thấy trade-off.";
+    } else {
+      msg = "λ = 0.50 — auxiliary rất mạnh: model dễ 'chăm' việc tái tạo input hơn dự đoán y. Cảnh báo common pitfall: λ lớn nuốt main loss.";
+    }
+    if (H !== 24) {
+      msg += " H=" + H + ": tổng " + totalParams(H) + " params (script dùng 24 → 2841).";
+    }
+    $("interpret").textContent = msg;
+
+    let note;
+    if (lam === 0) note = "λ = 0 → term nội tại bằng 0, nhánh recon chỉ còn phục vụ metric.";
+    else if (H === 24 && lam === 0.05) note = "Cấu hình gốc của script — chạy để đối chiếu số thật.";
+    else note = "Đang khám phá tham số — giá trị tham số đổi, số training thì phải tự chạy.";
+    $("ctrlNote").innerHTML = note;
+
+    renderTable(H);
+    draw(H, lam, showRecon);
+  }
+
+  $("huSelect").addEventListener("change", update);
+  $("wSelect").addEventListener("change", update);
+  $("showRecon").addEventListener("change", update);
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ (lưu localStorage "l1206-progress") ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l1206-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l1206-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+</body>
+</html>

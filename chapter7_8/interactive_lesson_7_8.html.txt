@@ -1,0 +1,571 @@
+ 
+ Gradient Boosting 
+ ">
+ Bài 7.8 
+ Gradient Boosting 
+ generate_solutions.py 
+ Theme 
+ Chapter 7 · Ensemble Learning phần 8 
+ Gradient Boosting 
+ Gradient Boosting (GBM) là ensemble stage-wise : mỗi cây mới
+ không học dữ liệu gốc mà học residual (sai số) của tập hợp
+ các cây trước, rồi được cộng vào mô hình với hệ số shrinkage
+ learning_rate . Bài này đi qua khái niệm residual fitting,
+ tradeoff lr × n_estimators , max_depth của cây
+ base, và subsample (stochastic GB) — tất cả bằng số liệu
+ tự chạy xác minh trên Two Moons.
+ Two Moons · 500 mẫu · noise 0.30 
+ BEST n=25 → test 0.928 
+ n=500 train 1.0 nhưng test 0.904 
+ BEST lr=0.5 → 0.920 
+ BEST depth=2 → 0.928 
+ Hold-out 75/25 · seed 42 
+ 01 
+ Theory — Concept & Mathematical Foundation 
+ Gradient Boosting học như thế nào 
+ Học theo sách Hands-On Machine Learning (Aurélien Géron), phần
+ Gradient Boosting — mỗi khái niệm có bản tiếng Anh bên cạnh bản tiếng Việt
+ (diễn giải theo sách, không trích nguyên văn).
+ 💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc 
+ Ví dụ đời thường: Khi ôn thi, bạn làm một đề thử rồi xem câu nào sai; lần sau chỉ tập trung vào các câu đó. Mỗi vòng bạn chỉ sửa phần vẫn còn sai, và mỗi lần sửa chỉ chỉnh một phần nhỏ — làm nhiều vòng nhỏ như vậy thường tốt hơn một lần sửa lớn. 
+ Bài này học gì: Gradient Boosting xếp nhiều cây quyết định (decision tree) nối tiếp nhau; cây mới không học lại từ đầu mà học phần cây trước còn dự đoán sai, rồi cộng dần vào kết quả. 
+ Sau bài này bạn sẽ: tự chạy được Gradient Boosting và giải thích được vì sao learning_rate (mức "nhường" mỗi cây) nhỏ thì phải tăng số cây. 
+ Thuật ngữ ↔ ngôn ngữ thường: residual = phần dự đoán sai còn sót (câu sai trong đề thử) · learning_rate = mỗi cây chỉ góp một phần nhỏ kết quả · n_estimators = số cây, tức số vòng sửa lỗi · max_depth = độ sâu cây, thường chỉ giữ nông · stage-wise = làm từng bước, mỗi bước thêm một cây mới. 
+ Vấn đề thực tế Cần mô hình predictive mạnh nhất cho tabular data (CSV/SQL) — competition Kaggle, production ML hệ thống scoring, fraud detection, recommendation ranking. Gradient Boosting thường đạt accuracy cao nhất trên bảng, beat cả deep learning khi data có cấu trúc bảng. 
+ Vì sao cần kiến thức này Đạt accuracy cao nhất trên tabular; hiểu tradeoff learning_rate × n_estimators để tránh overfit sequential; biết khi nào dùng early stopping thay vì guess số cây; chọn max_depth cây base đúng (nông, khác Random Forest). 
+ Trước đây giải quyết thế nào Dùng cây đơn (decision tree) hoặc Random Forest (ensemble parallel). Random Forest giảm variance tốt bằng bagging + feature randomness nhưng không giảm bias — khi data phức tạp, RF plateau, không sửa lỗi cây trước. 
+ Hạn chế cách cũ Cây đơn overfit nhanh. Random Forest parallel — không sequential, không fit residual. Linear model không bắt được phi tuyến. Cần ensemble sequential: mỗi cây mới học sai số của tập hợp trước, cộng dồn với hệ số shrinkage. 
+ Gradient boosting builds an ensemble sequentially: each new tree is fitted to the negative gradient (residuals) of the current ensemble's loss, then added to the ensemble with a learning-rate-scaled contribution. 
+ Tiếng Việt: Gradient Boosting lắp ráp ensemble
+ từng bước một (stage-wise). Bắt đầu bằng một dự đoán
+ hằng số F₀ (với phân loại: lớp chiếm đa số). Ở mỗi stage m, ta tính
+ gradient của loss (với hồi quy chính là residual
+ y − F; với phân loại log-loss là pseudo-residual), fit một cây nhỏ
+ h_m vào gradient đó, rồi cộng dồn vào
+ ensemble với hệ số shrinkage η = learning_rate . Cây không
+ được thay thế — chúng cộng lại, mỗi cây sửa một phần sai số còn sót.
+ Stage-wise update — công thức chính 
+ F m (x) = F m−1 (x) + η · h m (x)
+   ⟹  
+ F M (x) = F 0 (x) + η · Σ m=1..M h m (x)
+ Residual / pseudo-residual — cái cây mới phải fit 
+ Hồi quy: r im = y i − F m−1 (x i )
+  · 
+ Phân loại (log-loss): r im = −∂L(y i , F(x i )) / ∂F(x i )
+ M tham số chính (scikit-learn GradientBoostingClassifier) 
+ n_estimators = M (số cây)  · 
+ learning_rate = η (shrinkage 0–1)  · 
+ max_depth của cây base  · 
+ subsample (tỉ lệ mẫu mỗi cây, stochastic GB)
+ 🎓 Mục tiêu bài học (§16.2) 
+ Hiểu được vì sao Gradient Boosting fit residual (sai số còn sót) thay vì fit y trực tiếp, và vì sao cây base luôn phải nông (depth 1–3). 
+ Giải thích được tradeoff learning_rate × n_estimators (shrinkage): giảm η 10 lần thì cần tăng M ~10 lần để giữ cùng capacity — nhưng đường test accuracy không giống hệt nhau. 
+ Tự chạy/code được 4 sweep ( n_estimators , learning_rate , max_depth , subsample ) trên Two Moons 500 mẫu và đọc được bảng train/test để phát hiện overfit residual. 
+ Vận dụng vào việc chọn cấu hình GB cho tabular data thực tế: khi nào dùng lr nhỏ + n lớn + early stopping, khi nào dùng subsample < 1.0 như regularization, và khi nào chuyển sang HistGradientBoosting/XGBoost. 
+ 🧠 Ba cấp độ hiểu (§1.2) 
+ Level 1 — ELI5: 
+ Hãy tưởng tượng bạn ôn thi: làm thử một đề, xem câu nào sai, lần sau chỉ tập trung sửa đúng các câu đó. Mỗi vòng bạn sửa một chút nhỏ — làm nhiều vòng nhỏ như vậy thường tốt hơn sửa tất cả một lần. Gradient Boosting làm y hệt: mỗi cây quyết định mới chỉ học phần các cây trước còn dự đoán sai. 
+ Level 2 — Kỹ thuật: 
+ Ensemble stage-wise : khởi tạo F₀ (hằng số), ở mỗi stage m tính pseudo-residual r = −∂L/∂F, fit cây h_m vào r, rồi cập nhật F_m = F_{m−1} + η·h_m. Bốn hyperparameter chính: n_estimators (M), learning_rate (η), max_depth (độ sâu cây base), subsample (tỉ lệ mẫu mỗi cây — stochastic GB). 
+ Level 3 — Engineering: 
+ GB không parallelize được (mỗi cây phụ thuộc cây trước) — khác Random Forest. Trên production tabular, HistGradientBoosting (histogram-based, nhanh hơn) hoặc XGBoost/LightGBM/CatBoost (thêm regularization, missing-value, GPU) thường được dùng thay sklearn GradientBoostingClassifier . Nhạy outlier vì residual bị outlier chi phối; luôn cần hold-out validation + early stopping thay vì guess n_estimators . 
+ 🔢 Ví dụ số nhỏ — Math Intuition (§4) 
+ Xét stage-wise update F_m(x) = F_{m−1}(x) + η · h_m(x) trên 1 mẫu hồi quy (để số dễ thấy): 
+ Khởi tạo: F₀ = 0.5 (dự đoán hằng). Với mẫu y = 1.0, residual r₀ = y − F₀ = 1.0 − 0.5 = 0.5 . 
+ Stage 1: Cây h₁ fit residual, dự đoán h₁(x) = 0.4 cho mẫu này. Với η = 0.1 (shrinkage), F₁ = 0.5 + 0.1 × 0.4 = 0.54 . Residual mới: 1.0 − 0.54 = 0.46 — đã nhỏ hơn 0.5. 
+ Stage 2: Cây h₂ fit residual 0.46, dự đoán h₂(x) = 0.4. F₂ = 0.54 + 0.1 × 0.4 = 0.58 . Residual mới: 1.0 − 0.58 = 0.42 . 
+ Mỗi stage chỉ sửa một phần nhỏ (η·h_m), residual giảm dần. Trên bài Two Moons thực tế, cùng một điểm train 0.904 / test 0.896 đạt được bằng hai cách: η=0.1, M=10 hoặc η=0.01, M=100 — minh chứng shrinkage: giảm η 10 lần, tăng M 10 lần, giữ cùng capacity (xem section Theory, fx "Verified trên máy này" ). 
+ Data: Two Moons 500 mẫu, noise 0.30, split 75/25 (seed 42)
+ │
+ ▼
+F₀(x) = hằng số (majority class) ← khởi tạo
+ │
+ ▼ ┌──────────────────────────────────────────────┐
+ │ Stage m = 1, 2, …, M (sequential, KHÔNG parallel) │
+ │ (1) r_im = y_i − F_{m−1}(x_i) ← pseudo-residual │
+ │ (2) fit cây nông h_m (depth 1–3) vào r │
+ │ (3) F_m(x) = F_{m−1}(x) + η · h_m(x) ← shrinkage η │
+ └──────────────────────────────────────────────┘
+ │ lặp M lần (n_estimators); nếu subsample < 1.0
+ │ → mỗi stage chỉ lấy ngẫu nhiên 50–80% mẫu (stochastic GB)
+ ▼
+F_M(x) = F₀ + η·h₁ + η·h₂ + … + η·h_M ← ensemble cuối
+ │
+ ▼
+Predict: class = argmax F_M(x) · Kiểm tra: train vs test để phát hiện
+ overfit residual (n=500 → train 1.0, test 0.904 ⇒ cần early stopping)
+ Vì sao fit residual mà không fit y trực tiếp? 
+ Cây đầu tiên fit dữ liệu gốc → sai số còn lại là "phần mà mô hình
+ chưa bắt được". Cây thứ hai fit đúng phần đó → ensemble đúng hơn.
+ Cây thứ ba fit residual của cả tập hợp (F₁ + F₂), không phải
+ residual của cây đơn lẻ. Đó là lý do mỗi cây chỉ cần
+ rất nông — chúng chỉ sửa phần nhỏ.
+ GB vs Random Forest — hai triết lý khác nhau 
+ Random Forest: parallel , giảm variance 
+ bằng cách train độc lập nhiều cây sâu trên bootstrap. Gradient Boosting:
+ sequential , giảm bias (và có thể
+ variance) bằng cách mỗi cây sửa lỗi của cây trước. RF muốn cây
+ đủ sâu để đa dạng ; GB muốn cây đủ nông để không overfit
+ residual .
+ Tradeoff learning_rate × n_estimators 
+ A smaller learning rate means each tree contributes less, so more trees are needed to reach the same capacity — trading training time for (often) better generalization. This is shrinkage. 
+ Tiếng Việt: η nhỏ → mỗi cây "nhường" ít hơn cho tổng
+ → cần nhiều cây hơn (n_estimators tăng) để mô hình đủ
+ mạnh. η lớn → vài cây là đủ, nhưng bước nhảy lớn dễ nhảy qua điểm tối ưu
+ và overfit. Hai tham số này trading cho nhau : cùng một
+ "công suất mô hình" có thể đạt bằng (η nhỏ, M lớn) hoặc (η lớn, M nhỏ) —
+ nhưng đường cong test accuracy thì không giống nhau hoàn toàn.
+ Verified trên máy này — cùng một điểm số, hai cách đạt 
+ η=0.1, M=10 → train 0.904 / test 0.896 
+  · 
+ η=0.01, M=100 → train 0.904 / test 0.896 
+ Cùng train 0.904, cùng test 0.896 — "10 cây × lr 0.1" ≈ "100 cây × lr 0.01" về capacity 
+ Đây là ví dụ trực tiếp của shrinkage: giảm η 10 lần, tăng M 10 lần →
+ cùng một điểm. Nhưng không phải luôn luôn — ở các giá trị
+ khác (xem bảng Experiment), η=0.5 với M=100 cho test 0.920, tốt hơn cả
+ η=0.1 với cùng M (0.904). Dataset-specific, không phải quy luật chung.
+ max_depth của cây base — tại sao luôn nông? 
+ Base trees in gradient boosting are typically shallow (depth 1–3): each tree only needs to capture a local pattern in the residuals, not model the entire dataset. 
+ Tiếng Việt: Cây base trong GB thường
+ rất nông (depth 1–4). Mỗi cây chỉ cần nắm một "mẩu"
+ pattern trong residual — không cần mô hình hóa toàn bộ dữ liệu (đó là
+ việc của tập hợp M cây). Stump (depth=1) là weak learner kinh điển;
+ depth=2–3 thường là sweet spot. Cây sâu trong GB overfit residual rất
+ nhanh vì residual của stage sau đã "sạch" hơn — còn ít signal để cây sâu
+ khai thác.
+ Verified — max_depth sweep (n=100, lr=0.1) 
+ depth=1 → test 0.880 (yếu nhất — stump quá ít sức)  · 
+ depth=2 → test 0.928 (BEST)  · 
+ depth=3 → 0.904  · 
+ depth=4 → 0.920  · 
+ depth=5 → 0.912  · 
+ depth=7 → 0.912
+ Subsample — Stochastic Gradient Boosting 
+ Stochastic gradient boosting fits each tree on a random subsample of the training data (without replacement), which acts as a regularization analogous to bagging. 
+ Tiếng Việt: subsample < 1.0 khiến mỗi
+ cây chỉ được fit trên một phần ngẫu nhiên của train set
+ (không hoàn lại). Đây là Stochastic Gradient Boosting 
+ (Friedman): thêm nhiễu có chủ đích vào quá trình sequential, giảm
+ correlation giữa các cây và regularization nhẹ — tương
+ tự bagging nhưng áp dụng từng stage. Giá trị điển hình: 0.5–0.8.
+ Verified — subsample sweep (n=100, lr=0.1, depth=3) 
+ subsample=0.5 → train 0.992 / test 0.912 (BEST test)
+  · 
+ 0.7 → 0.9973 / 0.904  · 
+ 0.8 → 0.9973 / 0.904  · 
+ 1.0 → 0.9893 / 0.904
+ subsample=0.5 cho test cao nhất (0.912 dù train không phải cao nhất) —
+ regularization nhẹ giúp generalize tốt hơn trên dataset này. Lưu ý
+ trung thực: subsample=1.0 có train thấp nhất (0.9893) trong
+ bảng, không phải 0.5 — nhưng test vẫn bằng 0.904, kém hơn 0.5. Gap
+ train-test nhỏ hơn ở subsample=0.5 (0.992 − 0.912 = 8.0 điểm) so với
+ 0.7/0.8 (0.9973 − 0.904 = 9.3 điểm).
+ Hiểu đúng "nhiều cây hơn không phải luôn tốt hơn": 
+ Random Forest thường plateau (test đi ngang) khi thêm cây. Gradient
+ Boosting thì không plateau an toàn — vì mỗi cây mới
+ luôn fit residual, ensemble luôn train sâu hơn vào dữ liệu. Với n đủ
+ lớn, test accuracy có thể giảm (overfit residual).
+ Bài này thấy rõ: n=25 → 0.928, nhưng n=200 và n=500 đều còn 0.904
+ (train đã 1.0). Đây là lý do early stopping tồn tại.
+ 02 
+ Implementation — Python Code & Notebook 
+ Setup và code đi qua 
+ Mở thư mục bài học trong Terminal, tạo môi trường ảo, rồi chạy script
+ sinh dữ liệu cho trang tương tác này.
+ setup môi trường 
+ cd chapter7_8
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python generate_solutions.py # sinh JSON + CSV + 2 biểu đồ cho trang này 
+ interactive_lesson_7_8.html Trang bạn đang đọc — chọn n_estimators, xem grid + 4 sweep 
+ generate_solutions.py Train 4 sweep + 3 grid, xuất JSON/CSV/biểu đồ 
+ lesson_7_8_solutions.json Dữ liệu nhúng cho demo (trình duyệt render, không .fit()) 
+ requirements.txt scikit-learn, matplotlib, pandas 
+ outputs/lesson_7_8_metrics.csv Bảng accuracy 4 sweep (22 dòng cấu hình) 
+ outputs/01_gb_n_estimators.png Đường train/test theo n_estimators (log scale) 
+ outputs/02_gb_max_depth.png Đường train/test theo max_depth 
+ Bước 1 · Load Two Moons và chia train/test 
+ generate_solutions.py · Dataset 
+ X, y = make_moons (n_samples= 500 , noise= 0.30 , random_state= 42 )
+Xtr, Xte, ytr, yte = train_test_split (
+ X, y, test_size= 0.25 , random_state= 42 , stratify=y
+) 
+ Two Moons 500 mẫu, noise 0.30 (khá nhiễu — ranh giới hai bán nguyệt
+ xen kẽ), chia 75/25 stratify seed 42. Không StandardScaler: cây base
+ so sánh từng feature riêng lẻ nên scale không ảnh hưởng split.
+ Bước 2 · Sweep n_estimators (lr=0.1, depth=3) 
+ generate_solutions.py · N_ESTIMATORS SWEEP 
+ # n_estimators sweep (lr=0.1, depth=3) 
+sweep = []
+ for n in [ 10 , 25 , 50 , 100 , 200 , 500 ]:
+ m = GradientBoostingClassifier (
+ n_estimators=n, learning_rate= 0.1 , max_depth= 3 , random_state= 42 
+ ). fit (Xtr, ytr)
+ tr = float ( accuracy_score (ytr, m. predict (Xtr)))
+ te = float ( accuracy_score (yte, m. predict (Xte)))
+ sweep. append ({ "n_estimators" : n, "train_acc" : round (tr, 4 ), "test_acc" : round (te, 4 )})
+ print ( f"n_est={n:<4} train={tr:.3f} test={te:.3f}" ) 
+ Bước 3 · Sweep learning_rate, max_depth, subsample 
+ generate_solutions.py · LR / DEPTH / SUBSAMPLE SWEEPS 
+ # learning_rate sweep (n=100, depth=3) 
+ for lr in [ 0.01 , 0.05 , 0.1 , 0.2 , 0.5 , 1.0 ]:
+ m = GradientBoostingClassifier (
+ n_estimators= 100 , learning_rate=lr, max_depth= 3 , random_state= 42 
+ ). fit (Xtr, ytr)
+ # max_depth sweep (n=100, lr=0.1) 
+ for d in [ 1 , 2 , 3 , 4 , 5 , 7 ]:
+ m = GradientBoostingClassifier (
+ n_estimators= 100 , learning_rate= 0.1 , max_depth=d, random_state= 42 
+ ). fit (Xtr, ytr)
+ # subsample sweep (n=100, lr=0.1, depth=3) — stochastic GB 
+ for s in [ 0.5 , 0.7 , 0.8 , 1.0 ]:
+ m = GradientBoostingClassifier (
+ n_estimators= 100 , learning_rate= 0.1 , max_depth= 3 , subsample=s, random_state= 42 
+ ). fit (Xtr, ytr) 
+ Bước 4 · Grid 120×120 cho lab (fit trên toàn bộ 500 mẫu) 
+ generate_solutions.py · GRIDS 
+ GRID = 120 
+ def decision_grid (model, x0, x1, res=GRID):
+ xx, yy = np. meshgrid (np. linspace (x0[ 0 ], x0[ 1 ], res),
+ np. linspace (x1[ 0 ], x1[ 1 ], res))
+ Z = model. predict (np. c_ [xx. ravel (), yy. ravel ()])
+ return [ int (v) for v in Z]
+ # 3 grid: n_estimators = 10, 100, 500 (lr=0.1, depth=3, fit X/y toàn bộ) 
+grids = {}
+ for n in [ 10 , 100 , 500 ]:
+ m = GradientBoostingClassifier (
+ n_estimators=n, learning_rate= 0.1 , max_depth= 3 , random_state= 42 
+ ). fit (X, y)
+ grids[ f"n{n}" ] = decision_grid (m, x0, x1) 
+ Grid được fit trên toàn bộ 500 mẫu (không chia train/test)
+ — dùng cho vùng quyết định trong lab. Các bảng sweep ở Experiment dùng
+ hold-out 75/25 . Hai nhóm số này độc lập nhau, đừng trộn
+ khi đọc.
+ Bước 5 · Feature importance (n=100 full) 
+ generate_solutions.py · FEATURE IMPORTANCE 
+ m_full = GradientBoostingClassifier (
+ n_estimators= 100 , learning_rate= 0.1 , max_depth= 3 , random_state= 42 
+). fit (X, y)
+feature_importances = [ round ( float (v), 4 ) for v in m_full.feature_importances_]
+ # → [0.4187, 0.5813] 
+ python generate_solutions.py · output thật (trích) 
+ === DATASET ===
+X=(500, 2), counts=[250, 250]
+n_est=10 train=0.904 test=0.896
+n_est=25 train=0.933 test=0.928
+n_est=50 train=0.968 test=0.912
+n_est=100 train=0.989 test=0.904
+n_est=200 train=1.000 test=0.904
+n_est=500 train=1.000 test=0.904
+lr=0.01 train=0.904 test=0.896
+lr=0.05 train=0.968 test=0.912
+lr=0.1 train=0.989 test=0.904
+lr=0.2 train=1.000 test=0.912
+lr=0.5 train=1.000 test=0.920
+lr=1.0 train=1.000 test=0.912
+depth=1 train=0.917 test=0.880
+depth=2 train=0.960 test=0.928
+depth=3 train=0.989 test=0.904
+depth=4 train=1.000 test=0.920
+depth=5 train=1.000 test=0.912
+depth=7 train=1.000 test=0.912
+subsample=0.5 train=0.992 test=0.912
+subsample=0.7 train=0.997 test=0.904
+subsample=0.8 train=0.997 test=0.904
+subsample=1.0 train=0.989 test=0.904
+Saved: lesson_7_8_solutions.json (142093 bytes)
+Saved: outputs/lesson_7_8_metrics.csv
+Saved 2 plots to outputs/ 
+ Output thật — sweep n_estimators (log scale, lr=0.1, depth=3). Train
+ tăng đều tới 1.0 ở n=200; test đạt đỉnh 0.928 ở n=25 
+ rồi đi ngang 0.904 — nhiều cây hơn KHÔNG luôn tốt hơn.
+ Output thật — sweep max_depth (n=100, lr=0.1). Test đạt đỉnh 0.928 ở
+ depth=2; depth=1 (stump) yếu nhất 0.880; depth≥3 train chạm 1.0 nhưng
+ test dao động 0.904–0.920.
+ 03 
+ Experiment — Interactive Visualization 
+ Đổi n_estimators — quan sát ranh giới và 4 đường sweep 
+ Đây là trung tâm của bài. Chọn n_estimators ∈ {10, 100, 500} 
+ để vẽ vùng quyết định trên mặt phẳng Two Moons (grid 120×120 nhúng +
+ 500 điểm). Bên dưới là 4 biểu đồ SVG sweep (n_estimators, learning_rate,
+ max_depth, subsample). Mọi thứ render từ JSON — trình duyệt
+ không .fit() .
+ Trang cần JavaScript để vẽ biểu đồ tương tác — hãy bật JavaScript trong trình duyệt. 
+ Class 0 (mặt trăng dưới) 
+ Class 1 (mặt trăng trên) 
+ Sai số trên 500 mẫu (grid full-fit) 
+ Nền tô = vùng dự đoán 
+ Cấu hình mô hình (grid) 
+ n_estimators=100 · lr=0.1 · depth=3 
+ n_estimators (grid)
+ 10 
+ 100 
+ 500 
+ 3 grid đã train trước bằng GradientBoostingClassifier 
+ (scikit-learn, lr=0.1, max_depth=3, random_state=42) trên
+ toàn bộ 500 mẫu , nhúng JSON (120×120 ô = 14400
+ giá trị mỗi grid). Trình duyệt chỉ đọc grid và vẽ — không
+ .fit() trong browser.
+ Mô hình hiện tại 
+ Config (grid) — 
+ Hold-out train (sweep) — 
+ Hold-out test (sweep) — 
+ Sai / 500 mẫu (full-fit) — 
+ Importance x0 — 
+ Importance x1 — 
+ Hold-out train/test lấy từ sweep same n (lr=0.1, depth=3).
+ Sai/500 mẫu đếm trực tiếp trên grid full-fit — hai con số độc lập,
+ đừng trộn. Feature importance chỉ có cho model n=100 (JSON).
+ 4 biểu đồ sweep — train vs test 
+ Mỗi biểu đồ vẽ 2 đường: train (xanh dương) và test (cam). Hover để đọc
+ giá trị. Điểm test cao nhất mỗi sweep được đánh dấu.
+ n_estimators sweep (lr=0.1, depth=3, log x) — đỉnh test 0.928 tại n=25 
+ learning_rate sweep (n=100, depth=3, log x) — đỉnh test 0.920 tại lr=0.5 
+ max_depth sweep (n=100, lr=0.1) — đỉnh test 0.928 tại depth=2 
+ subsample sweep (n=100, lr=0.1, depth=3) — đỉnh test 0.912 tại 0.5 
+ Bảng sweep · n_estimators (lr=0.1, depth=3) 
+ n_estimators 
+ Train acc 
+ Test acc 
+ Đọc 
+ 10 0.904 0.896 underfit nhẹ 
+ 25 0.9333 0.928 BEST 
+ 50 0.968 0.912 train lên, test xuống 
+ 100 0.9893 0.904 overfit bắt đầu 
+ 200 1.0 0.904 train = 100% 
+ 500 1.0 0.904 plateau test 
+ * Mọi số liệu tự chạy xác minh bằng scikit-learn (Two Moons 500 mẫu
+ noise 0.30, split 75/25 stratify, random_state=42). Giá trị thuộc dataset
+ và split cụ thể của bài — không phải accuracy đảm bảo trên dataset khác.
+ Bảng sweep · learning_rate (n=100, depth=3) 
+ learning_rate 
+ Train acc 
+ Test acc 
+ Đọc 
+ 0.01 0.904 0.896 shrinkage quá mạnh 
+ 0.05 0.968 0.912 cận kề 
+ 0.1 0.9893 0.904 mặc định sklearn 
+ 0.2 1.0 0.912 train = 100% 
+ 0.5 1.0 0.920 BEST 
+ 1.0 1.0 0.912 no shrinkage 
+ Bảng sweep · max_depth (n=100, lr=0.1) 
+ max_depth 
+ Train acc 
+ Test acc 
+ Đọc 
+ 1 0.9173 0.880 stump yếu nhất 
+ 2 0.960 0.928 BEST 
+ 3 0.9893 0.904 overfit residual 
+ 4 1.0 0.920 train = 100% 
+ 5 1.0 0.912 — 
+ 7 1.0 0.912 — 
+ Bảng sweep · subsample (n=100, lr=0.1, depth=3) 
+ subsample 
+ Train acc 
+ Test acc 
+ Đọc 
+ 0.5 0.992 0.912 BEST test · stochastic GB 
+ 0.7 0.9973 0.904 train cao hơn 
+ 0.8 0.9973 0.904 — 
+ 1.0 0.9893 0.904 full batch (không stochastic) 
+ Lưu ý trung thực: subsample=1.0 có train thấp nhất bảng
+ (0.9893), không phải 0.5 (0.992). Nhưng test của 0.5 (0.912) cao hơn
+ 1.0 (0.904) — regularization nhẹ giúp generalize.
+ Đọc bảng — insight chính: 
+ n=25 là điểm ngọt, không phải n=500 : test 0.928 ở
+ n=25; n=200 và n=500 train đã 1.0 nhưng test chỉ 0.904. Gradient Boosting
+ không plateau an toàn như Random Forest — thêm cây luôn fit
+ residual sâu hơn vào dữ liệu, cuối cùng overfit. Đây là lý do
+ early stopping tồn tại. 
+ lr=0.5 best (0.920) > lr=0.1 mặc định (0.904) :
+ mặc định sklearn không phải tối ưu trên dataset này. η=0.01 quá mạnh
+ (test 0.896 = cùng n=10 với η=0.1); η=1.0 không shrinkage (0.912).
+ Tradeoff lr × n là thật nhưng không tuyến tính . 
+ depth=2 best (0.928); depth=1 yếu nhất (0.880) :
+ stump quá yếu để fit residual có cấu trúc; depth≥3 train chạm 1.0 nhưng
+ test không cải thiện. Cây base nên nông — đây là khác
+ biệt lớn nhất so với Random Forest (muốn cây sâu). 
+ subsample=0.5 best test (0.912) : stochastic GB
+ regularization nhẹ. Nhưng train của 1.0 lại thấp nhất (0.9893) —
+ counterintuitive, thuộc về seed/split cụ thể, không phải quy luật. 
+ η=0.01 × n=100 ≡ η=0.1 × n=10 : cùng 0.904/0.896 —
+ minh chứng shrinkage trực tiếp. Nhưng các cặp khác (η=0.5 × n=100 =
+ 0.920) cho kết quả khác hẳn — không phải phép nhân đơn giản. 
+ Feature importance x1 > x0 (0.5813 vs 0.4187
+ ở n=100 full): second feature của Two Moons quan trọng hơn một chút —
+ đúng với hình học hai bán nguyệt. 
+ * Mọi số liệu tự chạy xác minh bằng scikit-learn trên máy này
+ (Two Moons 500 mẫu noise 0.30, split 75/25 stratify, random_state=42).
+ Grid lab fit trên toàn bộ 500 mẫu; bảng sweep dùng hold-out 75/25.
+ 04 
+ Engineering — Practical Application 
+ Dùng Gradient Boosting trong dự án thật 
+ GBM là một trong những mô hình mạnh nhất cho tabular data — nhưng nhạy
+ với hyperparameter và chậm train tuần tự. Dưới đây là khi nào dùng,
+ khi nào không, mẹo thực tế và giới hạn.
+ 1 · Khi nào dùng 
+ Tabular data (CSV/SQL) cỡ vừa và lớn; cần accuracy cao
+ nhất cho competition/production; quan hệ phi tuyến phức tạp
+ mà linear model bắt không nổi; dữ liệu hỗn hợp numeric + categorical đã
+ encode; baseline mạnh khi so với deep learning trên bảng. 
+ 2 · Khi nào KHÔNG dùng 
+ Cần interpretable từng bước (dùng cây đơn hoặc
+ linear); dữ liệu cực nhỏ (<500 mẫu) — GB dễ overfit residual;
+ inference latency nghiêm ngặt (ensemble M cây predict chậm hơn mô hình
+ đơn); dữ liệu sparse/text high-dim (linear models thường thắng). 
+ 3 · Mẹo thực tế 
+ Bắt đầu lr=0.1, n=100, depth=2–3 ; nếu overfit
+ (train≫ test): giảm depth, giảm n, tăng regularization
+ (subsample=0.7, min_samples_leaf); dùng early stopping 
+ với validation set thay vì guess n; GridSearchCV trên
+ lr × n × depth là combo chuẩn. 
+ 4 · Giới hạn 
+ Sequential — không parallelize được như Random
+ Forest (mỗi cây phụ thuộc cây trước); nhạy outlier (residual bị
+ outlier chi phối); không phải "set and forget" — hyperparameter
+ sensitive; mất ưu thế khi data đã gần linear. 
+ Preprocessing — giống tree, khác SVM 
+ Không cần StandardScaler — cây base so sánh từng
+ feature riêng lẻ. Feature categorical encode trước (OrdinalEncoder /
+ OneHotEncoder). NaN: dùng SimpleImputer trong Pipeline.
+ Khác SVM hoàn toàn: GB không quan tâm khoảng cách, chỉ quan tâm
+ thứ tự split.
+ Từ GB tới HistGradientBoosting / XGBoost 
+ GradientBoostingClassifier (sklearn) là bản gốc để học
+ concept. Trong production, thường dùng
+ HistGradientBoostingClassifier (sklearn, nhanh hơn nhờ
+ histogram) hoặc XGBoost/LightGBM/CatBoost (thêm regularization,
+ missing value handling, GPU). Algorithm giống nhau ở core:
+ stage-wise residual fitting.
+ Quy tắc ngón tay cho lr × n: muốn mô hình "ít cây mà
+ mạnh" → lr lớn (0.1–0.5) với n vừa (50–200). Muốn "an toàn, ít overfit"
+ → lr nhỏ (0.01–0.05) với n lớn (500+) + early stopping. Trên bài này:
+ lr=0.5, n=100 cho 0.920; lr=0.1, n=25 cho 0.928 — cả hai đều ổn, khác
+ đường đi. Luôn hold-out validation thay vì tin mặc định.
+ 05 
+ Assessment — Knowledge Check & Mini Project 
+ Kiểm tra hiểu biết 
+ Hoàn thành checklist khi chạy script — tiến độ lưu ngay trong trình duyệt
+ của bạn. Rồi thử trả lời 4 câu hỏi bên dưới bằng lời, không chỉ nhớ
+ công thức.
+ Lesson progress 
+ 0/6 
+ Setup môi trường và chạy imports (venv + pip install + import) 
+ Chạy generate_solutions.py — thấy 4 sweep + 3 grid + 2 plots 
+ Giải thích vì sao n=25 (0.928) tốt hơn n=500 (0.904) 
+ Mở HTML, đổi n_estimators 10 → 100 → 500 — quan sát ranh giới 
+ Giải thích tradeoff lr × n (0.01×100 ≡ 0.1×10 ở 0.896) 
+ Giải thích vì sao depth=1 yếu nhất (0.880) và subsample=0.5 best (0.912) 
+ Q1. Sweep n_estimators cho thấy n=25 test 0.928 nhưng
+ n=500 test chỉ 0.904 (train đã 1.0). Vì sao nhiều cây hơn lại tệ hơn?
+ Hiện đáp án 
+ Gradient Boosting fit residual mỗi stage — thêm cây
+ luôn đào sâu vào dữ liệu train. Ở n=25, ensemble chưa học hết pattern
+ (train 0.9333) → generalize tốt (0.928). Đến n=200/500, train chạm
+ 1.0 — ensemble đã "học thuộc" cả nhiễu ở ranh giới
+ Two Moons. Test không cải thiện mà giữ 0.904 (thấp hơn 0.928 của
+ n=25). Đây là overfit sequential, khác Random Forest (nhiều cây hơn
+ thường plateau, không tệ đi rõ). Giải pháp thực tế:
+ early stopping với validation set.
+ Q2. lr=0.01 với n=100 cho cùng 0.904/0.896 như lr=0.1
+ với n=10. Đây là ví dụ gì? Và vì sao lr=0.5 (0.920) lại beat cả hai?
+ Hiện đáp án 
+ Đây là shrinkage tradeoff : η nhỏ → mỗi cây đóng góp
+ ít → cần nhiều cây hơn để cùng capacity. 10 cây × 0.1 ≈ 100 cây × 0.01
+ về mặt công suất (cùng 0.904/0.896). Nhưng không phải tuyến tính —
+ lr=0.5 với cùng n=100 cho test 0.920 , tốt hơn mặc
+ định 0.1 (0.904). Dataset này thích η lớn hơn: cây lớn hơn "mạnh tay"
+ sửa residual mà Two Moons 500 mẫu vẫn generalize được. Bài học:
+ luôn sweep lr , đừng tin mặc định sklearn.
+ Q3. max_depth=1 (stump) test 0.880 — yếu nhất bảng;
+ depth=2 best 0.928. Vì sao GB cần cây "hơi sâu" chứ không stump thuần?
+ Hiện đáp án 
+ Stump (depth=1) chỉ fit một split vào residual — quá
+ yếu để nắm pattern phi tuyến của Two Moons (hai bán nguyệt cong).
+ Test 0.880 gần baseline. Depth=2 cho phép mỗi cây bắt "mẩu" curved
+ boundary → test 0.928 (BEST). Nhưng depth≥3 (train 0.9893→1.0) overfit
+ residual: test rơi 0.904–0.920, không cải thiện. Sweet spot:
+ depth=2–3 . Khác Random Forest (càng sâu càng đa dạng),
+ GB cần cây đủ sâu để bắt signal nhưng không quá sâu
+ để overfit residual.
+ Q4. subsample=0.5 cho test cao nhất (0.912) dù train
+ (0.992) không phải cao nhất bảng. subsample=1.0 train lại thấp nhất
+ (0.9893). Giải thích.
+ Hiện đáp án 
+ subsample < 1.0 là Stochastic Gradient
+ Boosting : mỗi cây fit trên một phần ngẫu nhiên của train —
+ thêm nhiễu có chủ đích, giảm correlation giữa các cây, regularization
+ nhẹ. subsample=0.5 → test 0.912 (BEST), cao hơn 1.0 (0.904).
+ Counterintuitive: train của 1.0 (0.9893) lại thấp nhất bảng
+ (0.5 là 0.992, 0.7/0.8 là 0.9973) — thuộc về seed/split cụ thể của
+ dataset này, không phải "subsample thấp train luôn thấp". Gap
+ train-test nhỏ hơn ở 0.5 (8.0 điểm) so với 0.7/0.8 (9.3 điểm) —
+ stochastic giúp generalize. Đây là regularization nhẹ kiểu bagging
+ nhưng áp dụng từng stage.
+ Mini project: tự viết script sweep lưới
+ lr ∈ {0.01, 0.05, 0.1, 0.5} ×
+ n_estimators ∈ {10, 50, 200} (giữ depth=3, seed=42, cùng
+ split 75/25) trên Two Moons 500 mẫu. Tìm combo test accuracy tốt nhất —
+ có vượt 0.928 của (lr=0.1, n=25) không? Vẽ heatmap 12 ô. Gợi ý: dùng
+ GradientBoostingClassifier như
+ generate_solutions.py ; nếu best < 0.928, giải thích
+ vì sao lưới của bạn không beat được cấu hình bài.
+ Câu hỏi Socratic — tự dẫn dắt suy luận 
+ Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so hướng dẫn. Đây là cách một senior engineer học khi đọc paper. 
+ Why Vì sao Gradient Boosting fit residual thay vì fit y trực tiếp? 
+ Nếu fit y trực tiếp, mỗi cây học toàn bộ pattern → cây sau không có gì mới để học. Fit residual (y − F m-1 ) → cây sau chỉ sửa phần sai số còn sót. Bài này thấy rõ: n=25 train 0.9333 (chưa học hết) → test 0.928 (BEST); n=500 train 1.0 (học thuộc cả nhiễu) → test 0.904 (tệ hơn). Sequential residual fitting là core mechanism. 
+ What learning_rate (η) và n_estimators trading cho nhau như thế nào? 
+ η nhỏ → mỗi cây đóng góp ít → cần nhiều cây hơn để cùng capacity. Bài này: η=0.01 × n=100 cho cùng 0.904/0.896 như η=0.1 × n=10 — minh chứng shrinkage trực tiếp. Nhưng không tuyến tính: η=0.5 × n=100 cho 0.920, tốt hơn η=0.1 × n=100 (0.904). Always sweep, không tin mặc định sklearn. 
+ How Làm sao xác định max_depth tối ưu cho cây base? 
+ Sweep max_depth với n và lr cố định. Bài này: depth=1 (stump) test 0.880 (yếu nhất) → quá ít sức bắt pattern cong của Two Moons; depth=2 test 0.928 (BEST) → đủ bắt mẩu curved boundary; depth≥3 train chạm 1.0 nhưng test rơi 0.904-0.920 (overfit residual). Sweet spot: depth=2-3. Khác Random Forest (càng sâu càng tốt). 
+ What if Điều gì xảy ra nếu tăng n_estimators lên rất lớn (500+)? 
+ Gradient Boosting không plateau an toàn như Random Forest. Bài này: n=25 test 0.928 (BEST); n=100 test 0.904; n=200 và n=500 train đã 1.0 nhưng test vẫn 0.904. Mỗi cây mới luôn fit residual → ensemble đào sâu vào dữ liệu, cuối cùng overfit cả nhiễu. Giải pháp: early stopping với validation set. 
+ Trade-offs subsample=0.5 cho test cao nhất (0.912) nhưng train (0.992) không phải cao nhất. subsample=1.0 train thấp nhất (0.9893). Giải thích? 
+ subsample < 1.0 là Stochastic Gradient Boosting — mỗi cây fit trên phần ngẫu nhiên của train, thêm nhiễu có chủ đích, giảm correlation giữa các cây, regularization nhẹ. subsample=0.5 → test 0.912 (BEST), cao hơn 1.0 (0.904). Counterintuitive: train của 1.0 lại thấp nhất (0.9893) — thuộc về seed/split cụ thể, không phải quy luật. Gap train-test nhỏ hơn ở 0.5 (8.0 điểm) so với 0.7/0.8 (9.3 điểm). 
+ Failure Khi nào Gradient Boosting thất bại hoặc không nên dùng? 
+ (1) Data cực nhỏ (<500 mẫu) — GB dễ overfit residual; (2) Cần interpretable từng bước — dùng cây đơn hoặc linear; (3) Inference latency nghiêm ngặt — ensemble M cây predict chậm; (4) Data sparse/text high-dim — linear models thường thắng. Bài này: Two Moons chỉ 500 mẫu, noise 0.30 — GB vẫn hoạt động nhưng cần cẩn thận n_estimators (n=25 best, không phải n=500). 
+ Verification Làm sao kiểm chứng claim "nhiều cây hơn không phải luôn tốt hơn"? 
+ Chạy sweep n_estimators với lr và depth cố định, so sánh train vs test accuracy. Bài này: python generate_solutions.py xuất bảng sweep — n=25 test 0.928 (BEST), n=500 train 1.0 nhưng test 0.904. Hoặc mở HTML, chọn n_estimators=10 → 100 → 500, quan sát vùng quyết định trên canvas — n=500 ranh giới phức tạp hơn nhưng không chính xác hơn trên test set. 
+ Connection Gradient Boosting liên quan gì đến bài 7.2 (Random Forest) và bài 8.0? 
+ Bài 7.2 (Random Forest): ensemble parallel, giảm variance bằng bagging + feature randomness, cây sâu, nhiều cây thường plateau. Bài 7.8 (GB): ensemble sequential, giảm bias bằng fit residual, cây nông, nhiều cây overfit. Bài 8.0 (Dimensionality Reduction/PCA): GB không cần PCA vì cây base so sánh từng feature riêng lẻ — không quan tâm khoảng cách hay correlation như SVM/kNN. Feature importance của GB (bài này: x1=0.5813 > x0=0.4187) cho biết feature nào quan trọng. 
+ Application Trong production, làm sao dùng Gradient Boosting cho bài toán thực tế? 
+ (1) Bắt đầu với lr=0.1, n=100, depth=2-3; (2) Nếu overfit (train >> test): giảm depth, giảm n, tăng regularization (subsample=0.7, min_samples_leaf); (3) Dùng early stopping với validation set thay vì guess n; (4) GridSearchCV trên lr × n × depth; (5) Production thường dùng HistGradientBoostingClassifier (sklearn, nhanh hơn) hoặc XGBoost/LightGBM/CatBoost (GPU, missing value handling). Không cần StandardScaler — cây base so sánh thứ tự split, không quan tâm khoảng cách. 
+ 📝 Bài tập vận dụng (§12 C–G) 
+ C. Numerical: Trên bài Two Moons 500 mẫu, bảng sweep cho thấy η=0.1, M=10 cho train 0.904 / test 0.896. Nếu giảm η xuống 0.01 và muốn giữ cùng "capacity" theo nguyên lý shrinkage, bạn cần chọn M bằng bao nhiêu? Kiểm tra lại trong bảng learning_rate sweep — test accuracy có đúng bằng 0.896 không? Nếu η=0.5, M=100 cho test 0.920, cao hơn 0.896 — điều này có mâu thuẫn với nguyên lý "η nhỏ + M lớn = tốt hơn" không? Giải thích. 
+ D. Coding: Viết một đoạn code dùng GradientBoostingClassifier với learning_rate=0.05 , n_estimators=200 , max_depth=2 , subsample=0.8 trên Two Moons 500 mẫu, seed 42, split 75/25. In train/test accuracy và so sánh với cấu hình BEST n=25 (test 0.928) trong bài — cấu hình nào tốt hơn và vì sao? 
+ E. Debugging: Một bạn chạy GB trên dataset tabular và được train 1.0, test 0.65. Bạn ấy tăng n_estimators từ 100 lên 1000 nhưng test chỉ xuống 0.62. Dựa vào bài học về overfit residual (n=500 → train 1.0 nhưng test 0.904 trên Two Moons), hãy chỉ ra ba hyperparameter bạn sẽ điều chỉnh trước, theo đúng thứ tự ưu tiên, và giải thích vì sao tăng n_estimators không phải là câu trả lời đúng. 
+ F. Real-world: Bạn đang xây dựng hệ thống fraud detection cho giao dịch thẻ — dataset 50.000 mẫu, 30 features (numeric + categorical đã encode), class imbalance 1% fraud. Sếp yêu cầu mô hình có recall fraud > 90% và latency predict < 5ms/giao dịch. Bạn có chọn Gradient Boosting không? Nếu có, chọn cấu hình sơ bộ nào (lr, n, depth, subsample)? Nếu không, đề xuất thay thế và giải thích tradeoff. 
+ G. Teach-back: Giải thích cho một người bạn chưa học ML về Gradient Boosting, tập trung vào 3 điểm: (1) vì sao mỗi cây chỉ học phần cây trước còn sai thay vì học lại từ đầu; (2) vì sao learning_rate nhỏ thì cần nhiều cây hơn ; (3) vì sao cây base phải nông (depth 1–3) thay vì sâu như Random Forest. Dùng phép so sánh "ôn thi sửa câu sai" từ Level 1. 
+ 🎯 Mức độ thành thạo L0–L4 (§17) 
+ L0 Unfamiliar — Chưa giải thích được Gradient Boosting khác Random Forest ở điểm cốt lõi nào (parallel vs sequential, variance vs bias). 
+ L1 Recognition — Nhận diện được 4 hyperparameter chính ( n_estimators , learning_rate , max_depth , subsample ) và vai trò từng cái khi đọc code sklearn. 
+ L2 Understanding — Giải thích được bằng lời vì sao giảm η 10 lần cần tăng M ~10 lần, và vì sao cùng capacity nhưng đường test accuracy không giống hệt nhau. 
+ L3 Application — Tự chạy được 4 sweep trên Two Moons, đọc bảng train/test để phát hiện overfit residual, chọn được cấu hình tốt (ví dụ n=25 → test 0.928). 
+ L4 Transfer — Áp dụng được vào bài toán tabular mới (khác dataset, khác metric), phân tích tradeoff khi chuyển sang HistGradientBoosting/XGBoost, tự debug khi train ≫ test. 
+ 🪞 Tự phản tư (§16.10) 
+ Điều bạn hiểu rõ nhất sau bài này là gì? (Gợi ý: có phải là cơ chế fit residual stage-wise, hay là tradeoff lr × n_estimators, hay là vì sao cây base phải nông?) 
+ Điều gì vẫn còn mơ hồ — bạn chỉ nhớ mặt chữ chứ chưa thực sự hiểu? (Gợi ý: pseudo-residual cho log-loss khác residual hồi quy thế nào? Vì sao subsample=0.5 cho test cao nhất dù train không cao nhất?) 
+ Sai lầm nào bạn vừa mắc phải khi chạy sweep (ví dụ: chọn n=500 vì nghĩ "nhiều cây = tốt", hoặc quên hold-out validation)? Lần sau bạn sẽ tiếp cận khác đi như thế nào? 
+ Tóm tắt 
+ GB fit residual stage-wise — mỗi cây mới học sai số
+ của tập hợp trước, cộng dồn với hệ số η (learning_rate). Khác RF: sequential
+ thay vì parallel, giảm bias thay vì variance. 
+ lr × n_estimators tradeoff thật — 0.01×100 ≡ 0.1×10
+ (0.896); nhưng lr=0.5 best (0.920). Không tuyến tính, luôn sweep. 
+ Cây base nên nông (depth=2–3) — depth=1 yếu nhất
+ (0.880), depth=2 best (0.928), depth≥3 overfit residual (train 1.0). 
+ Nhiều cây không phải luôn tốt — n=25 best (0.928),
+ n=500 train 1.0 nhưng test 0.904. Dùng early stopping trong production. 
+ subsample = stochastic GB regularization — 0.5 best
+ test (0.912); khác RF, đây là nhiễu chủ đích từng stage. 
+ gradient boosting Ensemble sequential: mỗi cây fit gradient/residual của loss trước, cộng dồn với η. 
+ residual Sai số y − F(x) (hồi quy) hoặc pseudo-residual −∂L/∂F (phân loại) mà cây mới phải fit. 
+ learning_rate (η) Shrinkage 0–1 — mỗi cây đóng góp η·h(x). Nhỏ → cần nhiều cây hơn, thường generalize tốt hơn. 
+ n_estimators (M) Số cây trong ensemble. Nhiều hơn không phải luôn tốt — overfit residual ở M lớn. 
+ max_depth (base) Độ sâu mỗi cây con. GB thích nông (2–3); khác RF thích sâu. 
+ subsample Tỉ lệ mẫu mỗi cây (<1 = stochastic GB). Regularization nhẹ kiểu bagging. 
+ early stopping Dừng train khi validation không cải thiện — thay vì guess n_estimators. 
+ shrinkage Giảm η để mỗi cây "nhường" — trade training time lấy generalization. 
+ Chapter 7 · Lesson 7.8 — Gradient Boosting 
+ Two Moons 500 mẫu · split 75/25 stratify seed 42 · phiên bản sklearn xem trong output 

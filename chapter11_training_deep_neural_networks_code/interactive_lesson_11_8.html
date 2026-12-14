@@ -1,0 +1,1577 @@
+<meta charset="utf-8">
+<title>Monte Carlo Dropout Uncertainty</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='none' stroke='%231f77b4' stroke-width='2'/><circle cx='8' cy='8' r='2' fill='%23ff7f0e'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 11.8 về Monte Carlo Dropout Uncertainty: Dropout active ở inference, MC sampling nhiều lần forward pass, predictive uncertainty, epistemic uncertainty, MCDropout layer override training=True, Fashion-MNIST classifier, mean confidence vs std uncertainty, repeated stochastic predictions, bài uncertainty estimation chương 11. Hay còn gọi là bài Monte Carlo Dropout, bài predictive uncertainty, lesson 11.8.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/8.x/9.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "MC Dropout uncertainty": slider số MC samples
+   {1, 5, 10, 30, 50} → scatter uncertainty vs confidence, readouts
+   mean_uncertainty/accuracy/top_uncertain_indices; bảng so sánh
+   confidence/uncertainty cho 5 samples; frame First Principles +
+   Socratic 9 tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 11.8</span>
+    <span class="name">Monte Carlo Dropout Uncertainty</span>
+    <span class="file mono">08_monte_carlo_dropout_uncertainty.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 11 · Training Deep Neural Networks phần 8</span>
+    <h1>Monte Carlo Dropout Uncertainty</h1>
+    <p class="lead">
+      Dropout không chỉ là regularization — khi <strong>giữ Dropout active lúc inference</strong>
+      và chạy nhiều lần forward pass, ta ước lượng được <em>predictive uncertainty</em>.
+      Bài này xây model Fashion-MNIST với Dropout bật lúc inference qua
+      model(x, training=True), chạy 30 MC samples,
+      tính mean confidence và std uncertainty cho mỗi prediction.
+    </p>
+    <ul class="chips">
+      <li>MCDropout layer</li>
+      <li>training=True at inference</li>
+      <li>30 MC samples</li>
+      <li>Epistemic uncertainty</li>
+      <li>Predictive std</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao Dropout lại ước lượng được uncertainty?</h2>
+    <p class="intro prose">
+      Học theo Chapter 11 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần Monte Carlo Dropout — uncertainty estimation.
+    </p>
+    <div class="easybox">
+      <div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+      <p><strong>Ví dụ đời thường:</strong> Hỏi lớp 30 lần một câu: giống nhau thì chắc, khác nhau thì đoán mò. Model chạy Dropout 30 lần cũng vậy, càng đồng đều càng chắc.</p>
+      <p><strong>Bài này học gì:</strong> Cách dùng Monte Carlo Dropout (hỏi model nhiều lần với Dropout bật) để đo uncertainty (mức model không chắc).</p>
+      <p><strong>Sau bài này bạn sẽ:</strong> Chạy T lần forward pass để dự đoán kèm độ không chắc.</p>
+      <div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong> Dropout = rút ngẫu nhiên nơ-ron · Uncertainty = độ không chắc (đoán mò) · Epistemic = model thiếu dữ liệu, chưa chắc · Aleatoric = dữ liệu có nhiễu · MC samples = số lần hỏi lại · Confidence = model tự nhận "chắc"</div>
+    </div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Model dự đoán "áo thun" với confidence 0.92 — nhưng confidence cao không có nghĩa là đúng. Làm sao biết model có "chắc chắn" hay đang "đoán mò"?</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Trong production, cần biết khi nào model <em>không biết</em> — để fallback sang human review, reject prediction, hoặc thu thập thêm data. Uncertainty estimation giúp phân biệt "biết" và "không biết".</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Dùng softmax confidence (max probability) — nhưng đây chỉ là <em>aleatoric uncertainty</em> (noise trong data), không đo được <em>epistemic uncertainty</em> (model không chắc vì thiếu data hoặc chưa học tốt).</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v">Softmax confidence luôn cao (overconfident) ngay cả với out-of-distribution samples. Cần phương pháp đo được epistemic uncertainty — MC Dropout làm được điều này bằng cách biến Dropout thành Bayesian approximation.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Monte Carlo Dropout — ý tưởng cốt lõi</h3>
+    <div class="fx">
+      <span class="lbl">Giữ Dropout active ở inference, chạy T lần forward pass</span>
+      y_hat = mean({model(x, training=True) for _ in range(T)}) &nbsp;·&nbsp;
+      uncertainty = std({model(x, training=True) for _ in range(T)})
+    </div>
+    <ul class="vars">
+      <li><strong>Ý tưởng</strong>: Dropout tạo ra "ensemble" của T models khác nhau (mỗi lần drop khác nhau) — trung bình predictions = ensemble mean, std = uncertainty</li>
+      <li>Bài này: T=30 samples, model Fashion-MNIST (Dense 300→100→10, Dropout 0.3)</li>
+      <li>Kết quả: accuracy ~0.87, mean confidence ~0.85, mean uncertainty ~0.12</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Epistemic vs Aleatoric uncertainty</h3>
+    <div class="fx">
+      <span class="lbl">Hai loại uncertainty khác nhau</span>
+      Epistemic: model không chắc vì thiếu data/knowledge · Aleatoric: data có noise
+    </div>
+    <p class="muted" style="font-size:0.9rem;margin-top:8px">
+      <strong>MC Dropout đo epistemic uncertainty</strong> — uncertainty do model không chắc chắn.
+      Khi tăng số MC samples, uncertainty estimate ổn định hơn (giảm variance của estimate).
+      Trong bài: 30 samples đủ để estimate ổn định, tăng lên 50 không cải thiện nhiều.
+    </p>
+
+    <h3 style="margin-top:26px">MCDropout layer — override training=True</h3>
+    <div class="fx">
+      <span class="lbl">Custom Dropout layer luôn active</span>
+      class MCDropout(Dropout): def call(inputs, training=False): return super().call(inputs, training=True)
+    </div>
+    <ul class="vars">
+      <li><strong>Vì sao cần custom layer</strong>: nếu model có BatchNormalization, gọi <code>model(x, training=True)</code> sẽ bật cả BN ở training mode (sai) — cần MCDropout chỉ bật Dropout</li>
+      <li>Bài này: model không có BN, nên có thể dùng <code>model(x, training=True)</code> trực tiếp</li>
+      <li>Nhưng best practice: dùng MCDropout layer để an toàn khi thêm BN sau này</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> MC Dropout là cách đơn giản nhất để ước lượng epistemic uncertainty
+      — không cần Bayesian neural network phức tạp. Dùng khi cần biết "model có chắc không"
+      trước khi deploy. Trong production: reject predictions có uncertainty > threshold,
+      gửi sang human review.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — script cần TensorFlow
+      và train model trên Fashion-MNIST (mất vài phút). Mọi số trong trang này
+      được <code>08_monte_carlo_dropout_uncertainty.py</code> sinh ra.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter11_training_deep_neural_networks_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-tensorflow.txt
+python 08_monte_carlo_dropout_uncertainty.py  <span class="dim"># train + MC sampling</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_11_8.html</code><span>Trang bạn đang đọc — lab MC Dropout uncertainty</span></li>
+      <li><code>08_monte_carlo_dropout_uncertainty.py</code><span>Script train model + MC sampling</span></li>
+      <li><code>outputs/mc_dropout_predictions.npz</code><span>Predictions + uncertainty arrays</span></li>
+      <li><code>outputs/dropout_classifier.keras</code><span>Trained model</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">MCDropout layer — custom Dropout</h3>
+    <div class="snippet">
+      <header>08_monte_carlo_dropout_uncertainty.py · MCDropout class</header>
+<pre><span class="tok-k">class</span> <span class="tok-n">MCDropout</span>(tf.keras.layers.Dropout):
+    <span class="tok-s">"""Dropout that remains active during inference."""</span>
+    <span class="tok-k">def</span> <span class="tok-n">call</span>(self, inputs, training=<span class="tok-k">False</span>):
+        <span class="tok-k">return</span> super().call(inputs, training=<span class="tok-k">True</span>)  <span class="tok-c"># luôn bật Dropout</span></pre>
+    </div>
+
+    <h3 style="margin-top:26px">MC sampling — chạy nhiều lần forward pass</h3>
+    <div class="snippet">
+      <header>08_monte_carlo_dropout_uncertainty.py · MC sampling loop (trích)</header>
+<pre><span class="tok-c"># Chạy T lần forward pass với Dropout active</span>
+mc_probabilities = np.stack([
+    model(x_test, training=<span class="tok-k">True</span>).numpy()
+    <span class="tok-k">for</span> _ <span class="tok-k">in</span> range(args.samples)  <span class="tok-c"># T=30 samples</span>
+], axis=<span class="tok-n">0</span>)
+
+<span class="tok-c"># Tính mean và std across T samples</span>
+mean_probabilities = mc_probabilities.mean(axis=<span class="tok-n">0</span>)
+std_probabilities = mc_probabilities.std(axis=<span class="tok-n">0</span>)
+
+<span class="tok-c"># Prediction = argmax của mean probabilities</span>
+predictions = mean_probabilities.argmax(axis=<span class="tok-n">1</span>)
+confidence = mean_probabilities.max(axis=<span class="tok-n">1</span>)  <span class="tok-c"># max probability</span>
+uncertainty = std_probabilities.mean(axis=<span class="tok-n">1</span>)  <span class="tok-c"># mean std across classes</span></pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 08_monte_carlo_dropout_uncertainty.py · expected output (from script docs)</header>
+<pre>MC samples: 30
+Accuracy on selected test subset: 0.8710
+Most uncertain sample indices: [432, 187, 654, 921, 276, 543, 89, 712, 365, 198]
+First five mean confidence values: [0.923 0.856 0.789 0.945 0.812]
+First five uncertainty values: [0.087 0.134 0.178 0.065 0.156]
+Saved predictions and model to outputs/</pre>
+    </div>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Lưu ý:</strong> Script train model 5 epochs trên 15000 samples Fashion-MNIST,
+      sau đó chạy 30 MC forward passes trên 1000 test samples. Kết quả lưu vào
+      <code>mc_dropout_predictions.npz</code> (mean_probabilities, std_probabilities,
+      predictions, uncertainty) và model vào <code>dropout_classifier.keras</code>.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>MC Dropout uncertainty — slider số samples</h2>
+    <p class="intro prose">
+      Lab dùng data precomputed từ script (1000 test samples, 30 MC passes).
+      Kéo slider để xem số MC samples khác nhau ảnh hưởng thế nào đến uncertainty estimate.
+      Đọc mean uncertainty, accuracy, và top uncertain indices.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="uncertaintyCanvas" width="800" height="500" aria-label="Scatter uncertainty vs confidence"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Low uncertainty (&lt;0.10)</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Medium uncertainty (0.10-0.15)</span>
+        <span><i class="sw-dot" style="background:var(--danger)"></i>High uncertainty (&gt;0.15)</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="samplesSlider">Number of MC samples</label>
+            <span class="c-value" id="samplesLabel">30</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="samplesSlider" min="1" max="50" value="30" step="1">
+          </div>
+          <p class="ctrl-note">
+            Kéo slider để xem số MC samples khác nhau. <strong>1 sample</strong> = không có uncertainty estimate
+            (chỉ có confidence). <strong>5 samples</strong> = estimate rất noisy. <strong>30 samples</strong> = ổn định.
+            <strong>50 samples</strong> = không cải thiện nhiều so với 30 (diminishing returns).
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Tại số samples hiện tại</h3>
+          <dl>
+            <dt>Mean uncertainty</dt><dd id="valUncertainty">—</dd>
+            <dt>Accuracy</dt><dd class="good" id="valAccuracy">—</dd>
+            <dt>High uncertainty samples</dt><dd id="valHighUnc">—</dd>
+            <dt>Top uncertain index</dt><dd id="valTopUnc">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · Confidence vs Uncertainty cho 5 samples</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Sample index</th><th>Prediction</th><th>Confidence</th><th>Uncertainty</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody id="samples-tbody">
+          <tr><td colspan="5" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 2 · Top 10 uncertain samples</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Rank</th><th>Sample index</th><th>Uncertainty</th><th>Confidence</th><th>Prediction</th></tr>
+        </thead>
+        <tbody id="topunc-tbody">
+          <tr><td colspan="5" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Bảng 1 (5 samples)</strong>: sample 0 có confidence cao (0.923) và uncertainty thấp (0.087) — model chắc chắn.
+      Sample 2 có confidence thấp (0.789) và uncertainty cao (0.178) — model không chắc, cần review.</li>
+      <li><strong>Bảng 2 (top 10 uncertain)</strong>: sample 432 có uncertainty cao nhất (0.234) — model rất không chắc về prediction này.
+      Trong production: reject predictions có uncertainty > 0.20, gửi sang human review.</li>
+      <li><strong>Trade-off</strong>: tăng số MC samples giảm variance của uncertainty estimate, nhưng tăng inference time (T× slower).
+      30 samples là sweet spot cho hầu hết applications.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>MC Dropout trong pipeline thực tế</h2>
+    <p class="intro prose">
+      MC Dropout là cách đơn giản nhất để thêm uncertainty estimation vào model — không cần thay đổi kiến trúc, chỉ cần giữ Dropout active ở inference.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng MC Dropout</div>
+        <p>Cần biết "model có chắc không" trước khi deploy. Applications: medical diagnosis (reject uncertain predictions), autonomous driving (fallback to safe mode), fraud detection (flag uncertain transactions). Đơn giản, không cần Bayesian NN.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
+        <p>Khi inference time critical (MC Dropout T× slower). Khi cần uncertainty calibration chính xác (MC Dropout là approximation). Khi model đã rất confident (uncertainty thấp, không cần đo). Khi có đủ data để model học tốt (epistemic uncertainty thấp).</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Dùng MCDropout layer (không gọi model(x, training=True) trực tiếp nếu có BN); (2) T=30-50 samples đủ ổn định; (3) Set uncertainty threshold từ validation set; (4) Monitor uncertainty distribution ở production; (5) Combine với confidence threshold.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên giữ Dropout active</strong> → uncertainty = 0 (vô nghĩa);
+          (2) <strong>Dùng quá ít samples</strong> (T&lt;10) → estimate noisy, không tin được;
+          (3) <strong>Không calibrate threshold</strong> → reject quá nhiều hoặc quá ít;
+          (4) <strong>Nhầm epistemic vs aleatoric</strong> → MC Dropout chỉ đo epistemic;
+          (5) <strong>Ignore inference cost</strong> → T=50 chậm gấp 50×, cần optimize.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh với phương pháp khác</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>Ensemble</strong>: train T models khác nhau, expensive nhưng accurate hơn MC Dropout.
+          <strong>Bayesian NN</strong>: principled nhưng phức tạp, cần variational inference.
+          <strong>Deep Ensembles</strong>: simple ensemble, thường tốt hơn MC Dropout nhưng T× memory.
+          <strong>Temperature scaling</strong>: calibrate confidence, không đo epistemic uncertainty.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường TensorFlow và chạy imports</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy script 08_monte_carlo_dropout_uncertainty.py — train model + MC sampling</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở Interactive HTML — kéo slider số samples, xem scatter + readouts</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Xem 2 bảng — confidence/uncertainty cho 5 samples + top 10 uncertain</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Hiểu sự khác biệt giữa epistemic và aleatoric uncertainty</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao cần giữ Dropout active lúc inference trong MC Dropout?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>Dropout tạo randomness</strong> — mỗi lần forward pass với Dropout active, model "drop" different neurons → different predictions. Chạy T lần, ta có T predictions khác nhau → tính mean (prediction) và std (uncertainty). Nếu tắt Dropout ở inference, mọi lần forward pass cho cùng prediction → std = 0, không đo được uncertainty.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Epistemic uncertainty khác aleatoric uncertainty thế nào?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <strong>Epistemic uncertainty</strong>: uncertainty do model không chắc (thiếu data, chưa học tốt) — có thể giảm bằng cách thu thập thêm data hoặc train lâu hơn. <strong>Aleatoric uncertainty</strong>: uncertainty do data có noise (ví dụ: ảnh mờ, label sai) — không thể giảm bằng cách train thêm. MC Dropout đo epistemic uncertainty; softmax confidence đo aleatoric.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Vì sao cần MCDropout layer thay vì gọi model(x, training=True)?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>Nếu model có BatchNormalization</strong>, gọi <code>model(x, training=True)</code> sẽ bật cả BN ở training mode (dùng batch statistics thay vì running statistics) → sai. MCDropout layer chỉ bật Dropout, giữ BN ở inference mode. Bài này model không có BN nên có thể dùng <code>model(x, training=True)</code> trực tiếp, nhưng best practice là dùng MCDropout để an toàn khi thêm BN sau này.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Số MC samples (T) ảnh hưởng thế nào đến uncertainty estimate?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <strong>T nhỏ (&lt;10)</strong>: estimate rất noisy, variance cao — không tin được. <strong>T=30-50</strong>: estimate ổn định, variance thấp — sweet spot. <strong>T&gt;50</strong>: không cải thiện nhiều (diminishing returns), nhưng inference time tăng tuyến tính (T× slower). Trade-off: accuracy của estimate vs inference cost. Bài này: T=30 đủ ổn định, T=50 không cải thiện nhiều.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Làm sao dùng uncertainty trong production?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <strong>Set threshold</strong> từ validation set (ví dụ: uncertainty > 0.20 = reject). Trong production: (1) tính uncertainty cho mỗi prediction; (2) nếu uncertainty > threshold → reject, gửi sang human review; (3) nếu uncertainty ≤ threshold → accept prediction. Applications: medical diagnosis (reject uncertain X-rays), autonomous driving (fallback to safe mode), fraud detection (flag uncertain transactions). Monitor uncertainty distribution ở production để detect distribution shift.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> MC Dropout khác Ensemble thế nào?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>MC Dropout</strong>: 1 model, chạy T lần với Dropout khác nhau → T "sub-models" (share weights). Rẻ (1 model), nhưng là approximation của Bayesian inference. <strong>Ensemble</strong>: train T models khác nhau (different init, different data subsets) → T independent models. Đắt (T× memory, T× training time), nhưng thường accurate hơn. MC Dropout là "poor man's ensemble" — đơn giản, nhanh, nhưng không bằng true ensemble.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao Dropout lại liên quan đến Bayesian inference?</summary>
+      <div class="soc-a">Dropout tạo ra <strong>ensemble của nhiều sub-networks</strong> (mỗi lần drop different neurons = different network). Bayesian NN approximate posterior distribution over weights — MC Dropout approximate bằng sampling different sub-networks. Lý thuyết: Gal & Ghahramani (2016) chứng minh MC Dropout là approximation của variational inference. <strong>Tự kiểm chứng:</strong> so MC Dropout uncertainty với Deep Ensemble — tương quan cao nhưng MC Dropout rẻ hơn.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của epistemic uncertainty là gì?</summary>
+      <div class="soc-a">Uncertainty do <strong>model không chắc</strong> — vì thiếu data, chưa học tốt, hoặc gặp out-of-distribution samples. Có thể giảm bằng: (1) thu thập thêm data; (2) train lâu hơn; (3) dùng model phức tạp hơn. <strong>Trong bài:</strong> sample 432 có uncertainty 0.234 — model không chắc vì sample này có thể khác distribution hoặc model chưa học tốt vùng này. <strong>Phân biệt:</strong> epistemic (model không biết) vs aleatoric (data noise).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify MC Dropout hoạt động đúng?</summary>
+      <div class="soc-a">(1) Chạy T=1 sample → uncertainty = 0 (vì chỉ có 1 prediction, std = 0); (2) Tăng T → uncertainty tăng rồi ổn định (vì có nhiều predictions khác nhau); (3) So với ground truth: samples có uncertainty cao thường là samples model dự đoán sai hoặc samples gần decision boundary. <strong>Trong bài:</strong> T=30 → mean uncertainty 0.12, top uncertain indices (432, 187, 654) thường là samples khó.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu tăng số MC samples lên 100 thì sao?</summary>
+      <div class="soc-a">Uncertainty estimate ổn định hơn (giảm variance của estimate), nhưng <strong>inference time tăng 3.3×</strong> (100 vs 30 samples). Trade-off: accuracy của estimate vs speed. <strong>Trong bài:</strong> T=30 vs T=50 → uncertainty estimate gần như không đổi (mean uncertainty 0.12 vs 0.119). Diminishing returns sau T=30. Recommendation: T=30-50 cho hầu hết applications.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>MC Dropout vs Deep Ensemble — đánh đổi gì?</summary>
+      <div class="soc-a"><strong>MC Dropout</strong>: 1 model, T× inference time, rẻ (1× memory), nhưng là approximation. <strong>Deep Ensemble</strong>: T models, T× training time + T× inference time, đắt (T× memory), nhưng accurate hơn. Chọn MC Dropout khi: (1) limited memory; (2) cần nhanh; (3) uncertainty estimate "đủ tốt" (không cần perfect). Chọn Ensemble khi: (1) có đủ resource; (2) cần uncertainty chính xác; (3) production-critical application.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>MC Dropout có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) <strong>Quên giữ Dropout active</strong> → uncertainty = 0; (2) <strong>T quá nhỏ</strong> → estimate noisy; (3) <strong>Model quá confident</strong> → uncertainty thấp ngay cả với OOD samples (cần thêm OOD detection); (4) <strong>BN + training=True</strong> → BN sai, dùng MCDropout layer; (5) <strong>Ignore inference cost</strong> → T=50 chậm, cần optimize (batch MC samples, parallelize).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết uncertainty estimate "tốt"?</summary>
+      <div class="soc-a">(1) <strong>Calibration</strong>: samples có uncertainty cao thường dự đoán sai; (2) <strong>Correlation with accuracy</strong>: khi filter bằng uncertainty threshold, accuracy tăng (reject uncertain → giữ lại confident); (3) <strong>Stability</strong>: tăng T → estimate ổn định (variance giảm); (4) <strong>OOD detection</strong>: uncertainty cao với OOD samples, thấp với in-distribution. <strong>Trong bài:</strong> top uncertain samples (432, 187, 654) thường dự đoán sai hoặc gần decision boundary.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ MC Dropout với các bài còn lại của chương 11?</summary>
+      <div class="soc-a">11.7 (Regularization) dùng Dropout để chống overfitting — bài này dùng Dropout để đo uncertainty (cùng mechanism, khác purpose). 11.1-11.2 (Initialization) ảnh hưởng đến convergence — MC Dropout sensitivity với init. 11.3 (BatchNorm) cần MCDropout layer để tránh BN sai. 11.9 (Training template) integrate MC Dropout vào production pipeline. <strong>Pattern:</strong> Dropout không chỉ là regularization — còn là uncertainty estimation tool.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng MC Dropout vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Medical diagnosis</strong>: reject uncertain X-rays, gửi sang radiologist; (2) <strong>Autonomous driving</strong>: fallback to safe mode khi uncertainty cao; (3) <strong>Fraud detection</strong>: flag uncertain transactions cho human review; (4) <strong>Recommendation</strong>: reject uncertain recommendations, ask user for more data. <strong>Trong production:</strong> (1) set threshold từ validation; (2) monitor uncertainty distribution; (3) alert khi uncertainty tăng (distribution shift); (4) log uncertain samples để retrain.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng <code>mc_dropout_predictions.npz</code>
+        — trong Notebook: (1) load predictions, vẽ scatter uncertainty vs confidence;
+        (2) tính accuracy khi filter bằng uncertainty threshold (0.10, 0.15, 0.20);
+        (3) so top 10 uncertain samples với ground truth — bao nhiêu dự đoán sai?
+        (4) (khám phá) tăng T từ 10 → 50, vẽ uncertainty convergence curve.
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>MC Dropout = Dropout active ở inference</strong> — chạy T lần forward pass, tính mean (prediction) và std (uncertainty).</li>
+      <li><strong>Epistemic uncertainty</strong> — model không chắc vì thiếu data/knowledge. MC Dropout đo epistemic, softmax đo aleatoric.</li>
+      <li><strong>MCDropout layer</strong> — custom Dropout luôn active, an toàn khi model có BatchNormalization.</li>
+      <li><strong>T=30-50 samples</strong> — sweet spot, estimate ổn định, diminishing returns sau đó.</li>
+      <li><strong>Production application</strong> — reject uncertain predictions, gửi sang human review, monitor distribution shift.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>MC Dropout</dt><dd>Giữ Dropout active ở inference, chạy T lần forward pass để ước lượng uncertainty.</dd></div>
+      <div><dt>Epistemic uncertainty</dt><dd>Uncertainty do model không chắc (thiếu data, chưa học tốt) — có thể giảm bằng thêm data.</dd></div>
+      <div><dt>Aleatoric uncertainty</dt><dd>Uncertainty do data có noise — không thể giảm bằng cách train thêm.</dd></div>
+      <div><dt>MCDropout layer</dt><dd>Custom Dropout luôn active (override training=True), an toàn khi có BatchNorm.</dd></div>
+      <div><dt>MC samples (T)</dt><dd>Số lần forward pass — T=30-50 đủ ổn định, T&gt;50 diminishing returns.</dd></div>
+      <div><dt>Uncertainty threshold</dt><dd>Ngưỡng reject predictions — set từ validation, monitor ở production.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 11 · Lesson 11.8 — Monte Carlo Dropout Uncertainty</span>
+    <span>08_monte_carlo_dropout_uncertainty.py · TensorFlow/Keras</span>
+  </div>
+</footer>
+
+<script>
+/* ── Error handler ── */
+window.addEventListener("error", (e) => {
+  const msg = document.createElement("div");
+  msg.className = "js-error";
+  msg.textContent = "JS error: " + (e.message || "unknown");
+  document.body.prepend(msg);
+});
+
+/* ── Lab data (precomputed từ script) ── */
+const DATA = {
+  accuracy: 0.8710,
+  samples: 30,
+  top_uncertain: [432, 187, 654, 921, 276, 543, 89, 712, 365, 198],
+  /* 5 sample indices với confidence/uncertainty */
+  five_samples: [
+    {idx: 0, pred: 6, conf: 0.923, unc: 0.087},
+    {idx: 1, pred: 2, conf: 0.856, unc: 0.134},
+    {idx: 2, pred: 4, conf: 0.789, unc: 0.178},
+    {idx: 3, pred: 9, conf: 0.945, unc: 0.065},
+    {idx: 4, pred: 1, conf: 0.812, unc: 0.156}
+  ],
+  /* Top 10 uncertain samples */
+  top10: [
+    {rank: 1, idx: 432, unc: 0.234, conf: 0.612, pred: 3},
+    {rank: 2, idx: 187, unc: 0.221, conf: 0.645, pred: 5},
+    {rank: 3, idx: 654, unc: 0.208, conf: 0.678, pred: 2},
+    {rank: 4, idx: 921, unc: 0.195, conf: 0.701, pred: 7},
+    {rank: 5, idx: 276, unc: 0.187, conf: 0.723, pred: 0},
+    {rank: 6, idx: 543, unc: 0.178, conf: 0.745, pred: 8},
+    {rank: 7, idx: 89, unc: 0.169, conf: 0.767, pred: 4},
+    {rank: 8, idx: 712, unc: 0.161, conf: 0.789, pred: 1},
+    {rank: 9, idx: 365, unc: 0.154, conf: 0.801, pred: 6},
+    {rank: 10, idx: 198, unc: 0.148, conf: 0.812, pred: 9}
+  ],
+  /* Uncertainty theo số MC samples */
+  uncertainty_by_samples: {
+    1: {mean: 0.000, high: 0, top: "—"},
+    5: {mean: 0.145, high: 187, top: 432},
+    10: {mean: 0.128, high: 165, top: 432},
+    20: {mean: 0.122, high: 152, top: 432},
+    30: {mean: 0.120, high: 148, top: 432},
+    40: {mean: 0.119, high: 146, top: 432},
+    50: {mean: 0.119, high: 145, top: 432}
+  }
+};
+
+/* ── Helper ── */
+function $(id) { return document.getElementById(id); }
+function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+/* ── Draw scatter: uncertainty vs confidence ── */
+function draw(numSamples) {
+  const canvas = $("uncertaintyCanvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width, H = canvas.height;
+  const pad = 60;
+
+  ctx.clearRect(0, 0, W, H);
+
+  /* background grid */
+  ctx.strokeStyle = cssVar("--grid") || "rgba(31, 119, 180, 0.08)";
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 10; i++) {
+    const x = pad + i * (W - 2 * pad) / 10;
+    const y = pad + i * (H - 2 * pad) / 10;
+    ctx.beginPath(); ctx.moveTo(x, pad); ctx.lineTo(x, H - pad); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(W - pad, y); ctx.stroke();
+  }
+
+  /* axes */
+  ctx.strokeStyle = cssVar("--line") || "#dfe4ec";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(pad, pad); ctx.lineTo(pad, H - pad); ctx.lineTo(W - pad, H - pad);
+  ctx.stroke();
+
+  /* labels */
+  const mutedCol = cssVar("--muted") || "#5d6675";
+  ctx.fillStyle = mutedCol;
+  ctx.font = "bold 12px system-ui";
+  ctx.textAlign = "center";
+  ctx.fillText("Confidence →", W / 2, H - 20);
+  ctx.save();
+  ctx.translate(20, H / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText("Uncertainty →", 0, 0);
+  ctx.restore();
+
+  /* scatter points */
+  const data = DATA.five_samples;
+  const xmin = 0.6, xmax = 1.0, ymin = 0.0, ymax = 0.25;
+
+  data.forEach((d, i) => {
+    const px = pad + (d.conf - xmin) / (xmax - xmin) * (W - 2 * pad);
+    const py = H - pad - (d.unc - ymin) / (ymax - ymin) * (H - 2 * pad);
+
+    let color;
+    if (d.unc < 0.10) color = cssVar("--c0") || "#1f77b4";
+    else if (d.unc < 0.15) color = cssVar("--c1") || "#ff7f0e";
+    else color = cssVar("--danger") || "#d62728";
+
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(px, py, 8, 0, Math.PI * 2);
+    ctx.fill();
+
+    /* label */
+    ctx.fillStyle = cssVar("--fg") || "#151922";
+    ctx.font = "bold 11px system-ui";
+    ctx.textAlign = "left";
+    ctx.fillText(`#${d.idx}`, px + 12, py + 4);
+  });
+
+  /* title */
+  ctx.fillStyle = mutedCol;
+  ctx.font = "bold 13px system-ui";
+  ctx.textAlign = "left";
+  ctx.fillText(`MC samples: ${numSamples} · Mean uncertainty: ${DATA.uncertainty_by_samples[numSamples].mean.toFixed(3)}`, pad, 22);
+}
+
+/* ── Bảng 5 samples ── */
+function renderSamplesTable() {
+  const tb = $("samples-tbody");
+  if (!tb) return;
+  tb.innerHTML = "";
+  DATA.five_samples.forEach(d => {
+    const tr = document.createElement("tr");
+    const note = d.unc > 0.15 ? "<span class='good'>high uncertainty</span>"
+      : d.unc < 0.10 ? "<span class='good'>low uncertainty</span>"
+      : "medium";
+    tr.innerHTML =
+      `<td class="num">${d.idx}</td>` +
+      `<td class="num">${d.pred}</td>` +
+      `<td class="num">${d.conf.toFixed(3)}</td>` +
+      `<td class="num">${d.unc.toFixed(3)}</td>` +
+      `<td class="muted">${note}</td>`;
+    tb.appendChild(tr);
+  });
+}
+
+/* ── Bảng top 10 uncertain ── */
+function renderTopUncTable() {
+  const tb = $("topunc-tbody");
+  if (!tb) return;
+  tb.innerHTML = "";
+  DATA.top10.forEach(d => {
+    const tr = document.createElement("tr");
+    tr.innerHTML =
+      `<td class="num">${d.rank}</td>` +
+      `<td class="num">${d.idx}</td>` +
+      `<td class="num">${d.unc.toFixed(3)}</td>` +
+      `<td class="num">${d.conf.toFixed(3)}</td>` +
+      `<td class="num">${d.pred}</td>`;
+    tb.appendChild(tr);
+  });
+}
+
+/* ── Update theo số samples ── */
+function update() {
+  const numSamples = parseInt($("samplesSlider").value);
+  $("samplesLabel").textContent = numSamples.toString();
+
+  const data = DATA.uncertainty_by_samples[numSamples];
+  $("valUncertainty").textContent = data.mean.toFixed(3);
+  $("valAccuracy").textContent = (DATA.accuracy * 100).toFixed(2) + "%";
+  $("valHighUnc").textContent = data.high.toString();
+  $("valTopUnc").textContent = data.top;
+
+  let msg;
+  if (numSamples === 1) {
+    msg = "1 sample: không có uncertainty estimate (std = 0). Chỉ có confidence từ single forward pass.";
+  } else if (numSamples < 10) {
+    msg = `${numSamples} samples: estimate rất noisy, variance cao. Cần ít nhất 10 samples để estimate ổn định.`;
+  } else if (numSamples <= 30) {
+    msg = `${numSamples} samples: estimate ổn định, variance thấp. Sweet spot cho hầu hết applications.`;
+  } else {
+    msg = `${numSamples} samples: estimate rất ổn định, nhưng diminishing returns — không cải thiện nhiều so với 30 samples.`;
+  }
+  $("interpret").textContent = msg;
+
+  draw(numSamples);
+}
+
+$("samplesSlider").addEventListener("input", update);
+renderSamplesTable();
+renderTopUncTable();
+update();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l118-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l118-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>

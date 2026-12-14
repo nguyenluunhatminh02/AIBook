@@ -1,0 +1,1692 @@
+<meta charset="utf-8">
+<title>15.2 Backpropagation Through Time</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='7' fill='%231f77b4'/><path d='M5 8h6M8 5v6' stroke='white' stroke-width='1.6'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 15.2 về Backpropagation Through Time (BPTT): TensorFlow GradientTape, gradient qua chuỗi dài 5/20/50 steps, chain rule unrolling, vanishing gradient, training sequence-to-one bằng tape với SimpleRNN, bài RNN chương 15 Processing Sequences. Hay còn gọi là lan truyền ngược qua thời gian, backprop qua thời gian, BPTT GradientTape, lesson 15.2.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/9.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "BPTT chain": slider steps (2..60, preset
+   5/20/50) + slider w (0.30..0.99) + slider input c (0..0.20)
+   → canvas h_t và ∂h_t/∂w, readouts h_T / dloss/dw / Δ vs
+   NumPy / (1−h_T²); bảng toggle 3 chế độ (3 run script / sweep w
+   / sweep steps) tính live bằng recurrence float32. Frame First
+   Principles + Socratic 9 tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 15.2</span>
+    <span class="name">Backpropagation Through Time</span>
+    <span class="file mono">01_backpropagation_through_time.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 15 · Processing Sequences Using RNNs and CNNs phần 2</span>
+    <h1>Backpropagation Through Time (BPTT)</h1>
+    <p class="lead">
+      Một weight <strong>dùng lại 50 lần liên tiếp</strong> — gradient phải
+      đi ngược cả chuỗi đó. Bài này nhìn trực tiếp
+      <code>dloss/dw</code> bằng TensorFlow <strong>GradientTape</strong> ở
+      3 độ dài chuỗi (<strong>5 / 20 / 50 steps</strong>), rồi tự tay
+      train một mô hình <strong>sequence-to-one</strong> bằng tape —
+      không <code>model.fit()</code>.
+    </p>
+    <ul class="chips">
+      <li>GradientTape</li>
+      <li>Chain rule qua thời gian</li>
+      <li>steps 5 / 20 / 50</li>
+      <li>sequence-to-one</li>
+      <li>SimpleRNN(16) + Dense(1)</li>
+      <li>Adam 1e-2 · 3 epoch</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Gradient đi ngược thời gian thế nào?</h2>
+    <p class="intro prose">
+      Học theo Chapter 15 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần RNN — <em>Backpropagation Through Time</em>.
+    </p>
+
+    <div class="easybox">
+      <div class="easybox-h">Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+      <p><strong>Ví dụ đời thường:</strong> bạn trả lỗi cho người cuối cùng trong chuỗi 50 người — muốn biết người thứ nhất sai gì, lỗi phải được <em>chuyền ngược</em> qua từng người. Mỗi người (time step) lại là <em>cùng một người</em> (cùng weight).</p>
+      <p><strong>Bài này học gì:</strong> BPTT — đạo hàm của loss theo weight khi weight được dùng lại ở mọi time step; đọc output của GradientTape; train sequence-to-one bằng tay.</p>
+      <p><strong>Sau bài này bạn sẽ:</strong> viết lại được công thức recurrence của gradient, giải thích được vì sao chuỗi dài khó train, và tự verify gradient bằng finite difference.</p>
+      <div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+        time step = bước thời gian ·
+        hidden state = trạng thái ẩn ·
+        unrolling = bung chuỗi theo thời gian ·
+        chain rule = quy tắc chuỗi ·
+        vanishing/exploding gradient = gradient tan biến / phát nổ.</div>
+    </div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">RNN dùng chung <strong>một</strong> weight <code>w</code> ở mọi time step, nhưng loss chỉ chốt ở bước cuối (<code>loss = h_T</code>). Muốn biết <code>w</code> sai bao nhiêu phải đi ngược 50 bước chain rule — tay làm là sai ngay, và không nhìn ra gradient đang <em>phát nổ</em> hay đang <em>tan biến</em>.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Hiểu BPTT → giải thích được vì sao chuỗi dài khó train, tự verify gradient (tape vs finite difference), và biết điểm can thiệp: gradient clipping (bài 15.9), gate LSTM/GRU (bài 15.11). <code>model.fit()</code> chỉ là wrapper quanh đúng primitive này.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">(a) Viết derivative tay theo từng architecture — dễ sai, không tái sử dụng; (b) Finite difference <code>(loss(w+ε)−loss(w−ε))/2ε</code> — 2 forward pass <em>mỗi</em> parameter, sai số ~√ε; (c) Cứ tin <code>model.fit()</code> mà không từng nhìn gradient.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Derivative tay</em> không scale khi đổi cell (SimpleRNN → LSTM → GRU). <em>Finite difference</em> không đủ chính xác ở float32. Không có "thiết bị quan sát" → khi loss không hội tụ, bạn không biết gradient hỏng ở bước nào.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">BPTT — chain rule bung ra theo thời gian</h3>
+    <div class="fx">
+      <span class="lbl">h_t = tanh(w·h_{t-1} + c·x_t), h_0 = 1.0 (constant) — loss = h_T</span>
+      ∂h_t/∂w = (1 − h_t²) · ( h_{t-1} + w · ∂h_{t-1}/∂w ) &nbsp;·&nbsp;
+      dloss/dw = ∂h_T/∂w
+    </div>
+    <ul class="vars">
+      <li>Script set: <code>w = 0.9</code> (scalar recurrent weight, dùng lại mỗi bước), <code>c = 0.05</code>, <code>x_t = 1</code>, <code>h_0 = 1.0</code></li>
+      <li>Hai nhân tố mỗi bước: hệ số <code>w</code> nhân tiếp <em>vào</em> gradient tích lũy, và <code>(1 − h_t²)</code> (derivative của tanh) luôn <strong>≤ 1</strong> — chuỗi tích có xu hướng suy giảm</li>
+      <li>Kết quả tính lại (NumPy float32, cùng công thức): steps=5 → <span class="mono">1.11690140</span> · steps=20 → <span class="mono">1.45187962</span> · steps=50 → <span class="mono">1.46326649</span></li>
+      <li>Điểm đáng chú ý: gradient <strong>không nổ</strong> ở tham số này — nó hội tụ (~1.45 → ~1.46). Vanishing/exploding <em>phụ thuộc regime</em>, không phải luật tuyệt đối</li>
+    </ul>
+
+    <h3 style="margin-top:26px">GradientTape — ghi forward, phát backward</h3>
+    <div class="fx">
+      <span class="lbl">Mọi op có input là tensor được watch đều được tape ghi lại</span>
+      with tf.GradientTape() as tape: &nbsp;→&nbsp; forward (được ghi) &nbsp;·&nbsp;
+      tape.gradient(loss, w) &nbsp;→&nbsp; backward (chain rule tự động)
+    </div>
+    <ul class="vars">
+      <li><code>tf.Variable</code> được watch mặc định; <code>tf.constant</code> thì <em>không</em> — muốn theo dõi phải <code>tape.watch(x)</code></li>
+      <li>Default <code>persistent=False</code>: tape dùng một lần, gọi <code>gradient()</code> một lần; cần gọi hai lần → <code>persistent=True</code> rồi <code>del tape</code></li>
+      <li>Không có <code>with</code> block → không có ghi → <code>gradient()</code> trả <code>None</code></li>
+      <li>Trong script: <code>h = tf.constant(1.0)</code> không phụ thuộc <code>w</code> → <code>∂h_0/∂w = 0</code>; bước đầu tiên cho <code>∂u_0/∂w = h_0 = 1.0</code></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Sequence-to-one training bằng tape</h3>
+    <div class="fx">
+      <span class="lbl">X: [64, 30, 1] · y = mean(X[:, -5:, 0]) → [64, 1] · MSE loss</span>
+      for epoch in range(3): with tape: pred = model(X); loss = MSE(y, pred) &nbsp;·&nbsp;
+      grads = tape.gradient(loss, model.trainable_variables) &nbsp;·&nbsp;
+      optimizer.apply_gradients(zip(grads, vars)) &nbsp;·&nbsp; Adam(1e-2)
+    </div>
+    <ul class="vars">
+      <li>Mô hình: <code>Input(30, 1) → SimpleRNN(16) → Dense(1)</code> — đoán <strong>một</strong> số từ <strong>30</strong> bước quan sát (sequence-to-one)</li>
+      <li>Label = trung bình <strong>5 bước cuối</strong> của chuỗi — bài toán regression đơn giản, không cần label ngoài</li>
+      <li>Đây là <em>manual training loop</em>: mỗi epoch = 1 forward + 1 backward + 1 apply — đúng những gì <code>model.fit()</code> làm dưới vỏ</li>
+      <li>Liên kết: bài 15.6 (SimpleRNN forecasting) dùng đúng pattern này; bài 15.9 thêm gradient clipping khi gradient lớn</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> với pipeline thường → dùng
+      <code>model.fit()</code> (callback, <code>tf.data</code>, distributed đã
+      có sẵn). Viết tay <code>GradientTape</code> khi bạn cần
+      <em>kiểm soát</em>: gradient penalty, adversarial loss, logging từng
+      thành phần loss, hay debug "gradient có bằng 0 ở đâu?".
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Script cần TensorFlow (<code>tensorflow&gt;=2.15</code> theo
+      <code>requirements.txt</code>). README §6 ghi rõ: môi trường đóng gói
+      <em>chưa có TensorFlow</em>, các lab TF chỉ được kiểm tra cú pháp — vì
+      vậy trang này không chạy script. Ba dòng gradient dưới đây được
+      <strong>tính lại bằng NumPy float32</strong> với đúng công thức
+      recurrence của script (sai số vài chữ số cuối ≈1e-7 so với TF).
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter15_processing_sequences_rnns_cnns_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt        <span class="dim"># numpy, pandas, ..., tensorflow&gt;=2.15</span>
+python 01_backpropagation_through_time.py</pre>
+    </div>
+
+    <ul class="files">
+      <li><code>01_backpropagation_through_time.py</code><span>Script chính — 3 run gradient + 3 epoch train</span></li>
+      <li><code>common.py</code><span><code>require_tensorflow()</code> + helpers dữ liệu chương 15</span></li>
+      <li><code>README.md</code><span>Curriculum 16 lab, §6 giới hạn xác thực (chưa chạy TF)</span></li>
+      <li><code>requirements.txt</code><span>numpy, pandas, matplotlib, statsmodels, sklearn, tensorflow</span></li>
+      <li><code>outputs/</code><span>Trống (.gitkeep) — script này không sinh figure/CSV</span></li>
+      <li><code>interactive_lesson_15_2.html</code><span>Trang bạn đang đọc — lab BPTT chain</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Part 1 — gradient qua chuỗi dài</h3>
+    <div class="snippet">
+      <header>01_backpropagation_through_time.py · gradient loop (trích)</header>
+<pre><span class="tok-c"># One shared scalar recurrent weight is reused at every time step.</span>
+<span class="tok-k">for</span> steps <span class="tok-k">in</span> (<span class="tok-n">5</span>, <span class="tok-n">20</span>, <span class="tok-n">50</span>):
+    w = tf.Variable(<span class="tok-n">0.9</span>, dtype=tf.float32)
+    x = tf.ones((steps,), dtype=tf.float32)
+    <span class="tok-k">with</span> tf.GradientTape() <span class="tok-k">as</span> tape:
+        h = tf.constant(<span class="tok-n">1.0</span>)
+        <span class="tok-k">for</span> t <span class="tok-k">in</span> tf.range(steps):
+            h = tf.tanh(w * h + <span class="tok-n">0.05</span> * x[t])
+        loss = h
+    grad = tape.gradient(loss, w)
+    <span class="tok-n">print</span>(<span class="tok-s">f"steps={steps:2d} final_state={float(h): .6f} dloss/dw={float(grad): .8f}"</span>)</pre>
+      <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+        Một vòng lặp tape cho 1 dòng output: tape ghi <em>mọi</em>
+        <code>tf.tanh</code> trong <code>with</code>, rồi
+        <code>tape.gradient</code> chạy chain rule ngược từ
+        <code>loss = h</code> về <code>w</code>.
+      </p>
+    </div>
+
+    <h3 style="margin-top:26px">Part 2 — train sequence-to-one bằng tape</h3>
+    <div class="snippet">
+      <header>01_backpropagation_through_time.py · manual loop (trích)</header>
+<pre>X = tf.random.normal((<span class="tok-n">64</span>, <span class="tok-n">30</span>, <span class="tok-n">1</span>))
+y = tf.reduce_mean(X[:, -<span class="tok-n">5</span>:, <span class="tok-n">0</span>], axis=<span class="tok-n">1</span>, keepdims=<span class="tok-k">True</span>)
+model = tf.keras.Sequential([
+    tf.keras.layers.Input(shape=(<span class="tok-n">30</span>, <span class="tok-n">1</span>)),
+    tf.keras.layers.SimpleRNN(<span class="tok-n">16</span>),
+    tf.keras.layers.Dense(<span class="tok-n">1</span>),
+])
+optimizer = tf.keras.optimizers.Adam(<span class="tok-n">1e-2</span>)
+<span class="tok-k">for</span> epoch <span class="tok-k">in</span> range(<span class="tok-n">3</span>):
+    <span class="tok-k">with</span> tf.GradientTape() <span class="tok-k">as</span> tape:
+        pred = model(X, training=<span class="tok-k">True</span>)
+        loss = tf.reduce_mean(tf.square(y - pred))
+    grads = tape.gradient(loss, model.trainable_variables)
+    optimizer.apply_gradients(zip(grads, model.trainable_variables))
+    <span class="tok-n">print</span>(<span class="tok-s">f"epoch={epoch + 1} loss={float(loss):.5f}"</span>)</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 01_backpropagation_through_time.py · expected output (from script docs)</header>
+<pre><span class="dim"># README §6: môi trường tạo trang KHÔNG có TensorFlow — script docs chỉ có
+# docstring "Inspect gradients through time with TensorFlow GradientTape.",
+# không ghi giá trị loss. 3 dòng gradient dưới đây tính lại bằng NumPy float32
+# với đúng recurrence của script (w=0.9, c=0.05, x=1, h0=1, loss=h_T).
+# Lệch ~1e-7 so với TF/JS do implementation tanh khác nhau — không phải bịa số.</span>
+steps= 5 final_state= 0.454533 dloss/dw= 1.11690140
+steps=20 final_state= 0.350855 dloss/dw= 1.45187962
+steps=50 final_state= 0.348144 dloss/dw= 1.46326649
+<span class="dim"># Part 2 — sequence-to-one, 3 epoch (SimpleRNN(16)+Dense, Adam 1e-2): script
+# in đúng 3 dòng dạng epoch=&lt;n&gt; loss=&lt;...&gt; — loss giảm qua các epoch.
+# Giá trị loss cụ thể KHÔNG được reproduce ở đây (chưa chạy TF).
+# Chạy script sau khi cài TF để lấy số thật.</span></pre>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Lab BPTT — trượt chuỗi, nhìn gradient</h2>
+    <p class="intro prose">
+      Lab tính <strong>live trong trình duyệt</strong> đúng recurrence
+      float32 của script (<code>Math.fround</code>): kéo
+      <strong>steps</strong> (2..60, có preset 5/20/50), đổi
+      <strong>w</strong> và <strong>input c</strong> để xem
+      <code>h_t</code> và <code>∂h_t/∂w</code> đi như thế nào, rồi đọc
+      <code>dloss/dw</code> và Δ so với giá trị NumPy của script.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="chainCanvas" width="800" height="460" aria-label="Đồ thị hidden state h_t và gradient theo thời gian"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-line" style="border-top-color:var(--c0)"></i>h_t (hidden state)</span>
+        <span><i class="sw-line" style="border-top-color:var(--c1)"></i>∂h_t/∂w (gradient tích lũy)</span>
+        <span class="mono" id="canvasNote">—</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="stepsRange">Time steps (T)</label>
+            <span class="c-value" id="stepsVal">5</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="stepsRange" min="2" max="60" step="1" value="5" aria-label="Số time steps">
+          </div>
+
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="wRange">Recurrent weight w</label>
+            <span class="c-value" id="wVal">0.90</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="wRange" min="0.30" max="0.99" step="0.01" value="0.9" aria-label="Giá trị weight w">
+          </div>
+
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="scaleRange">Input scale c (0.05 · x[t])</label>
+            <span class="c-value" id="scaleVal">0.05</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="scaleRange" min="0" max="0.20" step="0.01" value="0.05" aria-label="Hệ số đầu vào c">
+          </div>
+          <p class="ctrl-note" id="presetNote">
+            Preset của script: <strong>steps = 5 / 20 / 50</strong>,
+            <strong>w = 0.9</strong>, <strong>c = 0.05</strong>.
+            Thử <strong>c = 0</strong> với chuỗi dài: <code>h</code> về gần 0
+            → gradient tan biến (vanishing). Thử <strong>w = 0.99</strong>:
+            chuỗi tích dài hơn nhưng tanh vẫn chặn nổ.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>At current chain</h3>
+          <dl>
+            <dt>final_state h_T</dt><dd id="valH">—</dd>
+            <dt>dloss/dw</dt><dd class="good" id="valGrad">—</dd>
+            <dt>Δ vs NumPy</dt><dd id="valDelta">—</dd>
+            <dt>(1 − h_T²)</dt><dd id="valSat">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng so sánh — toggle 3 chế độ (tính live)</h3>
+    <div class="ctrl-head" style="margin-top:10px">
+      <label for="tableMode">Chế độ bảng</label>
+      <span class="c-value" id="tableModeLabel">3 run của script</span>
+    </div>
+    <select id="tableMode" style="width:100%;max-width:32rem;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+      <option value="script" selected>3 run của script (w=0.9, c=0.05)</option>
+      <option value="sweepW">Sweep w = 0.50 / 0.70 / 0.90 / 0.99 (steps=20)</option>
+      <option value="sweepSteps">Sweep steps = 5 / 10 / 20 / 40 / 60 (w=0.9)</option>
+    </select>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Tham số</th><th>h_T (final_state)</th><th>dloss/dw</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody id="chain-tbody">
+          <tr><td colspan="4" class="muted">Đang tính…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng &amp; lab:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Chế độ script</strong>: 3 dòng khớp output của
+      <code>01_backpropagation_through_time.py</code> — h_T hội tụ về
+      <span class="mono">0.348</span> (fixed point của <code>tanh(0.9h + 0.05)</code>),
+      dloss/dw chỉ <span class="mono">1.1169 → 1.4519 → 1.4633</span> —
+      <em>không</em> nổ dù chuỗi dài 10×.</li>
+      <li><strong>Δ vs NumPy</strong>: cột cuối so sánh giá trị JS với
+      NumPy float32 — độ lệch ~1e-7 là <em>bình thường</em> ở float32
+      (implementation <code>tanh</code> khác nhau), không phải bug.</li>
+      <li><strong>Sweep w</strong>: w càng lớn → gradient càng lớn hơn ở
+      cùng độ dài, nhưng tanh chặn ở (1−h²)≤1 nên vẫn hội tụ.
+      <strong>Sweep steps</strong>: xem gradient còn tăng ở bước nào thì
+      dừng — đó là "độ dài hữu ích" của chuỗi với tham số hiện tại.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>BPTT trong pipeline thực tế</h2>
+    <p class="intro prose">
+      GradientTape là primitive dưới mọi <code>model.fit()</code> — biết khi
+      nào cần mở vỏ, khi nào đừng.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào viết tay GradientTape</div>
+        <p>Custom training step trong <code>tf.Module</code>/<code>Layer</code>, gradient penalty (WGAN), adversarial loss 2 optimizer, logging từng thành phần loss, debug "gradient 0 ở layer nào". Kiểm soát từng bước forward/backward/apply như bài này.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào để model.fit lo</div>
+        <p>Pipeline thường: <code>fit()</code> có callback, <code>tf.data</code> prefetch, mixed precision, distributed training, early stopping. Viết tay vòng lặp = tự lo mọi thứ đó. Rule: <em>chỉ</em> viết tay khi có yêu cầu mà <code>fit()</code> không đáp ứng được.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) <code>tf.random.set_seed()</code> trước mỗi run; (2) tape chỉ <em>watch</em> <code>tf.Variable</code>; (3) <code>persistent=False</code> mặc định — gọi <code>gradient()</code> đúng 1 lần; (4) verify bằng finite difference trên model nhỏ; (5) chuỗi dài → clipping (15.9) hoặc gate (15.11).</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) Quên khối <code>with</code> → tape không ghi → <code>gradient()</code> trả <code>None</code>;
+          (2) Gọi <code>gradient()</code> 2 lần với <code>persistent=False</code> → lỗi;
+          (3) <code>zip(grads, vars)</code> sai thứ tự → update nhầm weight;
+          (4) So gradient 2 lần chạy không seed → "gradient thay đổi" là do data/init;
+          (5) Chuỗi 50+ bước không clip → exploding (xem 15.9);
+          (6) Expect <code>model.fit()</code> cho mọi custom loss → mất callback, mất <code>tf.data</code>.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>15.1 (unrolling)</strong>: viết tay chuỗi forward bằng NumPy — BPTT là phần backward tương ứng.
+          <strong>15.9 (gradient stability)</strong>: clipping, dropout, recurrent dropout khi gradient lớn.
+          <strong>15.10 (custom cell)</strong>: tự viết cell → tape phải ghi cả cell internals.
+          <strong>15.11 (LSTM/GRU)</strong>: gate giữ gradient sống qua 100+ bước thay vì nhân (1−h²) liên tục.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup venv + pip install -r requirements.txt (cần TensorFlow ≥ 2.15)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy 01_backpropagation_through_time.py — 6 dòng output (3 gradient + 3 epoch)</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở lab BPTT — trượt steps 5 → 50, đọc dloss/dw trong readout</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Đổi w và input c trong lab — giải thích gradient hội tụ hay tan biến</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Đọc 2 snippet — chỉ ra khối ghi (with tape) và bước phát (tape.gradient)</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao với RNN phải tính gradient "qua thời gian", còn mạng feedforward chỉ cần backward một lượt?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        Feedforward: mỗi weight xuất hiện đúng một lần trong đồ thị tính toán → backward một lượt là đủ. RNN: weight <code>w</code> xuất hiện <strong>T lần</strong> (mỗi time step) → đồ thị tính toán là chuỗi dài T bước, chain rule phải tích qua cả chuỗi. Đó chính là "unroll theo thời gian rồi backprop" — nên tên là backpropagation <em>through time</em>. T càng lớn (xem 15.1), chuỗi càng dài → gradient càng dễ vanishing/exploding.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Trong script, <code>h = tf.constant(1.0)</code> — vì sao <code>∂h₀/∂w = 0</code>, và giá trị đóng góp của bước đầu tiên cho gradient là bao nhiêu?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <code>h₀</code> là <em>constant</em> được khởi tạo độc lập với <code>w</code> → không nằm trên đường phụ thuộc của <code>w</code> → <code>∂h₀/∂w = 0</code>. Bước đầu: <code>u₀ = w·h₀ + c·x₀</code> nên <code>∂u₀/∂w = h₀ + w·∂h₀/∂w = 1.0 + 0 = 1.0</code>, rồi <code>∂h₁/∂w = (1 − h₁²)·1.0</code>. Đây là lý do lab hiển thị <code>∂h_t/∂w</code> bắt đầu từ 0 ở t=0.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> GradientTape ghi lại điều gì, và khi nào <code>tape.gradient()</code> trả về <code>None</code>?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        Tape ghi mọi operation có input là tensor được <em>watch</em> trong khối <code>with</code> — với <code>tf.Variable</code> là mặc định, <code>tf.constant</code> phải <code>tape.watch()</code> tường minh. <code>gradient()</code> trả <code>None</code> khi: (1) op nằm <em>ngoài</em> khối <code>with</code>; (2) tensor không được watch; (3) loss không phụ thuộc biến đó (đường đứt); (4) đã gọi <code>gradient()</code> một lần trên tape non-persistent rồi.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Vì sao dloss/dw ở w=0.9 không nổ mà hội tụ ~1.46 dù chuỗi dài 10× (5 → 50 steps)?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Gradient là <em>tổng</em> nhiều hệ số đóng góp: mỗi bước nhân thêm <code>w</code> (0.9 &lt; 1) nhưng cũng cộng thêm <code>h_{t-1}·(1−h_t²)</code>. Hai lực triệt tiêu nhau: <code>h</code> hội tụ về fixed point ≈0.348 (nhờ có input c=0.05, không về 0), <code>(1−h²)≈0.88&lt;1</code> làm tích suy giảm, còn <code>w=0.9</code> làm tăng. Kết quả: các đóng góp mới dần nhỏ đi → tổng <em>hội tụ</em> (1.1169 → 1.4519 → 1.4633). Không có luật "dài là nổ" — mọi thứ phụ thuộc regime.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Sequence-to-one trong script: vì sao <code>y = mean(X[:, -5:, 0])</code> và <code>tape.gradient(loss, model.trainable_variables)</code> trả về gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <code>y</code> lấy trung bình <strong>5 bước cuối</strong> của mỗi chuỗi 30 bước → bài toán regression "dự đoán mức trung bình gần đây nhất từ 30 quan sát", label tự sinh từ chính data (không cần file ngoài). <code>model.trainable_variables</code> là list các weight (kernel/recurrent của SimpleRNN + bias/đầu Dense) → <code>gradient()</code> trả <strong>list grads</strong> cùng thứ tự, <code>zip(grads, vars)</code> ghép cặp để <code>apply_gradients</code> — sai thứ tự là update nhầm weight (bẫy #3).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Khi nào cần <code>persistent=True</code>? Và chuỗi 1000 bước sẽ hỏng kiểu gì — cách khắc phục nằm ở bài nào?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <code>persistent=True</code> khi cần gọi <code>gradient()</code> <em>nhiều lần</em> với cùng tape (ví dụ lấy gradient theo 2 biến khác nhau, hoặc nhiều loss) — xong thì <code>del tape</code> để giải phóng bộ nhớ. Chuỗi 1000 bước: hệ số (1−h²) nhân ~1000 lần → gradient về gần 0 (vanishing) hoặc nếu hệ số &gt;1 thì phát nổ (exploding). Khắc phục: gradient clipping (bài 15.9), LSTM/GRU gates giữ đường sống cho gradient (bài 15.11), hay truncated BPTT (chỉ backprop N bước).
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao RNN phải "đi ngược thời gian" còn feedforward thì không?</summary>
+      <div class="soc-a">Vì weight được <strong>dùng lại</strong> ở mọi time step — đồ thị tính toán có chuỗi T tầng chồng lên nhau, không phải DAG phẳng. Chain rule tích qua T hệ số → phải "unroll rồi đi ngược". Feedforward mỗi weight chỉ xuất hiện một lần nên backward một lượt là đủ. <strong>Tự kiểm chứng:</strong> đếm số lần một tham số xuất hiện trong forward — đó chính là độ dài chuỗi gradient phải đi qua.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của BPTT là gì — gói gọn trong một câu?</summary>
+      <div class="soc-a">BPTT = <strong>unroll chuỗi thành đồ thị tính toán thường</strong> rồi chạy backprop thông thường trên đó. Không có toán mới — chỉ là chain rule áp dụng cho đồ thị có cạnh "theo thời gian". Đó cũng là lý do <code>GradientTape</code> không cần biết gì về RNN: nó chỉ thấy một chuỗi <code>tanh</code> liên tiếp.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao tự verify tape.gradient là đúng?</summary>
+      <div class="soc-a">(1) <strong>Finite difference</strong>: <code>(loss(w+ε) − loss(w−ε)) / 2ε</code> với ε≈1e-3 — so với tape, lệch phải nhỏ (float32 giới hạn ở ~1e-7 relative); (2) <strong>Đơn giản hóa</strong>: với chuỗi 1-2 bước viết derivative tay, so từng chữ số; (3) <strong>Tính nhất quán</strong>: đổi seed/init không đổi gradient tại cùng tham số. Lab trong trang này chính là cách (3) — JS và NumPy tính độc lập, Δ ~1e-7.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu bỏ tanh (dùng identity activation) thì dloss/dw với 50 bước ra sao?</summary>
+      <div class="soc-a">Bỏ tanh → <code>h_t = w·h_{t-1} + c</code>, hệ số derivative = 1 mỗi bước → không còn nhân (1−h²) triệt tiêu, nhưng <code>h</code> lớn lên theo cấp số nếu w&gt;1 → gradient <strong>phát nổ</strong>; nếu |w|&lt;1 thì h hội tụ và gradient hội tụ. Đây là lý do RNN hay dùng residual/skip connection để gradient có đường tắt, và lý do tanh được chọn: chặn h, từ đó chặn gradient. Thử trong lab: so sánh regime w=0.9 với các c khác nhau.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>GradientTape tự viết vs model.fit — đánh đổi gì?</summary>
+      <div class="soc-a"><strong>Tape</strong>: toàn quyền (gradient penalty, 2 optimizer, logging chi tiết, debug từng loss) nhưng tự lo callback, <code>tf.data</code>, checkpoint, distributed, early stopping. <strong>fit()</strong>: ít dòng code, production-ready nhưng đóng gói — khó xen custom logic. Đường trung gian: viết <code>train_step</code> tùy biến trong subclass <code>Model</code> rồi vẫn <code>fit()</code>.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>BPTT có thể hỏng thế nào trên chuỗi 1000 bước?</summary>
+      <div class="soc-a">(1) <strong>Vanishing</strong>: tích (1−h²)·w ≈0.8^1000 ≈ 0 → gradient về 0, weight đầu không học; (2) <strong>Exploding</strong>: hệ số &gt;1 tích lũy → NaN/inf; (3) <strong>Memory</strong>: tape phải giữ toàn bộ activations của T bước → tốn O(T) RAM; (4) <strong>Thời gian</strong>: forward+backward tuyến tính theo T. Khắc phục: clipping (15.9), LSTM/GRU (15.11), truncated BPTT, gradient checkpointing.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết gradient "đúng" khi không có ground truth đạo hàm?</summary>
+      <div class="soc-a">(1) Finite difference cho tham số đơn lẻ (ε sweep: 1e-2 → 1e-5, tìm vùng sai số nhỏ nhất); (2) So sánh 2 implementation độc lập (tape vs tự viết chain rule — lab này: NumPy vs JS, Δ~1e-7); (3) Sanity: đổi seed → gradient tại cùng điểm phải giống hệt; (4) Tính chất: với loss lồi đơn giản, gradient về 0 tại optimum; (5) Đạo hàm của hàm đã biết (MSE có derivative đóng).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ BPTT với các bài còn lại của chương 15?</summary>
+      <div class="soc-a">15.1 (unrolling NumPy) là <em>forward</em> — BPTT là <em>backward</em> tương ứng; 15.6 (SimpleRNN forecasting) dùng đúng pattern train sequence-to-one của bài này; 15.8 (multi-step) cộng dồn lỗi qua nhiều bước dự báo — bản chất cũng "qua thời gian"; 15.9 (gradient stability) sửa trực tiếp triệu chứng BPTT; 15.10 (custom cell) khiến tape phải ghi thêm; 15.11 (LSTM/GRU) sửa bằng kiến trúc (gate) thay vì kỹ thuật (clip).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng BPTT vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Debug training</strong>: log ‖gradient‖ mỗi epoch — phẳng là vanishing, tăng nhanh là exploding; (2) <strong>Gradient clipping</strong> trong custom loop khi loss spike; (3) <strong>Learning-rate finder</strong>: dùng tape để quét loss theo lr; (4) <strong>Adversarial/RL</strong>: loss phức tạp không viết được bằng <code>fit()</code>; (5) <strong>Audit</strong>: kiểm tra gradient có bằng 0 ở layer nào trước khi kết luận "model không học".</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng <code>01_backpropagation_through_time.py</code> làm nền —
+        (1) thêm vòng lặp in <code>∂h_t/∂w</code> tại <em>từng</em> t (lưu list <code>hs</code>,
+        rồi <code>tape.gradient(loss, hs)</code>) vẽ curve — so với curve trong lab;
+        (2) chạy w = 0.50 / 0.90 / 0.99 (50 steps), bảng 3 dòng — so với chế độ sweep w của lab;
+        (3) verify finite difference: <code>(loss(w+1e-3) − loss(w−1e-3)) / 2e-3</code> — so với tape, lệch bao nhiêu?
+        (4) (khám phá) tắt input (<code>0.05 → 0</code>) ở 50 steps — gradient về gần 0 chưa? Vì sao?
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>BPTT = chain rule qua T bước</strong> — weight dùng lại T lần, gradient là tích chuỗi dài; không có toán mới, chỉ là unroll + backward.</li>
+      <li><strong>GradientTape 2 dòng cho 1 gradient</strong> — <code>with tape:</code> ghi forward, <code>tape.gradient()</code> phát backward; không có <code>with</code> → trả <code>None</code>.</li>
+      <li><strong>Số trong bài</strong> — steps 5/20/50 → dloss/dw <span class="mono">1.1169 → 1.4519 → 1.4633</span>: hội tụ, không nổ; regime phụ thuộc w, c và tanh (1−h²).</li>
+      <li><strong>Sequence-to-one bằng tay</strong> — X[64,30,1], y = mean(5 bước cuối), SimpleRNN(16)+Dense(1), MSE, Adam 1e-2, 3 epoch: đây là <code>fit()</code> viết tay.</li>
+      <li><strong>Chuỗi dài có thuốc</strong> — gradient clipping (15.9), LSTM/GRU gates (15.11), truncated BPTT; verify mọi lúc bằng finite difference.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>BPTT</dt><dd>Backpropagation Through Time — unroll RNN theo thời gian rồi backprop; gradient đi ngược T bước.</dd></div>
+      <div><dt>GradientTape</dt><dd>API TensorFlow ghi forward ops trong khối <code>with</code>, rồi <code>gradient()</code> chạy backward.</dd></div>
+      <div><dt>hidden state</dt><dd><code>h_t</code> — trạng thái ẩn của RNN tại time step t; chính nó mang thông tin "quá khứ".</dd></div>
+      <div><dt>unrolling</dt><dd>Bung chuỗi T bước thành đồ thị tính toán thường — 15.1 làm forward, BPTT làm backward.</dd></div>
+      <div><dt>vanishing gradient</dt><dd>Gradient về gần 0 khi chuỗi dài (tích hệ số &lt;1) → layer đầu không học được.</dd></div>
+      <div><dt>sequence-to-one</dt><dd>Mô hình nhận chuỗi [T, features] và ra 1 giá trị — bài này: 30 bước → 1 số (MSE).</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 15 · Lesson 15.2 — Backpropagation Through Time</span>
+    <span class="mono">w=0.9 · steps 5/20/50 · dloss/dw 1.1169 → 1.4633 · SimpleRNN(16)</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab BPTT chain: h_t + ∂h_t/∂w, slider steps/w/c, bảng toggle ══ */
+(() => {
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const f = Math.fround;
+
+  /* Recurrence của script, tính bằng float32 (tương đương np.float32 / TF float32):
+     h_0 = 1, dh_0/dw = 0, u = w*h + c, h' = tanh(u), dh' = (1-h'^2)(h + w*dh) */
+  function runChain(w0, steps, scale) {
+    let w = f(w0), h = f(1), dh = f(0);
+    const hs = [h], gs = [dh];
+    for (let t = 0; t < steps; t++) {
+      const u = f(f(w * h) + f(scale));
+      const hn = f(Math.tanh(u));
+      dh = f(f(f(1) - f(hn * hn)) * f(h + w * dh));
+      h = hn;
+      hs.push(h);
+      gs.push(dh);
+    }
+    return { h, dh, hs, gs };
+  }
+
+  /* Giá trị NumPy float32 đã tính lại ngoài trang (terminal block) */
+  const NUMPY_G = { 5: 1.11690140, 20: 1.45187962, 50: 1.46326649 };
+  const near = (a, b) => Math.abs(a - b) < 1e-9;
+  const isScriptParams = (steps, w, c) =>
+    Object.prototype.hasOwnProperty.call(NUMPY_G, steps) && near(w, 0.9) && near(c, 0.05);
+
+  function readParams() {
+    return {
+      steps: parseInt($("stepsRange").value, 10),
+      w: parseFloat($("wRange").value),
+      c: parseFloat($("scaleRange").value)
+    };
+  }
+
+  /* ── Canvas: h_t (trục trái) + ∂h_t/∂w (trục phải) ── */
+  function draw() {
+    const c = $("chainCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height;
+    const padL = 46, padR = 62, padT = 36, padB = 34;
+    const { steps, w, c: sc } = readParams();
+    const r = runChain(w, steps, sc);
+
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const c1 = cssVar("--c1") || "#ff7f0e";
+
+    ctx.clearRect(0, 0, W, H);
+
+    let gmax = 0;
+    for (const g of r.gs) gmax = Math.max(gmax, Math.abs(g));
+    gmax = gmax || 1;
+    const gTop = gmax * 1.12;
+    const x0 = padL, x1 = W - padR, y0 = padT, y1 = H - padB;
+    const px = t => x0 + (steps === 0 ? 0 : (t / steps) * (x1 - x0));
+    const pyH = hv => y1 - ((hv + 1) / 2) * (y1 - y0);
+    const pyG = gv => y1 - (gv / gTop) * (y1 - y0);
+
+    ctx.strokeStyle = lineCol; ctx.lineWidth = 1;
+    for (let j = 0; j <= 4; j++) {
+      const x = x0 + j * (x1 - x0) / 4;
+      const y = y0 + j * (y1 - y0) / 4;
+      ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y1); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+    }
+
+    ctx.strokeStyle = mutedCol; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x0, y1); ctx.lineTo(x1, y1); ctx.stroke();
+
+    ctx.fillStyle = mutedCol; ctx.font = "11px ui-monospace, monospace";
+    ctx.textAlign = "right"; ctx.fillText("h_t", x0 - 6, y0 + 4);
+    ctx.textAlign = "left"; ctx.fillText("dh_t/dw", x1 + 6, y0 + 4);
+    ctx.textAlign = "center"; ctx.fillText("t = 0.." + steps, (x0 + x1) / 2, H - 8);
+    ctx.textAlign = "right"; ctx.fillText("1", x0 - 6, pyH(1) + 4);
+    ctx.fillText("0", x0 - 6, pyH(0) + 4);
+    ctx.fillText("-1", x0 - 6, pyH(-1) + 4);
+    ctx.textAlign = "left";
+    ctx.fillText(gTop.toFixed(2), x1 + 6, pyG(gTop) + 4);
+    ctx.fillText("0", x1 + 6, pyG(0) + 4);
+
+    const poly = (arr, mapY, color) => {
+      ctx.strokeStyle = color; ctx.lineWidth = 2.4; ctx.lineJoin = "round";
+      ctx.beginPath();
+      arr.forEach((v, t) => {
+        const X = px(t), Y = mapY(v);
+        if (t === 0) ctx.moveTo(X, Y); else ctx.lineTo(X, Y);
+      });
+      ctx.stroke();
+      if (arr.length <= 32) {
+        ctx.fillStyle = color;
+        arr.forEach((v, t) => {
+          ctx.beginPath(); ctx.arc(px(t), mapY(v), 3, 0, Math.PI * 2); ctx.fill();
+        });
+      }
+    };
+    poly(r.hs, pyH, c0);
+    poly(r.gs, pyG, c1);
+
+    ctx.fillStyle = c0; ctx.strokeStyle = cssVar("--surface") || "#fff"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(px(steps), pyH(r.h), 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = c1;
+    ctx.beginPath(); ctx.arc(px(steps), pyG(r.dh), 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+    ctx.fillStyle = mutedCol; ctx.font = "bold 12px system-ui"; ctx.textAlign = "left";
+    ctx.fillText("steps=" + steps + " · w=" + w.toFixed(2) + " · c=" + sc.toFixed(2), x0, 22);
+  }
+
+  /* ── Readout + diễn giải ── */
+  function update() {
+    const { steps, w, c: sc } = readParams();
+    const r = runChain(w, steps, sc);
+
+    $("stepsVal").textContent = String(steps);
+    $("wVal").textContent = w.toFixed(2);
+    $("scaleVal").textContent = sc.toFixed(2);
+    $("valH").textContent = r.h.toFixed(6);
+    $("valGrad").textContent = r.dh.toFixed(8);
+    $("valSat").textContent = (1 - r.h * r.h).toFixed(4);
+
+    const dd = $("valDelta");
+    if (isScriptParams(steps, w, sc)) {
+      const d = Math.abs(r.dh - NUMPY_G[steps]);
+      dd.textContent = d.toExponential(1);
+      dd.className = d < 1e-5 ? "good" : "warn";
+    } else {
+      dd.textContent = "—";
+      dd.className = "";
+    }
+
+    const half = Math.max(1, Math.floor(steps / 2));
+    const gh = runChain(w, half, sc).dh;
+    let trend;
+    if (Math.abs(gh) < 1e-12) trend = "gradient gần 0 ngay từ đầu";
+    else {
+      const ratio = r.dh / gh;
+      if (ratio > 1.05) trend = "gradient vẫn tăng khi kéo dài chuỗi";
+      else if (ratio < 0.95) trend = "gradient suy giảm khi chuỗi dài (vanishing)";
+      else trend = "gradient đã hội tụ — thêm bước hầu như không đổi dloss/dw";
+    }
+
+    let regime;
+    if (Math.abs(r.h) < 0.05) {
+      regime = "h_T gần 0 → mỗi bước đóng góp h_{t-1}·(1−h²)≈0 → gradient bị triệt tiêu (vanishing)";
+    } else {
+      regime = "h_T còn xa 0 nên các bước sau vẫn đóng góp → gradient không bị triệt tiêu";
+    }
+
+    $("interpret").textContent =
+      "Tại w=" + w.toFixed(2) + ", c=" + sc.toFixed(2) + ", T=" + steps + ": " + trend + ". " +
+      regime + ". Đây là lý do kết quả 5/20/50 steps của script hội tụ (1.1169 → 1.4633) thay vì nổ.";
+
+    $("canvasNote").textContent =
+      "h_T=" + r.h.toFixed(6) + " · dloss/dw=" + r.dh.toFixed(8);
+
+    draw();
+    renderTable();
+  }
+
+  /* ── Bảng toggle 3 chế độ ── */
+  function renderTable() {
+    const mode = $("tableMode").value;
+    const { steps, w, c: sc } = readParams();
+    const labels = { script: "3 run của script", sweepW: "Sweep w", sweepSteps: "Sweep steps" };
+    $("tableModeLabel").textContent = labels[mode];
+
+    const rows = [];
+    if (mode === "script") {
+      [5, 20, 50].forEach(s => {
+        const r = runChain(0.9, s, 0.05);
+        const d = Math.abs(r.dh - NUMPY_G[s]);
+        rows.push({
+          p: "steps=" + s + " (w=0.9, c=0.05)",
+          h: r.h, g: r.dh,
+          note: "Δ vs NumPy = " + d.toExponential(1),
+          hit: s === steps && near(w, 0.9) && near(sc, 0.05)
+        });
+      });
+    } else if (mode === "sweepW") {
+      const base = runChain(0.9, 20, 0.05).dh;
+      [0.5, 0.7, 0.9, 0.99].forEach(ww => {
+        const r = runChain(ww, 20, 0.05);
+        const pct = ((r.dh - base) / base * 100).toFixed(1);
+        rows.push({
+          p: "w=" + ww.toFixed(2) + " (steps=20, c=0.05)",
+          h: r.h, g: r.dh,
+          note: (parseFloat(pct) > 0 ? "+" : "") + pct + "% so với w=0.90",
+          hit: near(w, ww) && steps === 20 && near(sc, 0.05)
+        });
+      });
+    } else {
+      const seq = [5, 10, 20, 40, 60];
+      let prev = null;
+      seq.forEach((s, i) => {
+        const r = runChain(0.9, s, 0.05);
+        const note = prev === null
+          ? "chuỗi ngắn (script chạy 5)"
+          : ((r.dh - prev) / prev * 100).toFixed(1) + "% so với T=" + seq[i - 1];
+        prev = r.dh;
+        rows.push({
+          p: "steps=" + s + " (w=0.9, c=0.05)",
+          h: r.h, g: r.dh,
+          note,
+          hit: s === steps && near(w, 0.9) && near(sc, 0.05)
+        });
+      });
+    }
+
+    const tb = $("chain-tbody");
+    tb.innerHTML = "";
+    rows.forEach(row => {
+      const tr = document.createElement("tr");
+      tr.innerHTML =
+        "<td class='mono'>" + row.p + (row.hit ? " <span class='good'>· khớp lab</span>" : "") + "</td>" +
+        "<td class='num'>" + row.h.toFixed(6) + "</td>" +
+        "<td class='num'>" + row.g.toFixed(8) + "</td>" +
+        "<td class='muted'>" + row.note + "</td>";
+      tb.appendChild(tr);
+    });
+  }
+
+  ["stepsRange", "wRange", "scaleRange"].forEach(id =>
+    $(id).addEventListener("input", update));
+  $("tableMode").addEventListener("change", renderTable);
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l152-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l152-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+

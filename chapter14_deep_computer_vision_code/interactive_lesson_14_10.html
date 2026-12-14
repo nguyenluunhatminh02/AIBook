@@ -1,0 +1,1621 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Classification and Localization (Toy)</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='5' cy='5' r='3' fill='%231f77b4'/><rect x='9' y='9' width='5' height='5' fill='%23ff7f0e'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 14.10 về Classification and Localization (Toy): mô hình CNN đa đầu ra (multi-output) với shared backbone Conv2D 32-64-128 + GlobalAveragePooling2D + Dense 128, 2 heads class_output (softmax 2 classes circle/square) và box_output (sigmoid 4 giá trị cx,cy,w,h chuẩn hóa), huấn luyện trên dữ liệu hình dạng tổng hợp 64x64, sparse_categorical_crossentropy + MSE loss, bài localization chương 14 deep computer vision. Hay còn gọi là bài multi-output CNN, bài classification localization, lesson 14.10.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 14.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Multi-output CNN": shared backbone
+   (Conv2D 32-64-128 + GAP + Dense 128) → 2 heads (class
+   softmax + bbox sigmoid). Canvas vẽ 6 ảnh sample với box
+   ground-truth, toggle class filter, readout box coords.
+   Bảng layer params + bảng dataset stats. Frame First
+   Principles + Socratic 9 tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+</head>
+<body>
+<header class="band topbar">
+<div class="wrap">
+<span class="tag">Bài 14.10</span>
+<span class="name">Classification &amp; Localization (Toy)</span>
+<span class="file mono">09_classification_and_localization_toy.py</span>
+</div>
+</header>
+
+<section class="band hero">
+<div class="wrap">
+<span class="eyebrow">Chapter 14 · Deep Computer Vision phần 10</span>
+<h1>Classification &amp; Localization (Toy)</h1>
+<p class="lead">
+Cùng một backbone CNN — nhưng <strong>2 đầu ra</strong>: một đầu phân loại
+circle/square, một đầu hồi quy bounding box (cx, cy, w, h chuẩn hóa).
+Bài này dạy <em>multi-output model</em> trên dữ liệu hình dạng tổng hợp
+64x64, verify kiến trúc 110534 tham số, và xem dự đoán trên 6 mẫu thật.
+</p>
+<ul class="chips">
+<li>Multi-output CNN</li>
+<li>Shared backbone</li>
+<li>Normalized bbox (cx,cy,w,h)</li>
+<li>sparse_categorical_crossentropy + MSE</li>
+<li>Loss weights 1.0 / 2.0</li>
+</ul>
+</div>
+</section>
+
+<section class="band section" id="theory">
+<div class="wrap">
+<div class="block-head">
+<span class="block-no">01</span>
+<span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+</div>
+<h2>Vì sao cần 2 đầu ra trên cùng backbone?</h2>
+<p class="intro prose">
+Học theo Chapter 14 của sách <em>Hands-On Machine Learning</em>
+(Aurélien Géron), phần Classification and Localization — multi-task
+learning trên ảnh.
+</p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> cùng một bức ảnh, bạn vừa nhận diện
+"đây là con mèo" (classification), vừa vẽ khung quanh con mèo
+(localization). Hai task dùng chung feature extractor (CNN backbone),
+chỉ khác "đầu ra".
+</p>
+<p><strong>Bài này học gì:</strong> Multi-output model — shared backbone
++ task-specific heads, normalized bbox format, loss weighting.
+</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được kiến trúc
+multi-output, tự chạy code, và biết khi nào áp dụng vào thực tế.
+</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+backbone = phần chính (trích xuất đặc trưng) ·
+head = đầu ra (phân loại / hồi quy) ·
+bbox = khung chữ nhật (bounding box) ·
+normalized = chuẩn hóa về [0,1] (không phụ thuộc kích thước ảnh).
+</div>
+</div>
+
+<div class="frame" role="note" aria-label="Vấn đề thực tế">
+<div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Cần vừa nhận diện vật thể, vừa xác định vị trí — nhưng train 2 model riêng thì tốn gấp đôi, feature trùng lặp.</span></div>
+<div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Multi-output model chia sẻ backbone → tiết kiệm tham số, feature học được giàu ngữ cảnh hơn (vừa hiểu "là gì", vừa hiểu "ở đâu").</span></div>
+<div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Train 2 model độc lập: 1 classifier + 1 regressor. Tốn bộ nhớ, không tận dụng được feature chung, inference chậm gấp đôi.</span></div>
+<div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v">2 model riêng không chia sẻ gradient → backbone học feature không tối ưu cho cả 2 task. Multi-output giải quyết bằng shared backbone + task-specific heads.</span></div>
+</div>
+
+<h3 style="margin-top:26px">Kiến trúc multi-output</h3>
+<div class="fx">
+<span class="lbl">Input → Shared backbone → Split heads</span>
+(1) Backbone: Conv2D(32) → Conv2D(64) → Conv2D(128) + GAP ·
+(2) Head 1: Dense(128) → Dense(2, softmax) = class ·
+(3) Head 2: Dense(4, sigmoid) = bbox (cx, cy, w, h)
+</div>
+<ul class="vars">
+<li><strong>Shared backbone</strong>: 3 khối Conv2D + MaxPool, giảm dần 64→32→16→8 pixel, tăng filters 32→64→128</li>
+<li><strong>GlobalAveragePooling2D</strong>: trung bình mỗi feature map → vector 128 chiều (thay vì Flatten 8x8x128 = 8192)</li>
+<li><strong>2 heads độc lập</strong>: class_output (softmax 2 classes) + box_output (sigmoid 4 giá trị [0,1])</li>
+<li>Bài này: tổng <strong>110534 tham số</strong> — nhỏ hơn nhiều so với 2 model riêng</li>
+</ul>
+
+<h3 style="margin-top:26px">Normalized bbox format</h3>
+<div class="fx">
+<span class="lbl">Box = (cx, cy, w, h) ∈ [0,1]⁴</span>
+cx = tâm_x / width · cy = tâm_y / height · w = width_box / width · h = height_box / height
+</div>
+<ul class="vars">
+<li>Ý tưởng: <strong>không phụ thuộc kích thước ảnh</strong> — cùng 1 vật thể trên ảnh 64x64 hay 512x512 đều có cùng bbox</li>
+<li>Đối chứng trong bài: circle/square size 14-29 pixel trên ảnh 64x64 → w, h ∈ [0.2188, 0.4531]</li>
+<li><strong>Sigmoid activation</strong>: ép đầu ra ∈ [0,1], khớp với normalized format</li>
+</ul>
+
+<h3 style="margin-top:26px">Loss weighting</h3>
+<div class="fx">
+<span class="lbl">Total loss = w₁·L_class + w₂·L_box</span>
+L_class = sparse_categorical_crossentropy · L_box = MSE · w₁=1.0, w₂=2.0
+</div>
+<ul class="vars">
+<li><strong>2 loss khác đơn vị</strong>: classification (log scale ~0.7) vs regression (MSE ~0.01) → cần weight để cân bằng gradient</li>
+<li>Bài này: box_output weight = 2.0 (gấp đôi class) → ưu tiên học vị trí chính xác</li>
+<li><strong>Metrics riêng</strong>: class → accuracy, box → MAE (mean absolute error)</li>
+</ul>
+
+<div class="defn" style="border-left-color:var(--c1)">
+<strong>Thực hành:</strong> Keras cho phép model có nhiều đầu ra bằng
+<code>tf.keras.Model(inputs, [output1, output2])</code>. Compile với
+dict <code>loss={'head1': '...', 'head2': '...'}</code> và
+<code>loss_weights={'head1': 1.0, 'head2': 2.0}</code>.
+</div>
+</div>
+</section>
+
+<section class="band section" id="implementation">
+<div class="wrap">
+<div class="block-head">
+<span class="block-no">02</span>
+<span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+</div>
+<h2>Setup và code đi qua</h2>
+<p class="intro prose">
+Mở thư mục bài học, tạo môi trường ảo rồi chạy script — mọi số
+trong trang này được <code>09_classification_and_localization_toy.py</code>
+sinh ra (seed cố định, offline, không tải gì ngoài TensorFlow).
+</p>
+<div class="terminal">
+<header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter14_deep_computer_vision_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 09_classification_and_localization_toy.py --epochs 8  <span class="dim"># sinh 3000 train + 600 test</span></pre>
+</div>
+<ul class="files">
+<li><code>interactive_lesson_14_10.html</code><span>Trang bạn đang đọc — lab multi-output</span></li>
+<li><code>09_classification_and_localization_toy.py</code><span>Script chính (TensorFlow Keras)</span></li>
+<li><code>outputs/</code><span>Thư mục rỗng (lab này không lưu figure)</span></li>
+</ul>
+
+<h3 style="margin-top:26px">Dataset generation — make_shapes()</h3>
+<div class="snippet">
+<header>09_classification_and_localization_toy.py · make_shapes() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">make_shapes</span>(n, seed):
+    rng = np.random.default_rng(seed)
+    h = w = <span class="tok-n">64</span>
+    yy, xx = np.mgrid[<span class="tok-n">0</span>:h, <span class="tok-n">0</span>:w]
+    images = np.zeros((n, h, w, <span class="tok-n">3</span>), np.float32)
+    labels = np.zeros((n,), np.int32)
+    boxes = np.zeros((n, <span class="tok-n">4</span>), np.float32)
+    <span class="tok-k">for</span> i <span class="tok-k">in</span> range(n):
+        size = int(rng.integers(<span class="tok-n">14</span>, <span class="tok-n">30</span>))
+        cx = int(rng.integers(size // <span class="tok-n">2</span> + <span class="tok-n">2</span>, w - size // <span class="tok-n">2</span> - <span class="tok-n">2</span>))
+        cy = int(rng.integers(size // <span class="tok-n">2</span> + <span class="tok-n">2</span>, h - size // <span class="tok-n">2</span> - <span class="tok-n">2</span>))
+        cls = int(rng.integers(<span class="tok-n">0</span>, <span class="tok-n">2</span>))  <span class="tok-c"># 0=circle, 1=square</span>
+        <span class="tok-k">if</span> cls == <span class="tok-n">0</span>:
+            mask = (xx - cx) ** <span class="tok-n">2</span> + (yy - cy) ** <span class="tok-n">2</span> &lt;= (size / <span class="tok-n">2</span>) ** <span class="tok-n">2</span>
+        <span class="tok-k">else</span>:
+            mask = (np.abs(xx - cx) &lt;= size / <span class="tok-n">2</span>) &amp; (np.abs(yy - cy) &lt;= size / <span class="tok-n">2</span>)
+        color = rng.uniform(<span class="tok-n">0.55</span>, <span class="tok-n">1.0</span>, size=<span class="tok-n">3</span>)
+        images[i][mask] = color
+        images[i] += rng.normal(<span class="tok-n">0</span>, <span class="tok-n">0.025</span>, size=(h, w, <span class="tok-n">3</span>)).astype(np.float32)
+        images[i] = np.clip(images[i], <span class="tok-n">0</span>, <span class="tok-n">1</span>)
+        labels[i] = cls
+        boxes[i] = [cx / w, cy / h, size / w, size / h]
+    <span class="tok-k">return</span> images, {'class_output': labels, 'box_output': boxes}</pre>
+<p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+Dataset stats (seed 42, 3000 train): class_counts = [1423 circle, 1577 square],
+bbox w ∈ [0.2188, 0.4531] (14-29 pixel trên ảnh 64x64), cx/cy mean ≈ 0.49 (trung tâm ảnh).
+</p>
+</div>
+
+<h3 style="margin-top:26px">Model architecture — build_model()</h3>
+<div class="snippet">
+<header>09_classification_and_localization_toy.py · build_model() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">build_model</span>():
+    inputs = tf.keras.Input((<span class="tok-n">64</span>, <span class="tok-n">64</span>, <span class="tok-n">3</span>))
+    x = inputs
+    <span class="tok-k">for</span> filters <span class="tok-k">in</span> (<span class="tok-n">32</span>, <span class="tok-n">64</span>, <span class="tok-n">128</span>):
+        x = tf.keras.layers.Conv2D(filters, <span class="tok-n">3</span>, padding='same', activation='relu')(x)
+        x = tf.keras.layers.MaxPool2D()(x)
+    x = tf.keras.layers.GlobalAveragePooling2D()(x)
+    x = tf.keras.layers.Dense(<span class="tok-n">128</span>, activation='relu')(x)
+    class_output = tf.keras.layers.Dense(<span class="tok-n">2</span>, activation='softmax', name='class_output')(x)
+    box_output = tf.keras.layers.Dense(<span class="tok-n">4</span>, activation='sigmoid', name='box_output')(x)
+    <span class="tok-k">return</span> tf.keras.Model(inputs, [class_output, box_output])</pre>
+</div>
+
+<div class="terminal">
+<header><span class="dots"><i></i><i></i><i></i></span> expected output (from script docs)</header>
+<pre>Model: "model"
+┌─────────────────────┬───────────────────┬─────────┐
+│ Layer               │ Output Shape      │ Params  │
+├─────────────────────┼───────────────────┼─────────┤
+│ input_1             │ (None, 64, 64, 3) │       0 │
+│ conv2d (32)         │ (None, 64, 64, 32)│     896 │
+│ max_pooling2d       │ (None, 32, 32, 32)│       0 │
+│ conv2d_1 (64)       │ (None, 32, 32, 64)│   18496 │
+│ max_pooling2d_1     │ (None, 16, 16, 64)│       0 │
+│ conv2d_2 (128)      │ (None, 16, 16,128)│   73856 │
+│ max_pooling2d_2     │ (None, 8, 8, 128) │       0 │
+│ global_avg_pooling  │ (None, 128)       │       0 │
+│ dense (128)         │ (None, 128)       │  16512 │
+│ class_output        │ (None, 2)         │     258 │
+│ box_output          │ (None, 4)         │     516 │
+├─────────────────────┼───────────────────┼─────────┤
+│ Total params        │                   │  110534 │
+└─────────────────────┴───────────────────┴─────────┘</pre>
+</div>
+
+<h3 style="margin-top:26px">Compile với multi-output loss</h3>
+<div class="snippet">
+<header>09_classification_and_localization_toy.py · compile() (trích)</header>
+<pre>model.compile(optimizer='adam',
+              loss={'class_output': 'sparse_categorical_crossentropy',
+                    'box_output': 'mse'},
+              loss_weights={'class_output': <span class="tok-n">1.0</span>, 'box_output': <span class="tok-n">2.0</span>},
+              metrics={'class_output': ['accuracy'],
+                       'box_output': ['mae']})</pre>
+<p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+Compile dict cho phép chỉ định loss/metrics riêng cho từng head.
+loss_weights cân bằng gradient giữa 2 task (box weight gấp đôi class).
+</p>
+</div>
+</div>
+</section>
+
+<section class="band section" id="experiment">
+<div class="wrap">
+<div class="block-head">
+<span class="block-no">03</span>
+<span class="eyebrow">Experiment — Interactive Visualization</span>
+</div>
+<h2>Multi-output lab — 6 mẫu test với bbox</h2>
+<p class="intro prose">
+Lab dùng data precomputed (600 test, seed 43, nhúng từ JSON).
+Chọn class filter để xem 6 mẫu (3 circle + 3 square), đọc box coordinates.
+Canvas vẽ ảnh với box ground-truth (xanh lục).
+</p>
+<div class="lab">
+<div class="lab-plot">
+<noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+<canvas id="sampleCanvas" width="800" height="500" aria-label="6 sample images với ground-truth boxes"></canvas>
+</div>
+<div class="legend" aria-hidden="true">
+<span><i class="sw-dot" style="background:var(--c0)"></i>Circle (class 0)</span>
+<span><i class="sw-dot" style="background:var(--c1)"></i>Square (class 1)</span>
+<span><i class="sw-line" style="background:var(--success)"></i>Ground-truth box</span>
+</div>
+<div class="lab-controls">
+<div class="ctrl">
+<div class="ctrl-head">
+<label for="classFilter">Class filter</label>
+<span class="c-value" id="classLabel">All (6 samples)</span>
+</div>
+<select id="classFilter" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+<option value="all" selected>All (3 circle + 3 square)</option>
+<option value="0">Circle only (3 samples)</option>
+<option value="1">Square only (3 samples)</option>
+</select>
+<p class="ctrl-note">
+Thử <strong>Circle only</strong>: xem 3 mẫu circle với bbox ground-truth (xanh).
+<strong>Square only</strong>: 3 mẫu square. Box format: (cx, cy, w, h) ∈ [0,1]⁴.
+</p>
+</div>
+<div class="readout">
+<h3>Tại mẫu hiện tại</h3>
+<dl>
+<dt>Index</dt><dd id="valIdx">—</dd>
+<dt>Class</dt><dd id="valClass">—</dd>
+<dt>GT box (cx,cy,w,h)</dt><dd id="valGT">—</dd>
+<dt>Box w (pixel)</dt><dd id="valPx">—</dd>
+<dt>Box area ratio</dt><dd id="valArea">—</dd>
+</dl>
+<p class="desc" id="interpret">—</p>
+</div>
+</div>
+</div>
+
+<h3 style="margin-top:26px">Bảng 1 · Layer params breakdown</h3>
+<div class="tbl-wrap">
+<table class="preds">
+<thead>
+<tr><th>Layer</th><th>Output Shape</th><th>Params</th><th>Ghi chú</th></tr>
+</thead>
+<tbody id="layer-tbody">
+<tr><td colspan="4" class="muted">Đang tải…</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 style="margin-top:26px">Bảng 2 · Dataset stats</h3>
+<div class="tbl-wrap">
+<table class="preds">
+<thead>
+<tr><th>Split</th><th>N</th><th>Circle</th><th>Square</th><th>Box w range</th><th>Ghi chú</th></tr>
+</thead>
+<tbody id="stats-tbody">
+<tr><td colspan="6" class="muted">Đang tải…</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="intro prose" style="margin-top:20px">
+<strong>Đọc bảng:</strong>
+</p>
+<ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+<li><strong>Bảng 1 (layer params)</strong>: Conv2D(128) chiếm nhiều nhất (73856 params) — filters lớn nhất, kernel 3x3.
+GlobalAveragePooling2D giảm 8x8x128 → 128 chiều (thay vì Flatten 8192 → tiết kiệm 98% params ở Dense).
+</li>
+<li><strong>Bảng 2 (dataset stats)</strong>: Train/test cân bằng class (1423/1577 train, 319/281 test).
+Box w ∈ [0.2188, 0.4531] (14-29 pixel) — normalized format không phụ thuộc kích thước ảnh.
+</li>
+<li><strong>Multi-output advantage</strong>: 110534 params cho cả 2 task — nếu train 2 model riêng, tổng params sẽ lớn hơn nhiều.
+</li>
+</ul>
+</div>
+</section>
+
+<section class="band section" id="engineering">
+<div class="wrap">
+<div class="block-head">
+<span class="block-no">04</span>
+<span class="eyebrow">Engineering — Practical Application</span>
+</div>
+<h2>Multi-output model trong pipeline thực tế</h2>
+<p class="intro prose">
+Multi-output CNN phổ biến trong object detection, face recognition,
+pose estimation — nhưng chỉ hoạt động tốt khi 2 task liên quan.
+</p>
+<div class="cards">
+<li>
+<div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng multi-output</div>
+<p>2 task chia sẻ feature (classification + localization, face recognition + age estimation, pose + action recognition). Backbone chung → tiết kiệm params, inference nhanh hơn 2 model riêng.</p>
+</li>
+<li>
+<div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
+<p>2 task không liên quan (classification ảnh + NLP) → feature không chia sẻ được, tốt hơn train riêng. Task cần độ chính xác rất khác nhau → loss weighting khó cân bằng.</p>
+</li>
+<li>
+<div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+<p>(1) Dùng normalized bbox (cx,cy,w,h) ∈ [0,1]⁴; (2) Sigmoid cho regression head, softmax cho classification; (3) Loss weights cân bằng gradient (thử 1.0/2.0, 1.0/5.0); (4) Metrics riêng cho từng head; (5) Validation split để check overfitting.</p>
+</li>
+</div>
+
+<div class="grid2" style="margin-top:14px">
+<div class="card">
+<h3 style="margin-top:0">Bẫy thường gặp</h3>
+<p class="muted" style="font-size:0.9rem">
+(1) <strong>Không normalize bbox</strong> → MSE loss lớn, gradient không ổn định;
+(2) <strong>Dùng Flatten thay vì GAP</strong> → params tăng 10x, overfitting;
+(3) <strong>Không dùng loss weights</strong> → 1 head dominate, head kia không học;
+(4) <strong>Shared backbone quá nông</strong> → feature không đủ giàu cho cả 2 task;
+(5) <strong>Không validate riêng từng head</strong> → class accuracy cao nhưng box MAE tệ.
+</p>
+</div>
+<div class="card">
+<h3 style="margin-top:0">So sánh với kiến trúc khác</h3>
+<p class="muted" style="font-size:0.9rem">
+<strong>2 model riêng</strong>: độc lập, không chia sẻ feature, tốn bộ nhớ gấp đôi.
+<strong>Multi-output</strong>: shared backbone, task-specific heads, tiết kiệm params.
+<strong>FPN (Feature Pyramid Network)</strong>: multi-scale features, tốt hơn cho object detection nhiều kích thước.
+<strong>YOLO/SSD</strong>: grid-based detection, predict nhiều box per cell, production-ready.
+</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band section" id="assessment">
+<div class="wrap">
+<div class="block-head">
+<span class="block-no">05</span>
+<span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+</div>
+<h2>Kiểm tra hiểu biết</h2>
+<p class="intro prose">
+Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+</p>
+<div class="progress-head">
+<span class="plabel">Lesson progress</span>
+<span class="pcount" id="pCount">0/6</span>
+<span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+</div>
+<ul class="tasklist" id="tasklist">
+<li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và chạy imports (venv + pip install)</label></li>
+<li><input type="checkbox" id="t2"><label for="t2">Chạy script 09_classification_and_localization_toy.py — verify 110534 params</label></li>
+<li><input type="checkbox" id="t3"><label for="t3">Mở Interactive HTML — đổi class filter, xem 6 samples + bbox</label></li>
+<li><input type="checkbox" id="t4"><label for="t4">Xem 2 bảng — layer params + dataset stats</label></li>
+<li><input type="checkbox" id="t5"><label for="t5">Đọc kiến trúc multi-output: shared backbone + 2 heads</label></li>
+<li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+</ul>
+
+<h3 style="margin-top:30px">6 câu hỏi</h3>
+<div class="qbox">
+<p class="q"><strong>Q1.</strong> Vì sao cần normalized bbox format (cx, cy, w, h) ∈ [0,1]⁴ thay vì pixel coordinates?</p>
+<button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+<div class="answer" id="a1" hidden>
+<strong>Không phụ thuộc kích thước ảnh</strong>: cùng 1 vật thể trên ảnh 64x64 hay 512x512 đều có cùng bbox normalized.
+Pixel coordinates (cx=32, cy=32, w=16, h=16) chỉ đúng cho ảnh 64x64, phải scale lại cho ảnh khác.
+Normalized format + sigmoid activation → đầu ra ∈ [0,1], khớp với format, MSE loss ổn định.
+</div>
+</div>
+
+<div class="qbox">
+<p class="q"><strong>Q2.</strong> Kiến trúc multi-output có mấy phần? Vai trò từng phần?</p>
+<button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+<div class="answer" id="a2" hidden>
+<strong>3 phần</strong>:
+(1) <strong>Shared backbone</strong>: Conv2D 32-64-128 + GAP → trích xuất feature chung cho cả 2 task;
+(2) <strong>Classification head</strong>: Dense(128) → Dense(2, softmax) → predict class probability;
+(3) <strong>Regression head</strong>: Dense(4, sigmoid) → predict normalized bbox (cx, cy, w, h).
+Backbone chia sẻ feature → tiết kiệm params, 2 heads độc lập → task-specific.
+</div>
+</div>
+
+<div class="qbox">
+<p class="q"><strong>Q3.</strong> Vì sao dùng loss_weights={'class_output': 1.0, 'box_output': 2.0}?</p>
+<button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+<div class="answer" id="a3" hidden>
+<strong>2 loss khác đơn vị</strong>: sparse_categorical_crossentropy ~0.7 (log scale), MSE ~0.01 (bình phương sai số nhỏ).
+Không weight → class loss dominate, box head không học được.
+Weight box_output = 2.0 → cân bằng gradient, ưu tiên học vị trí chính xác.
+Thử nghiệm: 1.0/1.0, 1.0/2.0, 1.0/5.0 → chọn weight cho cả 2 head đều hội tụ.
+</div>
+</div>
+
+<div class="qbox">
+<p class="q"><strong>Q4.</strong> GlobalAveragePooling2D khác Flatten thế nào? Vì sao dùng GAP?</p>
+<button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+<div class="answer" id="a4" hidden>
+<strong>Flatten</strong>: 8x8x128 → 8192 chiều → Dense(128) cần 8192x128 = 1,048,576 params.
+<strong>GAP</strong>: trung bình mỗi feature map → 128 chiều → Dense(128) cần 128x128 = 16,384 params.
+GAP tiết kiệm 98% params, giảm overfitting, không phụ thuộc kích thước input (8x8 hay 16x16 đều ra 128).
+Bài này: GAP → 128 chiều, tổng params 110534 (nhỏ hơn nhiều so với Flatten).
+</div>
+</div>
+
+<div class="qbox">
+<p class="q"><strong>Q5.</strong> Vì sao box_output dùng sigmoid, class_output dùng softmax?</p>
+<button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+<div class="answer" id="a5" hidden>
+<strong>Sigmoid</strong>: ép từng giá trị ∈ [0,1] độc lập → khớp với normalized bbox (cx, cy, w, h đều ∈ [0,1]).
+<strong>Softmax</strong>: ép tổng 2 class probabilities = 1 → predict probability distribution (circle 0.8, square 0.2).
+Sigmoid cho regression (giá trị liên tục), softmax cho classification (probability distribution).
+</div>
+</div>
+
+<div class="qbox">
+<p class="q"><strong>Q6.</strong> Multi-output khác 2 model riêng thế nào? Khi nào nên dùng cách nào?</p>
+<button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+<div class="answer" id="a6" hidden>
+<strong>Multi-output</strong>: shared backbone + 2 heads → 110534 params, inference 1 lần, feature chia sẻ.
+<strong>2 model riêng</strong>: 2 backbone độc lập → ~200000 params, inference 2 lần, không chia sẻ feature.
+<strong>Dùng multi-output khi</strong>: 2 task liên quan (classification + localization, face + age), cần tốc độ.
+<strong>Dùng 2 model riêng khi</strong>: 2 task không liên quan, cần độ chính xác rất khác nhau, hoặc 1 task cần backbone đặc biệt (pretrained ImageNet).
+</div>
+</div>
+
+<h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+<p class="intro prose" style="margin-bottom:0">
+Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+</p>
+<div class="socratic">
+<details class="soc"><summary><span class="soc-tier">Why</span>Tại sao cần multi-output model thay vì 2 model riêng?</summary>
+<div class="soc-a">2 task liên quan (classification + localization) chia sẻ feature — backbone học feature vừa hiểu "là gì", vừa hiểu "ở đâu". Multi-output tiết kiệm params (110534 vs ~200000), inference nhanh hơn (1 lần vs 2 lần), feature giàu ngữ cảnh hơn. <strong>Tự kiểm chứng:</strong> train 2 model riêng, so total params và inference time.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">What</span>Bản chất của normalized bbox format là gì?</summary>
+<div class="soc-a">Box = (cx, cy, w, h) ∈ [0,1]⁴ — tâm và kích thước chuẩn hóa theo kích thước ảnh. Ý tưởng: không phụ thuộc kích thước ảnh, cùng 1 vật thể trên ảnh 64x64 hay 512x512 đều có cùng bbox. Sigmoid activation ép đầu ra ∈ [0,1], khớp với format. <strong>Tự kiểm chứng:</strong> vẽ box từ normalized coordinates trên ảnh 64x64 và 128x128 — cùng vị trí tương đối.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify kiến trúc multi-output đúng?</summary>
+<div class="soc-a">(1) model.summary() → kiểm tra output shape: class_output (None, 2), box_output (None, 4); (2) Tổng params = 110534 (Conv2D 896+18496+73856 + Dense 16512+258+516); (3) Predict trên 1 ảnh → class_output sum = 1.0 (softmax), box_output ∈ [0,1]⁴ (sigmoid). <strong>Tự kiểm chứng:</strong> model.predict(x_test[:1]) → verify output shapes và value ranges.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">What if</span>Nếu tăng backbone depth (thêm Conv2D blocks) thì sao?</summary>
+<div class="soc-a">Feature giàu hơn → accuracy cao hơn, nhưng params tăng, overfitting risk cao hơn (dataset chỉ 3000 train). Thử nghiệm: thêm Conv2D(256) → params tăng ~300000, accuracy tăng không đáng kể trên dataset nhỏ. <strong>Trade-off:</strong> depth vs dataset size — dataset nhỏ → backbone nông (3 blocks đủ), dataset lớn → backbone sâu (ResNet, EfficientNet).</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Trade-offs</span>Loss weights 1.0/2.0 vs 1.0/5.0 — đánh đổi gì?</summary>
+<div class="soc-a">1.0/2.0: cân bằng gradient, cả 2 head đều hội tụ. 1.0/5.0: ưu tiên box head hơn → box MAE thấp hơn, nhưng class accuracy có thể giảm (class head không được học đủ). <strong>Trade-off:</strong> task nào quan trọng hơn → weight cao hơn. Thử nghiệm: sweep loss_weights, plot accuracy vs MAE → chọn weight cho cả 2 đều tốt.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Failure</span>Multi-output model có thể thất bại thế nào?</summary>
+<div class="soc-a">(1) 2 task không liên quan → feature không chia sẻ được, tốt hơn train riêng; (2) Loss weights không cân bằng → 1 head dominate, head kia không học; (3) Backbone quá nông → feature không đủ giàu cho cả 2 task; (4) Dataset quá nhỏ → overfitting, validation accuracy thấp; (5) Không normalize bbox → MSE loss lớn, gradient không ổn định.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết multi-output model "tốt"?</summary>
+<div class="soc-a">(1) Class accuracy ≥ 95% (dataset đơn giản, circle/square dễ phân biệt); (2) Box MAE ≤ 0.05 (sai số trung bình ≤ 5% kích thước ảnh); (3) Visualize: vẽ predicted box (đỏ) trên ảnh, so với ground-truth (xanh) — box khớp chặt; (4) Validation metrics không quá thấp hơn train (overfitting check). <strong>Tự kiểm chứng:</strong> plot training history, check val_accuracy và val_mae.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ multi-output với các bài còn lại của chương 14?</summary>
+<div class="soc-a">14.1-14.3 (CNN fundamentals) đã học Conv2D, pooling, kiến trúc CNN; 14.4 (Practical CNN) augment + train CNN thực tế; 14.5-14.6 (architecture blocks) học ResNet, Inception — backbone mạnh hơn; 14.7 (Separable Convolutions) so sánh Conv2D vs SeparableConv2D; 14.8 (transfer learning) fine-tune pretrained Xception; 14.9 (pretrained inference) suy luận ImageNet; 14.10 (bài này) multi-output toy; 14.11 (IoU, NMS) post-processing cho object detection; 14.12 (Fully Convolutional Dense) chuyển FC sang Conv; 14.13 (Semantic Segmentation) pixel-level prediction; 14.14 (Object Detection Grid Head) grid-based detection.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng multi-output vào sản phẩm thực tế?</summary>
+<div class="soc-a">(1) <strong>Face recognition + age estimation</strong>: shared backbone (ResNet50), 2 heads (face ID softmax + age regression); (2) <strong>Object detection + classification</strong>: backbone + 2 heads (bbox regression + class prediction) — YOLO, SSD; (3) <strong>Pose estimation + action recognition</strong>: backbone + 2 heads (keypoints regression + action classification). <strong>Trong production:</strong> dùng pretrained backbone (ImageNet), fine-tune trên dataset cụ thể, loss weights tune theo task importance.</div>
+</details>
+</div>
+
+<div class="qbox" style="border-left:3px solid var(--c1)">
+<p class="q">
+<strong>Mini project:</strong> dùng <code>09_classification_and_localization_toy.py</code>
+— trong Notebook: (1) thay đổi loss_weights (1.0/1.0, 1.0/5.0), so class accuracy và box MAE;
+(2) thêm Conv2D block (256 filters), verify params tăng, accuracy có cải thiện không;
+(3) thay GAP bằng Flatten, so total params và overfitting;
+(4) (khám phá) train trên dataset lớn hơn (10000 samples), accuracy có tăng không?
+</p>
+</div>
+
+<h3 style="margin-top:30px">Tóm tắt</h3>
+<ul class="takeaways">
+<li><strong>Multi-output model</strong>: shared backbone + task-specific heads → tiết kiệm params, inference nhanh, feature chia sẻ.</li>
+<li><strong>Normalized bbox</strong>: (cx, cy, w, h) ∈ [0,1]⁴ — không phụ thuộc kích thước ảnh, sigmoid activation khớp format.</li>
+<li><strong>Loss weighting</strong>: cân bằng gradient giữa 2 task (1.0/2.0) — class loss ~0.7, box loss ~0.01 → cần weight để box head học được.</li>
+<li><strong>GAP thay Flatten</strong>: 8x8x128 → 128 chiều (thay vì 8192) → tiết kiệm 98% params, giảm overfitting.</li>
+<li><strong>Khi nào dùng</strong>: 2 task liên quan (classification + localization), cần tốc độ, dataset đủ lớn.</li>
+</ul>
+
+<dl class="glossary">
+<div><dt>multi-output model</dt><dd>Mô hình có nhiều đầu ra, chia sẻ backbone, task-specific heads. Tiết kiệm params, inference nhanh.</dd></div>
+<div><dt>normalized bbox</dt><dd>(cx, cy, w, h) ∈ [0,1]⁴ — tâm và kích thước chuẩn hóa theo kích thước ảnh. Không phụ thuộc kích thước ảnh.</dd></div>
+<div><dt>shared backbone</dt><dd>Phần chính của model (Conv2D blocks) trích xuất feature chung cho nhiều task. Head độc lập nhận feature này.</dd></div>
+<div><dt>loss weights</dt><dd>Hệ số cân bằng gradient giữa nhiều loss. Ví dụ: class 1.0, box 2.0 → ưu tiên box head.</dd></div>
+<div><dt>GlobalAveragePooling2D</dt><dd>Trung bình mỗi feature map → vector 1D. Thay thế Flatten, tiết kiệm params, giảm overfitting.</dd></div>
+<div><dt>sparse_categorical_crossentropy</dt><dd>Loss cho classification với integer labels (0, 1, 2...). Softmax activation ở đầu ra.</dd></div>
+</dl>
+</div>
+</section>
+
+<footer class="band footer">
+<div class="wrap">
+<span>Chapter 14 · Lesson 14.10 — Classification &amp; Localization (Toy)</span>
+<span class="mono">seed=42 · 3000 train + 600 test · 110534 params · multi-output CNN</span>
+</div>
+</footer>
+
+<script type="application/json" id="lesson-data">{"train": {"name": "train", "n": 3000, "class_counts": [1423, 1577], "cx_mean": 0.4898, "cx_std": 0.1756, "cy_mean": 0.4948, "cy_std": 0.1768, "w_mean": 0.3352, "w_std": 0.0719, "h_mean": 0.3352, "h_std": 0.0719, "w_min": 0.2188, "w_max": 0.4531, "pixel_size_min": 14, "pixel_size_max": 29, "circle_w_mean": 0.3365, "circle_n": 1423, "square_w_mean": 0.334, "square_n": 1577}, "test": {"name": "test", "n": 600, "class_counts": [319, 281], "cx_mean": 0.4808, "cx_std": 0.1746, "cy_mean": 0.4914, "cy_std": 0.174, "w_mean": 0.3381, "w_std": 0.0721, "h_mean": 0.3381, "h_std": 0.0721, "w_min": 0.2188, "w_max": 0.4531, "pixel_size_min": 14, "pixel_size_max": 29, "circle_w_mean": 0.3365, "circle_n": 319, "square_w_mean": 0.3399, "square_n": 281}, "samples": [{"idx": 0, "cls": 0, "box": [0.5781, 0.4375, 0.3438, 0.3438], "img_b64": "BgABAAgGAAAAAAAABAAACgAAAgACBgAAAAQDAAwAAAAAAgMAAAUAAAkBAwQAAAQAAgAABgABAAgAAAABBgIABw0AAAUBCQAABgAADwACAAAADAAAAwoAAAADAAAAAAUAAAcGAAAIAAALAQAAAAAABgAAAAAAAAAAAAYAAgACDAABBQAEBQAEAAAABgsAAgAAAAAABgMACQELABMAAAAFBQUDAAAAAAQADwgABAMAAwAAAwMCAgYFAAAJCgMABQQAAAAAAAsAAAQEBQAAAAgAAAEAAwABAAgADAAJBQIOAAEIBAAEAAAABwIQBQAFAAABAAAAAQAACwMDBwwJAAMFBgAAAAAACAAAAgEAAgADAAEAAAIACQANBAAAAwMDBQEHAAAEAAAKAQAHAAAHAAIACgAAAAIEAwkEAAAAAAAHAAcHAAAIAAMCCAIABwAEAQAAAAADDwAGBgAFAAAFAAAFCAAEAAADAAQCAggIAAADAA0HAAAAAgAAAAYAAAADAQUJAQAAAQICAAgEAAAAAgAADQoFAAAAAwAAAQAFBgAADgcAAAAAAAAAAAAAAAIFBgEADgAAAAEJAAAFAAAAAQAJAAAHAAAAAxAAAA0ACgAHBAIAAAQAAAAJCgAACAIABAAABQEDAQADCAMFAAAAAAAEBAULAQMBAAADAAAAAgABAQAHAAAABwEGAQAAAAACAAkCAAoAAwAKBQAGAAUAAAYFAQIDAAQAAAMDAAAIAAAABQAAAAAEAAAAAAABAAABAAAAAAAAAAcACwAAAAACDAEEBgMMAAAAAAAEAAQCAA0AAAADAAUBAAABAAACAAAAAAAAAAAGAwMIAAMAAAgAEA8ABgADAQAACAEMAAwAAAMLAQEBAA0MCgMBAAoFAAACAAQNDQQABgAAAAACBwIABAUFAAAABgAACQAJBQAADAAAAQILAAEFAAAAAAAHAAQAAAgAAwAABwAEAAcAAAADAgAHAAAFAAEAAAAOAwAAAQEFDQARAAEAAwAAAAAUBwUDAwACAAAACQIKBw8BAQAIAAQAAAkDCQAAAAAFAAEAAAAFAAUHAAAAAgABAAACAAcAAAADAAcAAAIAAgUBAAAABgAABgQHAAcAAAUCAAAEAAMAAwAKAAAABAAKAAoAAAAAAgALAQAACwUAAAYAAgAAAQUABgAAAQAIAgAEAAAAAAABDAAAAAABAAoAAAIDAAAABQABBgAAAAUBAA8GARIAAAAAAAQGAAAAAAMBAAIAAAAAAAMAAAAABQAAAAQHAQwAAAQAAAAAAAUHAAADAAwAAQAAAAsCAAADAwgCAAACAwAABAEABQAECAAAAAAABgAABwAEAAIACAEAAAADBQIAAAAABgADAAcAAAQLAAADCgUFAAIDAQIFAAAAAQAACgABBg4AAQAAAAAFAgYCBwAIAAAADAADAwEAAAAHAAAGBAAAAAAAAAANAAIAAQAHAAsJAAAAAAgKAAcAAAAFAAAABQUGBAIAAgAAAAcAAAwGABAHAAAHBQMAAAUMAQAAAwAAAAIAAAABAwIGAAQAAAkABQABAAsKAAAAAgEEAwAHCgAAAAAGBgQAAAcEAgIHAAAADAAIAAAEAAADAAcAAwAAAAYEAAAAAAcBBwAAAAAIAAACBwUDCgAABAAEDAcCAAcHBQIAAggABA0FBAEFFAAAAgAAAAAAAAAAAwMBBAAAAAEAAAAOAAAACgwHCQAAAAAGAwALAAAGAAAABAQIAwAAAAUEAAABAAABAgAAAgsFAAACBQAACQAAEQAAAgEFAQQAAAIAAAEBAwcAAAUEAAwABgQAAAQHAAAACAYAAAAAAwAEAAYDAAAAAQAAAAADDAADAAAACg4AAAUAAgAABAALBwAAAAcFAAAAAAAAAAAAAgAEAQAGAAAABQABAgACAQAICQEHAQUGAAMJBwoJBAAEBgYABQAFDQAAAQgVAwEAAAABCQAAAgAIAQQAAAAEBwQAAAAACQQAAAIDAAAAAAABAwIBCAAACwAAAwAMBgUFAAENAAAABAYAAAkBAAMMAAAAAwIEDAAAAQoABAEAAAYAAAAAAAEAAAIDAAEAAAEAAAwAAQgHAAASAAUCAAACAgAAAAAAAAsAAAUABAAAAAUAAAAGAAAAAAAABAAEABAAAAgAARIAAAAAAAMGAgIAAAUAAwAFAAUFAAAAAA0AAAEAAAAAAAAHAAEEAAAABQMBAAwAAAQEAAQMAwAAAAAAAAAAAAAFBAAAAQQDAAAAAwsABQcAAAAGAAcAAwAABAQABQAEBQEGAAYAAAAACQkGAQACAQAACwcABQMAAAEAAAALAAMFAAQNAwEABwMEAAAGDggFAAQACAAAEQMAAwAAAAAABQEAAAAAAgQBAAUGAAAFCQYEAwAAAQADAwYAAQAABgAAAAINAAAEBwMFAAEAAAAAAAEMAAACAAADAAAKBAAACwAAAwMMAwUIAAAAAAAABgAJAAAAAAwAAQQDCQ8AAAcAAAIAAAAAAgATAAgAAAAGAAAAAAcEAQYGAgAAAwgABQQAAAkAAAkACAQCAAUAAwEBAAAABAAAAwEAAAAAAAUCAQ0CAAEAAAAAAAUAAAQCBQABDQMABQQMAAIGAwAIAAECAAMAAAALAwADAQAAAAMAAAAJAAAAAQACAAwKAAgEAgAAAggAAQAFAwICAAMCAAAHAAQAAAQMAQAEAAEAAAsAAAAAAAACAAAIBAAHAwAAAAAOAAADAgAAAAwDAAAKAgACAAMAAgkABAACAAABBAAAAAMKBgQAAAAAAQsAAAAAAA4JAQEAAAAEAAAHAAEEDAACBggAAQkABAAAAAMCAAYAAAABDgQBAAcJAAAAAAIGAgoAAAAADgQFCgAPAAUJAQQAAAEAAAIEAQAAAAIEAwEDAAoHAAADAwAABwMAAAAAAQoGAQYAAAAHAAUAAwAKAQAGBwIAAAMAAAMDDAAABgoBAAACDQYGAgABAAADAgAABgAAAAQAAwAABQgGAA0ABQAAAgADCQcHCwAABwUAAAEKAAAAAAkFAAIEAAAJAAcAAAYAAQADAAQPAAkKAAUAAAQCBAADBgEEAAMAAAEAAAMHAAQKAAALCgQADwAEAAAAAAAAAAAFAAALAAIFAQAAAQADAAAAAAAEAAIAAAAABggAAAAAAAAAAAUAAAAKBAACAgAGAAAAAAMAAAABAQAAAAABAAEGAAAAAAICCgMAAAcAABAABAAGBAcAAwIDAAECBQYAAAwACAkGCAABBQAAAAAEAAoDCwYDCAAHAAAABQIAAAADAAAABwAAAAwABQYABAAAAAAIAAEGBwARBgADCQAAAAAAAAAAAQAEAAMADgAABAAAAAQABQAEAAAAAAAFBQAAAwAAAAcLAgACAwMLBwgAAAAFAAUHAwwABQAABgsCCQwACAoABQAAAAIFAAAAAAAGAAYFBAACAAgMAAAAAAQADwwFAAgAAAAACgkEAAAAAAAABQAABAMHAAYAAAAACAAICAAAAgAJDAAABAAABQAECQABAAYAAQkAAgADAAAACAMAAAcAAQAGBw4AAAEAAAYHAAAHAAEBAAIDAAcACgAAAAAOAAAAAAAEAAIEAAIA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AAQAAAAMAgcAAgUAAA8AAAAABAAAAAoCBQAXAgEDAAMGAAAAAAAGEAABCQEDAAAAAAAABQQBAAwVAwAABwEAAAYACAEACwAAAAwAAAIABQAAAAMWAAACAAYAAAAABwoBAAAACQAEAREDAAAFAwAGAQUBBAUGABIABgAAAAoABgAABAAECwAAAAMAAAAFAAIACQAAAwQIAAkAAAAAAAAABwAGBQwEAQAEAAAAAAAAAgsEAAQABgAHAAAAAQAABwYADgQADAMJAAADAAEICAASAQAAAQAAAAAAAQEAAAAABAADAAACAAAAAgADAgQAAwIGDwkDAwQFAwAIAAEABQAAAAEABwoAAAAHBgIFAQQAAAAACwoAAAUAAwECAgIAAQQCAgsAAgABCwAHAwEFAAUAAAABAQAAAAAAAQMRAAAGAwAACAAJBQwHAgAABwMAAAACBQAABAAAAwIAAAAAAAAAAAAAAAUAAAABBQAABAMAAAADAAEKCgAABQcAAAcHBAYABQoGAgADAgAADgAACQAADQAIAAMFAAUCBwEBCAIAAAAECgECAAAKCgABBAAAAgAEAAYAAAcAAAAIBQQAAgAABgAAAwAAAgEDAAAGBQAABAACAAAHAwAAAwAAAAACAQcAAAAAAAMAAAAAAgEAAAAACgQAAAAAAAUAAAQAAwcAAAAGAAsAAAEAAAMAAAUCAAAAAAYDBwMDCgwAAAkCDAIFBwMHAAAFAQAABQ4HBgAABAUAAAAACwMBAAoAAAAGAAEAAAMCAAUAAAQCDAQABQAAAAAGAAAJAAAAAAEAAQIAAAABAAQCBAIEAwAAAAEAAAAABwAABgAAAAAKCQAAAAAGAAICAAAAAwAJCwAAAAAAAAAAAAkFAAAFAgAABAEACAABAAcHDAQAAAACAAAEBQAGAAAAAwQBAAAABAgJBAAHAAAAAAAAAwAAAgAAAAAAAAAAAgEHAAADAAABAQQCAAQAAQMAAAALAAAABwkAAA4CAAAFAgAAAAUEAgAIAAAGAQ0DAAAEAwADAAcKDgoABwAAAAAAAAAAAAAHAAAAAAAKAAUFAAADBAAAAAkAAAcAAAIABwYJAAEACAADBQgNBAACAQAFAAAAAAoFBQAAAAAAAAgFAA8ACwAAAAQIAAALAAACAgAKAwAAAAEMAAsGAAEGAAAGAAAADAkBAAAAAAABAAABAAAAAAEBAQAAAAABCgIAAAMKAAEAAAMAAAAAAAAHAQEQAAQBCAAAAwADAAcAAAABAAYAAAAABwAGAAIFAAAACwkAAwAOAAAABgAKBQUAAAgLAAYABQAAAAoAAAAGAAAAAgADCgAFAAUAAAAAAAABAAcCCQACBwAHCQwAAAAKAAYFBgUABAAACwgBAQYAAQAHAg0AAAYMAAAAAAUIAAABAAMDBQgKAAAAAAAACAACAQUAAAAAAAABCgQCAAkGBAAAAAcAAAARAwAACgAAABADBAAAAgIAAQAAAAAAAAAADAAABxEABAAAAgAGAAAABgAAAAIBBQAAAAICAAMABgACAAADAAAOBgIFAgMACAAABQADAAAGAAIACQEEAAUCAAUAAAoKAgYACAEAAAAAAAoABAAEAAAHAAAADAAJBAAACQ8ADwAADQMABQAJAQAKBAAAAAMHAAYACgABDwAABQAEAQAAAAAGAAAAAAABAAsCAAAEAAAAAgAAAAAIAAIEAAAAAAECAAcABAAADwUABwALAAAFBAoGAAEIAQAAAwkACwsACAAAAAEABwIAAAMAAAAHAAAAAAUAAAgDAAAAAAAADAAACwAFCgAAAAAAAgAAAAgAAAcAAAIAAAAADgAAAAEDBwEAAgQHAAEABAAABwEKAAUHAAAIBwAABgcIBgAFBwAAAAADCgUFAgsBBQcAAAIEAAAFBAUAAwAAAAAAAAEDBAAAAgUKAgAAAAAAAwUAAAAAAwMAAQAABwQAAAQAAAAAAAAAAAgAAAACAAEGAgAAAQsABAAABQADABEABgIBBQAKAAwAAAIAAAAABAACBgAEAAIAAAAABgABAwAFBQcCAgkDAgcKCQAHAAEADAAAAwAAAhIJBwAAAAMADAgAAAcBBwAABwAAAAgBBwAEBwEFAAABAAADAwACDwADAAADAQAAAAAAAAYFAAsBBgMACAADAwQAAAAAAAADAAMAAAUAAAAFAAAKAwAPAAADAAkADgkAAwcAAAADAQABAAAAAQAKCAAAAAADBAACAAILAAEDAAAAAAILAA4AAQ0AAAgAAQUABQEAAAAPAgADAAACAAQAAQACAAAAAAAFCQYBDQEKBwAAAAAAAAAAAQcABQUAAAAHAAYAAAQAAAABAgALAAAAAwALBgsDAAAIAAABAAEAAAoAAAEAAAMACgAAAQEEBgcDFAAGAgADAAAAAAAAAAMBAAECAAkAAAAAAAAMAAMABAAABgABBQABAAEMAAEAAAAEAAgABQAAAAMEBAACBQAACwQAAQkHAAAKCgAAAgIAABEBAQYFBwQAAAABAAAADQAEAAgACwoCAAACAAICAAIHEQABBAIEAAAAAAsAAAgABQAAAQAKAgABBwAGAAMCAAUCEQcDAgEDBAAABAAAAAIABQADAgUCAwMAAAIJAQwCAAEAAAAJABMACgICAAMFAAAAAwUADgAAAAARAAAAAAoBAAAGAAgAAwAFABACAAQHAAABAAIDAAAOCQAFAQAAAQELAAsACwAAAAgDBAQAAAAAAAAAAAAAAAAAAAEFBQIABQAAAAABAwcEAQACAAADAAsAAAcEAAAAAAAAAAAAAAAGAgkFAAkCAAEABgcAAAQBAAMCAAMAAAADAgABAAADDgUFAxAADgcAAAADBwEHAQEAAAwAAAAIBAAAAAALBQMDAAIADw4MAAAECAAAAAAICAAAAwcAAAAIAAAGAAAGBAMAAAAACQAFAAAICQAAAQQCAAAFAAMAAgADAAMBAAAAAAAEAAAAAgAFAAAAAwAAAQAAAwAACgAKAAAEAAIAAA4AAAAAAAADAAMCAAQLAgAAAAAABAAAAAAIAAADAAMBBg0AAAEAAAYCAAUAAAUMBQAAAg8EAAYAAAMABAAHAAEAAAQABwEIAAMAAAAAAAYCAAAABAAAAAIAAAEIAAACAAAFAwAAAAAABAsABwcAAQIFAwAABAYAAAADAgEAAQMFAAAABQAAAAAHBAMHBwAFAAoCAAcAAAsAAAcFAAgCAAAFAAAABwAACQIAAAMABAYFAAAAAgIKAAQAAAwAAAEACAAABwQEBwgCAAAOAAAAAAsCAAAABAUHAQABAAYFBQAAAAAAAAADAgUAAQAAAAAAAAcAAggKAAAAAAAMAAAEAAcAAAAACAYGBAYIAQQABAAABAIABgwNBAIAAAQAAAADAQAAAgADAAACBQUAAAAJCAYFDQUAAwAAAAAHBQADCAAACQsAAAcACgABAAYAAwUFAAAAAwUABAkCAwIAAAEAAgARAAQAAAAHCwAJAAACAAgKDQIEAgAAAAQAAAAAAREEAAAACwAACAEBAAkAAwAGCgYAAgIBCQAAAAcIAAAGAA8AAAMAAgADAAAAAAAFEAEAAAgHCAQABwAACQcJAwAAAAECAAAEBgAAAQABAAMAAAAABQAJAAMBAAAABgADAgYBAAAAAgYABQAAAAAHAggCAQMAAQAAAQAHAA0ACQcKAAEIBAECBggEAQAACQMAAAAFAwAGBAAAAQADAAkCDAAAAAACDwAAAgcEAAAACAUEAAAJBAYAAAgACAAABgEAAAUCAgQBAAADAwAAAQoAAAAAAAAIBw4LAAYBAAALAAwBAQAAAAAABwIAAQAAAAAAAA8AAAcAAAMAAAkABgcCAAAABwUNAwgACgMABQAMAAAHAAMAAAIADAAOAwcAAAAAAwUCCgEAAwAGAAAAAgQDDgMDAwAAAAAIAAIABggDAAAHAAEACA0AAQcIBAAABgAABwMHAwAJAAUAAAcGBwAAAwAAAwoAAAELAAQAAAAFBQ0AAwsKAgAAAAAHAQUOAQAAAAAAAAAACQoAAAIADAMAAAAACQAEBAIABgAAAAAAAAAABQAAAgANAQAABAEDAAMAAAAAAAoAAwAEAAAAAAAADQYAAAIFAAAAAQAGBQcEAQMAAAAABQAABAAAAg8AAAQGAAUAAAUEAAAFCAADAAABAAcAAQAAAAABBAEAAQAAAAAAAAACAAMABAAIBQgDAAYAAAAHAAAHAAAACQANAA8BAAUKAAADAAUAAwAAAA4DAwIDBAQAAAAEDgMAAAcEAAgAAAAACQADAAcQAAAAAAkACAUAAAAKBwABAAUNAAAAAgAAEAAJAAEDBAAAAgEABAAAAAAAAAICBQACBAAABQAAAAAAAAAABQEABAYAAgAIAgAAAAAAAAADAAAAAgAGBwAAAAADAAAADwcADAcAAA0AAQABAAUDAAIMAAADAgAGDAAEBwUAAAADBgEKAAgBAQMAAAAOBgAABQkAAQAACAYGAAAAAAoHDAMAAAABAAABDQUAAQAAAAYAAgAGBAAAAgAAAAoAAAAAAAUHAAMAAAADAAACBgAAAAAAAAAQAAAAAAADAAAADgAAAAkAAAMCAAAAAAYLAwAABgIBAAAAAAALAQAAAAAAAQIJBAAHAAACAAcAAAAIAQAMBwADAAAAAAAABgACAAUACQAFAAAAAAEHBAAAAAAAAwAAAgMAAAYAAAAAAwADAAAACAAAAAAGAAMAAAIAAAAAAAAAAAAAAAAHAAACAAARAAAABgADBwAMAQACAAcAAAAAAgEABwIEAAADAAAACwsAAgABAAYBAAMAAgAAAAUKAAAGCQIFCAAAAAADAwAACAAABwAAAAADBgUCAAsAAAAAAAAAAAIAAwYGAgEGAAAAAAAAAAAAAAAGBQAAAg8BCAQEBwAIBQMACggMAQEUAAUACAMDBQMAAAUAAAYAAAYAAA8AAAkGAAQAAAgAAgAPAAUACwEACQAAAAAAAAsLAAIBAAAABgQBAAAHAAAAAAEABAAFCgABAAcQBAUADAAFAAAABg4AAAMAAAEBAAABAAYAAAAAAA8AAAABAAAAAAkAAAAHAAAEAAAFCwAAAAgAAAgDAAAABQAEAAAADAAGABQDAAEGAAAABAYAAAQAAAAABQQAAAQCABYABAAEAAAFAAAABAACBA4DAgYAAwAAAAAAAAAGAAEAAAAAAwAABwABBgALAAENAAAABAACAA0JCwAGAAUAAQAAAwAABAAGEQEFAAUAAAACAAAMAAQFCQkCAAAABAAABAAAAwAGAAQABQAAAAsADAIFAgIAAAAKBwAIAAAABQgGDAAMAAAKAAAJAAAAAAAAAAEDBQIHAgAAAAALCAIACQAEBwYAAAAEAAAAAwQAAAIFAhECAAQAAAQABQAEBAAEAgAAAAsNBgAAAAAFAAQAAQAHBQACAAAIAAoABgADAAsAAAADAAEDAAAAAgAAAAAAAAAADgoABAMCBAQAAwMAAAYAAAwABAAAAQABAAcFAAkAAAMBAAEPAAQAAAcHCAoLAAECBAAAAAEOAAwAAAAAABsIAAkABAAAAwcHAwAAAgEHCQACAAMA"}, {"idx": 2, "cls": 1, "box": [0.2969, 0.75, 0.375, 0.375], "img_b64": "CQkABAkAAAEABAcACgQCAAADAgAAAAMCAAAGAwEIAwACAA0ABAYAAwACAwUJAAUEAAAIAAAAAAUAAAoAAAAAAQUADgAABAQEBAAAAAAKAQYABAEABQUCAAwAAAAABwACAAwAAgAABwAFAAUAAAAAAAAHAQMAAAAHAAAACAAAAAAQAAAAAwsHBwAJAAAAAAAABgABCQAEAAAAAAAKAAQACAADBQgIAAAAAAAAAgABAgAAAAAFAAAGAAAAAAwAAgABBQAFAAAAAAADAAEDAAEBAAAJAAEAAAUADAwCBwAAAAAHAAAAAAAAAwIAAAAKAgAAAgAKCAcHAAAHCwIICgIDCgUAAQQGAAAADwgDAAkCCAEHBAAAAAsDAwMAAwAAAAAFAAAAAAALAAAECQAAAAcLAAMMAAYAAwAAAAAAAwkBAAsCAgAAAAcAAAAGAAYAAAkAAAAAAAUAAAAAAAAFCgAAAAAAAQgAAAAACQAAAAAAAAAAAAAIAAsCAAAEAAIAAAAAAAAAAwAGAAAKBQAAAAAGAAALAAMHBQAAAAAAAAAAAAUJAAMAAQAEAAAABgALAAIAAAsFBQADAAEHAAYGAAAACAAIAwAABgAABwIAAAQCBQACAAABDwcFAAQAAAAJAQAAAAUAAAAABwAKAAAAAwAAAgAAAAAAAAkEAAIAAAAIAwIGAAAAAAcIAAgAAgABAgADAwACAAAKAAAAAAAAAAIAAAgAAAkFAAcAAwACAAAAAAAECgAAAAANAAMABwAMAAADBwYBCAAAAwYAAAAABAYAAAEDBwUKCwgFAAsAAAAKAAAAAAAAAAAGAAMAAAAAAAAHAAIABAAAAgAAAAABAAAOAAEAAQQAAAEGAQIBBgAABwAAAgUAAAAADwkAAAAAAAIAAAEABQcKAAIHDQAAAAAHBAgAAAAAAwMEAAAADAAAAAIFAQcABQQAAAADBgoJAgAAAAAAAAYAAAIAAAAAAQEABgAHAwAAAAAEAAAKDQAACAoFAQAACQoJAAMAAAcKAwAAAAMAAAAHAAEACQUAAwAABwAOAgAACggCAAEBAAEAAAABAAECAAAAAQAABgMABgAABgkOAAkIAQYAAAIGBgIABwAABAAAAAAGAQAAAAAEAgcAAAAACQEDAAAAAAQIBAYAAAAAAAAAAAABBAACBgAEBhsJBAAGAAQDAwcAAAAABQEDAAoEAAACBAACAAgIAAAAAAYAABAABQsICAAAAAAAAAAEAA0AAAUIAAQAAAAAAAAACQQAAAAAAAQDAAMDAAgBDQQAAAADBQAAAxAABAoLAAEAAAEIAAgAAgAAEAAAAAEAAAAAAAQCBwMCAAgACAAAAAEFAAAHAwAIAAAMBAAAAAoAAAAAAAUDAAcAAAcGBAUAAAcAAAABAAAAAAYAAAAAAAwAAAAADwoDBQAAAAYAAAAABQAACgAABAUDCAAAAgAKAAAAAAYKAQUFBQAAAwAEAQkAAQoJBQAACAUDAAAFBwAAAAANAAAAAAMAAAACAg8EAAAGAAAACAIAAgwCAAEAAAAHBgADBAAAAAAABAEAAAIHAAAEAAAAAAIACQAAAAMAEgIEAQADAQABAAMAAgwACQoHAQAGAAAAAAUEAAcGAAAAAQUFBQIABwQBAAAAAAgAAAACAgMABwMIBQAABwAEBAAEAAAABQIAAAAEAAYAAQIAAAAEAAIHBwAAAAMAAQQAAAIAAgAHAwoAAAAADwAAAAgAAQAAAAAGCQsAAAEJAAIDAA4MAAADAAcABQICAA4ACwUBCQADAAEAAAAIAQAAAwAAAAAIBAIABQAAAAAAAAAAAQgEAAAAAwcAAAACAAUAAAAFAQAHAAAAAQAAAA0EAgAAAAAAAAAKAwIAAAUAAAgAAAAGCAAABAQGAAAJAgAADgQAAAUEAAAABQAKCAYADAgLAAQAAAUFCQgIAAoAAwQAAQgHAAMAAAAFAAQAAwACBQEAAAEHAAQAAQAAAAMAAAMQAAUDCAMAABAAAAIDAAAAAAoAAAAKBgQEAgABBAAAAAAGBwIACwEEAAAADQECAgUIAAULAgkAAAAABQAAAAAAAAgAAAADAAIABwQCAAcCAgAAAAoFEAMAAAAFBwAAAAABAAgDAAAABAEGBAUACQAAAAcNAAgDAAAABQAAAAAABgsABQAAAAAABwMAAwAAAAAAAAEJBgAAAAEIAAAAAAcCAAkFAgUTAAAAAAADBQACAgYEAwAACAUEAAIJAAAEAgACBAAABQEOAAAKAAINBAYABAcLAAUBCQAAAAAABQIAAAMEAAAAAwkCAAAAAAAAAAoAAAAAAwADBAcABwwHBgAKBAAAAAAGBAAAAAcAAAAAAAAAAAsAAAAABQMAAAIFCAMAAAQAAwACAAAHBwgEAAAAAAAAAAwHAAsAFwAAAAkACgAAAAMAAQUKAAEAAAAAAwEAAwADAAAEAQMAAAUABAQHAAMAAAIJAAAAAAYCAAQADAADAAQAAAIABAEAAAAABwMCCAYAAAUACQUAAwEBAAAGAAAABwQAAAgBBwAACQADAQAAAAAHAAAHAgAABAACAAAAAAAAAQAECgAAAAIDAAAHAAAMDQAFAQwABwABAAAABBMCAgIAAAIAAAAABgEJAwAADAUIAwIAAAANAAIADAIFAAMEAAQAABAAAAcAAAQDAAkAAAcJAgwHBgAABgIDBQEGBgAIAAUBAAAAAAACAAAAAwAKCAIGAAMAAAAABAcAAAIAAAAHAAYGAgQEAAYAAAAABQMAAAABAAAHBgUIAAAAAAEAAAAECgYAAAAAAAcIAAAAAgIFAAoFABIAAAAACwANBgAAAAAAAAAAAgAEAAAACAAAAAADAAEAAAQABQAFAAsABgACBA0AAAsCAAQEAAcHBAAGAAQEAAAABQIAAgADAAcACAAABwAABgYHAAABFAsAAAIHAAAAAAAABQMLAAAAAQAIAAMCAwUAAgADAAABAAoIAwoBAgAEAAADAAMDBwAAAAABAAUACAYAAAEAAAUAAAAAAQAAAQAHAAACAAAEAgMBBwULAwAFAAAABAYCAwYAAAsAAAAAAwMBAAYGAAAAAAYAAAACAAAEAAAAAAMAAAAEAAkAAgAJAAIAAAQAAAAFAAAAAQAAAAAAAAoAEwcAAwECBQADEgMAAAAAAAIABgUCAAAAAAQMBAQMAQEAAQEAAAAAAwQABAQACAkDAAAIAQMRAAAEAAAAAAIBAAEBAQAAAAoAAAAACwAHCQABAAABAQABAAAABwAKAwUAAAACAAoAAAMIAAIEAAQPAQIAAAcAAQMABgMIBwAAAAAAAAAAAAgBAgAAAwAADAAGAAAAAQAEAwACAAAGAAECAAAJAAMABwQABgUAAgAAAgIACwAAAAAABgAABwADBAAAAAYAAAAAAAEAAAAAAAADAAAADAMSAQAACAAAAQkACAAAAAgJAAADAQgAAgMFAAICAAUABQ8HAAAOAwAFAAEFAAIAAAYBAwIAAAAAAwABAAkKBQAJAA8ABgABAAAAAAAIAgoAAAUDAAABBAwAAAACBwALBwAAAAAFAAAAAAAAAQsCBQEACQAEAwAOAAMAAAADAAkAAAQABQMGAAAAAQ4AAAIIAAYEAAAAAggABgAGAgUAAAADAAAABgAAAwwAAAAAAAgLAAABBAAAAAQAAAAAAAAAAwUFAAALCQAFEQQAAAABAwAAAQQOAAsFAAAFAAAACAAFAQsAAAIFBQICAQAAAAAHAAkLEQAHAAADCwACAAIAAAQAAAwAAAEFAAgAAAAAAgUHAQICAAIABQAAAAQCBgAAAAAAAQAAAAAFAAALBQABAAAPAAAMAAIAAQMAAAEAAAAABAYGAAIDAgAABgEABAEACwYBAAgAAAMAAgAAAQgAAwACAw0ACQAABQABAwAIAAAFAAcAAAkAAwANBBIAAAAAAAQAAAAAAwEACAIHAAEIAAAKDwAFAAAAAAABAwAACAAABAACBAAABQsKAAAACgAAAAAHAAwGAAYDAAYAAAwHAAEDAAEGBgAAAQsLFwAIAAAAAAYAAQIAAgQIAAQABAAAAAABAgsABAAJAgoAAwAIBQUAAAEBAAUAAAQBBQMABAAAAAAAAgAFAgAAAA0AAAEJAwAAAAAAAAAAAAAEBw0AAAULAAAAAAAFBwEAAAAAAQYABwABAwAEAAAABxAEAAAGCAUABwgABQcAAAADAAsAAwAAAAQAAAAAAwEABwAAAAAHDgAAAAIGAAYMAAoAAAAEAAUABAAAAAIAAAAEAAAAAAAKAgACAAAABAEGCAwABgkAAgwDAQABBAIABAMAAAADAgALAAgBAAAMAAoABwkEAAIJAAAACAANDAYDAwAAAgACBgAJBQAAAAkAAAUGAAcABQAFAAAAAAMAAAIAEAYLAAQDAAAAAwkACAAAAgAAAgAIBgAAAAYDAwwIAwUDBAACBgAIAwAABwAABwAAAAAAAAQAAAAAAQAAAAEEBQAABgYFAAAFAgYDAQMACQAAAAABAAEAAAAAAAAAAwUJDAAHAAAGBAAAAAYAAAACAAgEAwMDAAMDBgAAAAUDBwkAAAAGAAAAAAYCAgEACQQEAAoJBAAGAAoABgAABwAAAAMABAYABwcAAQAIAAcAAAAAAAoBBgQAAgAAAQMAAAAABQAAAAABAAcNAAAAAwoBEAYCCAgAAAAAAwUECgADAAEABgAAAAMKAAMAAAAAAAQAAAAAAAAAAQAHAAABDAQAAwAFAQAEAAgAAwAEBwcFAAAEAAIAAA8ACgADCQAJCQAKAAQAAAIGAAMAAAAOBAQAAAAAAAAAAAUAAAYAAAAABQMBAgAAAAMAAwAEAwAAAwEAAAEABwAACgACAAAABAgAAw0HAQACAQgEBwAABwUAAwgIAAAAAAAABQAABAQABAkAAgUGAAAAAwIAAA8ACgABCwQEAAACAgUAAAAAAAAEAgYDAAQCAAkACQQNAwAGBAAKAAAAAAAAAgUAAQAAAAsGAgAAAAACAwAAAAIAAAQBAgICAAAIAAACAAABAAkABgAFBgABAAEADwcAAgsDCQwCBgMAAAAAAAAAAAcEAQYAAAIBAAYFAAQGAAoGBgIGDAIAAAEAAAIADQEEAAEAAAQCBQMABQUCAAUFBwEIBwUBAAAAAgAIAwAAAAAAAAIAAAYAAAAGAQ0DBQMACAMEAAAAAQABAwcAAA4DBwALCQAAAAAAAAEABQEAAAAGAAELAAYABwoADQkAAAAABwcABwAABQgKAggACg4MEQAMAAAWAAEECAgAAwECAAALAAMPAwAKBgEBAAEAAQAIAgABAAgIAAIAAgMAAAQAAAgAAAELAAMDAAAACAAAAQAEBQQBAAkAAAAAAQAAAQAAAAADAAAAAAMCAAAAAAMAAAEFAAkABAACAAADAAAAAAsMAAABBwAJAAkABAcQAAAJAAAFAAAHAAAAAAgAAwYMAAQYAAAAAAQAAAgAAAQABwIABwUAAAIFAAcAAAAAAAAACwUAAAAKAAgCAAACBQUADQAADQAGBgAKCAcACggHAAAABgcDAAMGAAMEAAAAAAQAAwIICAAHAwABAwQFAAEQAAACBAAHAAAJAAEAAAAAAAgAAQgAAAAKAAAAAAACEAACAAAHAAAAAAAAAAAHAQUDAAAAAAADBAAAAAUPAgAAAAMHAAAGAAYABwAFAAEBCQMAAwkABQAAAAQHAAgAAwQAAAAAAAIEBAAAAAAAAAADCwACBwAHAAAACQkCAAQDAAMAAAAAAgAAAAMAAAEAAgAAAAAAAwAAAAEFAAAGBgAACAAGBAURAAAEAQADAAUCBAMCABERAAAAAgIAAAUACAADAwkHAAAADQACAwAABAgABgACAAAAAAAAAwAAAgAACAwABQsAAAAAAwAFBwAEBQAAAAACAAAAAgoAAAAGBAYAAAEGAgIQAgAAAAAGCQUAAAcAAAAAAAgABQUAAAkAAAYGAAMABQcJAQEACgEAAAEJAwALBgcEAQwABQAEAAAJAQAAAgAAAAMAAAMAAAAFBgAAAAMCAAAGAAAAEAAACQEAAAAAAgEDBwEAAAAHBwQACwAAAAAAAAAAAAAAAQEAAAIAAAkGAA0ABgoAAAQAAAwDBQEEBAkHAAQCAAcAAAAKAAUBAAADAAACAAADAAAHAAAFAAACAAYACQgAAAQCAAAADgoAAAACAAAAAAMCCgAGCwgAAAYHAAAAAAAADAUKAQoFAAAAAAEDAAYJAQUAAAABAAAABQACAAUBAgIAAAQGDAEKAAANAAQAAwYDAwkACAAAAAAHAwAACAQAAAAABwYCAAEAAgAFDQEADQAAAAAAAAAFAAAAAAIABwAGAAsGAAUAAAAAAAAAAggEBQAHAwAAAAAJAAAAAAUAAgEAAA0AAAMAAQUAAwAACgAAAQIEAAAAAAAACAAAAwUOAAAAAwEDAwAAAQMAAAAAAAgDAAkFAAgAAAAEABAAAAABAAgAAAIAAAMDAgANAAAMCgECBwADAQYDAAADCAMAAwwAAAAACQYABQEFBQIBAAUAAAACCwAAAwIACAAACgAKBgAAAwUCAAAAAAAAAAIAAAcIBAAMAAUPAwAAAAAABQAAAQIOAAUCAAgABAAHBQAAAwAABgAABwMAAAAHAgMIAAcABwAHAAAHAAABAgAAAAkAAAcEBgAAAAAAAAELBwAMAAsBBwMAAAQAAgAHAAACAAAACAAJAAIGAgAACgMEBQYDBwQDBQAAAwIACwYAAAABBAMAAAAEDAADCAIAAAMAAAAAAAoNBgAJCwEAAAEDBAIAAAAAAAAGBAoAAAAACwQAAgAAEQgADAEGAAIAAQAHAAADFgAACwAHAgAGAAAEAAAAAQAHBAAEAAAAAAgIAAUAAAUEAAMCAAIEAAUJAAYDBwQACQAHAAIDAAQAAwIAAwADDwQAAQIAAAAJAAAABAkAAAQACAAABAEAAwUAAQAAAwACAAAAAAEDAwAHCQAGCQAIBQIACgIAAAUABgAAAAcACwMHBwAAAAAEAAAKAAIAAQIAAAAICwcJCQAAAAUHAAEHAAYCAAICAAAAAAAAAgcAAAQCAAoACgEAAAAJBQAABAEAAAAKBQAEAgIAAQUHBAAFAAAAAwAFAAAAAAALAAACAAAJAgAJAwAAAAAGCgYQAAQABQAAAAABCgAAAAAGCQADAAwEAQ4ABQAGAAUAAAAAAAgAAAgECgUAAAMAAAAGCQcAAAAAAAcIAAAAAwAAAgAOAgUAAgwAAwAAAAAABQcABQMHAQsEAAADAAUFAAAAAQkBCQAJAAAGBgQCAAkAAwAHBwQCAgYEAAcFAwMABAAAAwMABQoAAAEAAQAGAwIAAAADAAABAAAADgcJAAAEAAAAAAAAAAEABAEAAgAGCAIABAAABgAECAAAAAAHAAABBgAAAAMMBAAAAAUBBwAAAAAAAAcBAAABAAIIBQoACwAECAAHAAAAAAAKBQYAAAUAAQADAAcDAAAJAAAAAAQAAQcAAAkIAQUEAQYHBwAIAAAAAAIBAAADCgIACAAMDQACAAABBwAAAAYAAAAAAAAAAQwDAQYCAgMAAAAAAAEADwACAAAAAwABBg0ABgkAAAAGAQMBAAAEAAAAAwMGBgAAAgYABwEBAAACAAAAAAAEAAEAAwALAAAAAAAACQIEAAADAAQAAgAAAgAABwMAAAACAgICAAAAAwADDAAECAAAAAoAAgQAAwAACAAABwoFAAAGAwAFAgAAAAAADwQABwIAAAMAAAEAAAAACQAAAAAAAAAAAAQDAgYACgQAAAgMAAAAAwAAAAAAAgALBQYAAAMBAAAAAAAJAgUBBQAAAAAABAIAAAEAAwYEBwAFAAkACAAAAAABAgAACAEABQMBBgcEAAABAwAIAwABAAMAAAIAAAABBgwOAAMAAgAABQACBAkABQAAAAAAAQMFAAAABgcADwQAAAEPBQMIAAAABAABAA8DBQAAAAEAAAEEAA4CEwAABgAACgATBQAAAAAAAAAHDAAAAAsACgAAAwACAAAFAAUHBgADAAgAAAYAAAAEAAAFAAAAAAUAAAAAABAAAAACBAAAAAMAAAAEAAcADwAAAQAAAwgAAwABDwkAAgAGBAAEAAQKAAACDQAAAAAAAgAGBQIAAAMGBwAAAAAAAAIAAAAHDwAIAAAEAAAEAAAACQAHAAIAAAIAAAgAAAcAAAAAAQEAAAACCgEAAAAHAwkKAAAAAwAAAAAEAAELBQQECAAAAAAIBQAAAAEEBwIBBAAAAAAADgYLAAEDAwQLBQEBAwABAgAAAAABAAAAAAoABQECAAcBAA4FBgoAAAYIAAkFBwMDAQAAAQYGAAMAAAAJAAAEBwACAAAGCwEJAAAKAAACAwAABgUAAAAAAAQABQEAAAAJDAMEBAQAAgcABwQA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DAMABAEFAwcCCggAAQsAAAAFAgAAAAIABQAAAAQEBwQDCAIHAAMABQAOCgAAAQAABAUAAQAAAAAFAAcAAAABAAAAAQAAAAAAAAAAAgAHAAMGAwYIDQIFAAABAAABAAAADAkAAAADAAAAAAYAAAIAAwACAgMAAAIAAAsGAAYMAgUCAAAFAAUFAgAAAAABAAAAAAADAAAAAgAACwAAAAAACAAAAAAAAAAJAwkAAAcEAgEFAwAAAAAAAAICAgAAEQYAAAAICwAABAAACwAAAwgFAwAAAAoKAAMABwgAAAIABwAABQMAAAEAAAAAAAgAAAAAAAAAAAkAAwcAAAcDAAAAAA0ACQEMBwAAAAYCAgAAAAIADAQGBQIAAAAAAQoABQEEBAMEBgAABwAACAcDAAABBwADAAAAAAkAAAQABgMDCwQDAAAAAgYABQMAAQAABgAAAQkEAAAEAAAAAgEAAwACAAAAAAYBAAEACgcFABIPAAMAAAAAAAIFAwAABgcAAA0ABQEBAAUDAAEHCgADAQAAAQAAAAAAAQAFAAAAAAEAAQAAAAAAAAAAAAAAAQIIAAcAAQoADAAAAAEHAAMAAAAAAAAOAgYAAgQCAAQFAAQAAAADAAAABwMEAAUAAAYBAAcAAAQFAAIAAAYAAAYAAQsFAAIAAAIAAgAAAAAEBAADAwAAAAMGAAYACgEFCAAABwIABQAAAQYAAAQECgQAAQAEBAAAAQAACQIAAAAAAAAHAAsAAAABCAABAAACBwEAAQAAAAAGAAMAAAIAEgAA"}, {"idx": 1, "cls": 0, "box": [0.3281, 0.7031, 0.2656, 0.2656], "img_b64": "AAEAAAsAAwAMAQAABAAADQgAAgACAgABAAYHEgEABAABAgAAAAMACAEFAAAEAAMDAAYAAAwABAABAAACAAQABQAJAQQAAAAKAAAJBAAAAAMFAAQACAgFAAQFBAAAAAAAAAAFBAAAAAADBQAFAREGBQAAAAAEBgACAAQBBAAAAgAJAwcABQAECwEAAAQBCQAABwAAAAEBAAAJAAAICgAAAQAGAAgDAAAAAAkNAAQAAAYGBgAAAAgEAgAFAQAGBQAHCQAFAAAJAAsDAAAABgADAAMCAAYAAQAAAAgAAAAEAAcACgYDAAAADwQAAAAAAwAACAAAAAAAAAAABQADAAAIBwAGAAAABgwABgACAAAAAAAABQAAAAAAAxIAAAAACwAAAAAACAIMAwIEAAAAAAAAAAABAAAPAAUAAgAAAAAUCQAAAwAAAAAHAAUAAAAABQAEAgABBgILAAAGAAAADwAABQAIAgAAAAAIAQAMAAACAAICAAAAAAIAAwAAAgAECAAJAQAFBAAACwMHBg0HAAQAAAAFAAQAAAAAAAADAAAAAwQFAAAAAAAAAAADAAAKAAQCAAAIAAAKAAgAAgAIAAAACAAEBwMJCAECAAUECAkEAAAAAAAAAQoFCAACAgAACwAEAgAICgAAAAAAAAQHAAAAAAUACgAACwkAAAAABgABAwAKCw4AARAAAgAAAgEAAgAAAAIAAAAADwECAAACAAUAAAAAAAEAAQAAAAAAAQIHAgAAAAABAwAHCAgFAAAABAECAwQADwQABgYAAAcABAAKAAsAAAgAAQAKAwIBBgQAAAAABQQAAAACCgAACgACAQAAAAAAAgQAAAADAgAEAAEAAAUAAwAAAAAAAAAAAAQACggJAQEAAAUAAAQAAAoABQIAAgAJAAAFAwgBAwAABQAGAAAAAAAACggGAAYNAwAGAAULBAAAAAYFAAAAAAAJAAAAAQAAAQQBAAcAAwMABwABAAEEBAQAAwABBgAEAwYACwAEAAAHAAAAAQAAAAAABAAAAAAAAQEGAgIEAAcABAIEAQAACwMABAEABQgDDAACAgAAAAABAAAMAAABAAgHAAcAAgALBgAAAAAAAAAEAAAACAAHAAYABgEMAAAFCQcAAgAAAAIADAAADQAAAQAAAAIACQAOAAAHAAEAAAQGAAADCQABAQUCAgAADAAAAAMAAAQAAAIAAAAABAABAAAABAIAAgAABQAABgkACgEADQcAAAAAAAAAAAAEAAYAAgAABQMAAAALAAIABgYAAQAABggCAAEBBAIAAwUAAAAMBAAFAAADAAUIAAQCAAABAAMAAgQAAQMQAQIAAAICAAAAAAAAAAAACAUAAAQIAAAACgAHAAUAAAEAAAADAAAHAAAABAAJAAYAAAMAAgEKAAIEAQALAAYACAoAAAYHCQAAAAAIAAAGBggAAAIAAQAHAQAAAAQAAAAABwoEBQAAAAIADA0BAA4AAAIGAw0DCAAACQACDAwACAAAAAABBwEMAAAJBQACCAsCAwgEAQAAAAIAAAAAAAACBQoGBAUAAQAMAwMAAAAACgAAAAEFAAAFAAABAAEKAAIAAAcCABEAAAAIAAACAAEACwoAAwACBAEIBQcABgADAAQGBQAJAAAAAAgGBQ4KCAgMAwAAAAcAAAADCQAAEAQAAAAAAAABAAkDBQABAAUAAAAAAAAFAAgAAAADCQAAAAEAAQAACgAJAwAAAAAADgQAAAgCAAUAAAAIAAIDDgADAAADAAAAEAAECgAMAwAACwIHABIHAAsAAAAAAAIJBQAQAAQCAAMHAAAAAQABBwAGBgIAAgAAAAAAAAQCAAMAAgIAAAoKAgQAAAADCQICAgAAAgUBAAAJDAwBAAYBAAAAAAoKAAAKAAAAAAAABQAOAAgAAAACAwAAAAcAAAAAAAAABAQCAAAFAAcDAQAHBQMBAAABBAAABwEGAwAGAAAAAAAAAAEAAAAAAAUHAAAOBAAAAAQECwAFAAEAAAcFAAYBAAANAAADAwAAAAAAAAEGBgAAAAAABAAAAAACAAMAAAAEAAsAAAAABQgAAQAIAAAAAAAGAQMABQAACAABCgcAAgYBBwEEABAAAwAFAAAABAoBAAcHAAAAAAAKBAgDAAMAAAAFAAANAAQABwEAAQQAAAYEAAcAAAAACAAABwIMAQYAAgAFCQEABwQAAAcAAAAAAAsABAACAQABBQAAAAAAAAAAAAMHAAkAAAwABgABDA0ABAcDBQAIBQMAAAANAQoABAUDCgEFEQEAAAAAAAABAAAAAAYAAwABAAAHAAADAAAAEAAABAEMCgAADwAABgALBQUABQMACAUFAAwAAAMAAQUAAAkAAAEQBgAEBwkAAwAAAAAAAQMAAAUAAAABAwAECwQAAAAEABABBQADAwANAAAADQQAAAAACgAEBgAAAAIABAYAAAMAAggQAAACAAABAAAAAQACAAUAAAQAAgAGAwAGAAAAAgAAAAMDAAwABAkAAQAAAQAAAAMAAQACAAAEAAAAAAcACQgCAAEFAQAEAA4GBAAABwAACgUABAIKAQkAAAIACQAAAAAAAAULAAUHAwAFBwEAAAkCAAAAAAMEAAQABgAAAAAABAACBgMAAAAEBwAAAAACAAAABwAFAAIABQADDAAABQAAAAIAAAAABwAAAAAABAsAAgAABgYAAAQABggJAAACCQQBAAsEABAAAAABAAABAAkBAAABAAAFBQECCgAABAAEBgAAAAAJAQAACwIAAAAGBAACAAEJAAUAAAAAAgIABAAEAAEABQAAAAAAAAAAAAkAAAIAAgAAAgABAAYCAAoAAAAHAAYHAAMJAAsIBAoJAAYRAAAAAAIHAAAAAAEABQIDDQAAAAAKAQAABwQEAAAABQAAAAUUBAQAAAAKBwEADgAAAAAIAA0CAAICAAAGBAAFBgQAAAAGDQAABQUABgABCgAAAAAAAAADBAAIAAANAAAABQANAAEHDgEABAAGAAEFBAQAAAAABgQDAAAABQcEAAACAAAAAAAGAAYCAgYAAAAABAUGAAQABgcAAAACAAAKCQUAAAMAAAgACAIABwAJABAABAUAAAQDBAAABgAHBxAJBAAGBgAKCQADBgMAAAMAAAAAAAANAAMCAgAMAAMACQAEBwAEAAEGAAQAAAEAAgACAQAAAAAKAAIFBQIAAAABBQIAAAIBAAEAAAAAAAcGAAQABw0AAgAAAAoMAAYLAAIABAAHAQAAAgAABQAHBwADAAALCgAAAAAAAAACBQAABQAAAAADAAAAAQcADAAABgYEAAAAAwAAAwAAAwAAAAICAAAAAAgJDAMCBQoAAAACCwAFDQgDDgABAAIIAQMACAAJAAAAAgAAAAAEBAACAQAMCQAAAwICCgMGBgAHAAAAFQUAAAAJAAwABAAABAIAAgAAAgAAAAAAAAcAAAQAAgABAAAAAAgDAAcDAAAAAAIEAAMEAwkDBQAABQAHAAgAAgMMCgoAAAoIAAkEBgAACREAAAAAAAYABAAACwUEAAAGAAAABgoTAQYABQkCCQMJAAQAAAEAAAAAAAAAAgAAAAAQAgAAAAAHAAAAAAAAAAcAAAQABAAKAAEADQAFAQADBwABBQAAAAACAAIEAAEAAAAAAAAAAwUFBAYPDwACCwAAAwsKAA4AAAAACwYAAAsHAAMAAAAABQQHAgQKAAUAAAUDAQcAAAMICQ8AAgIKAAAOAQYGBQYAAAYLDAAAAAEFBQABAAAAAAACAwEBAwAAAAQFBwIDAAAAAAUAAAwBBAAAAAAGAwMFAQEICAAACAMBAgAKAAAAAAUGAAEHBAUGAAABAAALBwkEBwACAAAAAQMNAAQAAAADAAAAAAADAwEABwMFAAAFAAABAAUABgcADgAAAAEAAgAGAAAAAAUAAwMACQcABQIFAAAIBgQPBQAAAAAABwIABwcAAAAAAAAAAwIEAAgBAAQAAQQAAAUHAA0BDAcAAgABAQAIAAcDBQAECAAACQAAEAAAAAAAAA4AAgAEAAgAAAAEAAkAAgABDQMAAQAAAAAAAAAHAAAEBAACCAAABAAKCAAIAAkCCwMABgACCgIDBwAAAAADAAoCAAALCAAAAAAEBQAAAAADBwEMCAAAAAADBwAABwAADQAABAAABAIEAQAFAQAFCQAABgAAAwMFAAAAAAQIBggAAAAAAAAAAA4KBAAACQAGAAAABwYIAAAAAAAAAwABBAABBwAAAAAAFAwAAAAAAAIIAgAAAwAIAAEAAAAAAQAAAAAKAA0ABwIAAwcAAAUAAAAABQIAAgEABQcAAAECABEAAAkAAAAAAAAAAAAAAAAAAwAHAwAACAACBQEFBgAAAAABCwAAAgMGAAAGAQAAAgAAAwIEAAkJBwAABQkDAgAAAAEACgYACwAAAgAEAAoAAQwAAAAFBAACCAAAAgAAAAcDAAgHAwcABQEAAAAAAAULCgAGBgIAAAIAAAAAAwAAAwAFCQ8CAAEAAAAAAAAGAAQBBRADAAAAAAoABAADDAQABAsAAAAAAQAFAAAFAAAACAAFAgIGAAEAAAADAAAABgIAAAANAAQEAgABAQAAAAAAAAAABwAACgYAAAUAAQAEAAAAAAoGAAMAAgEHAAYAAAAHBQYJAAEAAAcABAAAAwQKAgAABwcDAAAAAgADCAAAAAAAAQYAEAoCAAAAAAgAAgAABQABAAAAAAMQAAYAAAAAAggEBAMAAQkAAgMECwkAAgAAAAAEAwAAEwAHAAIABAMAAAAAAAANBwQBAhMAAAACAAQEAAAAAAAAAAEABAAADwUAEAILAAAGAAEFAwAAAgIAAAAAAAYAAAcAAAAAAAQIAA0AAgMABQAAAAEEBxEEAAALAAACAQQIAAACAAkMAAAAAAAABgMABQcAAQAAAAAEAAAIABAEAAAABAMAAAAAAAAJAQIGAAUAAAAIAAAAAAACBwQBAAAAAQQABgAAAAAMAAcGBwQDAAQCCgAAAAMGAgUABAAAAAcAAgEAAAUMAAMABwAAAAUFAAMBAAAAAAEAAAEJEAELAAAAAAAEAAMFAgAAAgAEAgAICggBAAQACQQAAwYHAAIAAAEABQAABwAAAAAAAQsBAAUABQwAAAIBAAYABgACAAYFCQIIAAADAAAGAgoAAAAAAAAAAAMAAhEFBgAAAAACAgUAARQAAwQLCwICAAAAAAIAAAEAAAAEBwAAAAELBgAAAAEAAAAAAAQJAAAAAAAEAAAABgkAAAAAAAQGAAAAAAABAAAACAAMAAsAAAAEAAAAAAABAgAICAAFAAABAQAAAAIDAAAFBwkDAAAAAwsABwADAAAACwAAAAAFBQsGAAEAAAAABQkHAAAFAAAAAAAAAgsABgAAAgAAAAICAAAAAAIABAAFAgAAAAgGAgAEAQkAAAABAAkLAAwAAAAHAAAFAQACAAANBgAABQQAAAAAAQAAAAMAAwAAAAAAAAAABAkCAAABBQcAAAEOAAAAAAcHBwAAAQQAAAAJAQgAAAAKBwAAAQAGCAIGAQADAAAABAUJCQIIAAYAAAADCAIAAAYEAAAJAAAAAAAAAAQAAAcAAAAAAAAAAAAEBwAAAQAVAAAABQAAAgEJAAcIAAAABAAAAAMACQACDAEABAAAAAAAAwACAAMECgAADAICBQAAAAgFAA4JAAACAAAAAAkBBQAAAAkAAAAACAkAAAEDAAAAAAMMAAAABAAAAAAGAwIAAwQGAAUQAA0LAAAAAAEEAAMABAAIAgABAAAAAAAGAQMDAAQCAAABBQAAAAANAAAAAAMABwAAAAAAAAcIAAAFAAYGAAkEAAMDBAcEAAAHCQABAAIKAgsOBxADAAAHAgAAAAQAAAgAAgACAAAABAIOAAIOBAACCAYEAAEABAACAQgAAQEGAAANAAMAAAACAgAAAAENAAAAAAcACAABAAEIBQAEAAMAAAAAAAAAAA4ABwAAAAAAAAAAAgACAQcAAgAGAQAAAAAAAAEAAAEBAAAHAAAABgAMCQAECwMAAAAIAAAAAgAACQACAgAABQAAAAkAAQUJAQMAAAAAAAUDAAAJAAAACQkAAAIBBAAAAAAAAAALAAkIBwcCAAAAAAIDAAAEAAAAAAUABQgBAAIAAAUAAAYABQACBgYAAAgJAwAAAAgCAAAACAAAAwIIDwAEAQQGAAADBQMLDwMAARABBgAABAAEAAAABQYAAAEAAwMCBQABAAAAAgADAgAAAgABAAAAAAgAAAAAAAYCAAAICQAAAAgEAAABAAcFAAYDAAAABwYMAAADAAAAAAEAAAUAAwkAAwAHBgAAAAAABAcAAAAIBAMAAAAAAwQBAAkCCAoECQAAAwAAAAAIDgAACgEACQIACwgABAcAAAADAQUDAAIHBwAAAAAJAAAAAgADCgAAAwIEAAECAQAAAwAKAgADAAAEAAAMAwAAAQcJBQAICQAABwARAAAAAgIABAgGAAAGAAAAAAgCAwAIAAMIAAsAABEFAAIAAAADAwEAAwcMAAAAAAABAAsGCggAAAAOAAAABgACAQAAAwAABQsACwAMEwIAAAAAAgUEAAgAAAkBDwADAAAHBAEFAwsEBwIACgACCAAAAAAAAAMAAgAEAAAAAAEAAgwEAAAKAAYAAAAAAAAAAgUPAAADBAsECAoKAAoEAwAABAAABwAAAAMAAAEAAAAAAwAAAAQGDQAKBQAGBQAAAAcABQACAAAAAAUAAAEAAAAHAAAAAAAEDQcHAwAABwAAAAYBBQAAAAAAAAAAAAAGAAMHAA4ABQAAAAQAAAABBQUJAwAAAAAAAAUABgcLCwIAAwAAAAAEBgEAAAAACgAACAUGAAAAAAANBQMDAAcAAAUJBAAKAwAOBAUDAAYHDgMFCAACBgAAAAYAAAAAAA8MAAAFCQAEAAAKCwAGBAAHAAAGAQEACwABAAUBAAsDCAEAAAADAAAAAAMNAAAJAAAAAAQIAAEAAAcBBwMEAQIAAgAHDAAAAAAGAAUAAAAABAQIAwMAAAAABwAUAAMAAAADAgIFBwQEBQQFAAsOAAAABQUEBgAADQgBAQAAAAMAAAEAAAAAAQAAAAABAAAAAQEABAAAAAABAQAAAwADAQAAAAADAAIAAAMBAAAJAAkDAAAACAcAAAcLAAAAAQAEAAAABQIAAQEEBgsEAAAAAAAABQAEAwAFAAAAAAcAAAAAAAAEAwAACwAAAAMACwAAAAAKDwAFAAUCAAAAAAEAAAAAAAMJDQAAAQAACAQFAwAABAABCwICAAAKBQAGCwIBAAAAAAAGAQAPAAMJAAABDgAAABADBgAEAAkDAAQAAAQCCAIDAAMAAAMJAAAAAAsAAwAABAsKBgAABwEAAAUCAAkIAAAABgACAAEGCwAABQAFAwAEAAAAABMEBwAAAAABAAAAAAACBAEJAAMDDQkAAwAAAgcACQAAAgMDCAUAAQoACAkCAAMDAAkEBwAAAgAAAAAAAAcAAAAAAgAAAAMAAgIAAwIDAAkBAAAFAAESAwAACwAAAAAACAAEAAAAAAIAAAAGBwAAAQEJAQAJAAAAAwUACAAFAgACBwADAwIAAQAABgUAAAAAAAoAAwAJBgUADQAAAQADDgAACggAAgsFCQsABAUAAAMDCgAMAAACAAAABQYEAAkDAQQAAAQBAA0LAwAHAAAIDBAAAAQACgEABQQCAAAAAAABAAcABwAAAQAABAEABgUHAAQEBgEAAwANBQIMAAALAAAABwMAAQMAAAQAAgEBAAAAAAAAAQAAAAAEAAAABQABAAADAAkAAQAAAAAACgYEAAAABwAAAQUFAAAAAAcAAQYEAAAOCgAAAAAABAsAAwMACwoAAQMAAgAAAAUDAQAAAAEDAAAAAAAGAAUAAAkGAAEAAgAPCAAKAwAFAAoAAAAAAAAOAAoAAAAAAAUAAwAAAgAFAwAAAAAABAUNAgYABQAHAAACCQADAAAGAAsAAA4CAAIAAAAAAAAAAAUABwAHAQAACgAAAAQABQAAAwMHAwwAAgAKAAAAAAYJAAAFAAAIBgIBBwUAAwsABggAAgAABQkAAAAIAQQAAgEFBgAECg0ACAQFCwUAAAAAAwAGCQAJAAAABgYAAAAJCgAAAAAAAQAAAAUHAAAAAA0AAgAAAAIABQUAAAAAAAADAAcADAAABAMAAgACBggAAAkEAAAFDAENAAAFAgACAAAIAAkAAAANAAMAAAACAA4AAAAABgAHAwAAAgAOAgAACgUHBwAABAAEBgECCgAAAAIACQYFCQwDAwAAAAYIAAAMAwAIAgAEAQAAAAAAAQAAAQsLAAAAAAAFAAAADgABAgAACAAGAQAGBAkACgAACQAABAYAAAoAAAQHAQEAAQAAAAAAAQUABAAFAAAKAQEAAAAPBAMAAAMAAAUAAQQGAAAAAQACAAkACAAHAAAABQABAAAAAAMAFgAEBAMAAAUAAAIBAAIICQAFAAUABwMEAgADAAABAAYECAAAAgAAAAoABQAEAAAABgAFAAAFAAADCQAAAAAAAAAAAAICAAAAAAMAAAAAAA0FAAIABAUECAAEAAAEAAQCBAAAAAIABhAGBwAAAAAAAwAAAAAAAQAAAQADAAkABQIDAAAAAAABAAAAAAACAAAABAQAAAgCAAEAAAABAwADAAAIAAAGAAQABQcAAAAAAAAGAgAACwsABQAABQAACAABAgAKBxEHDgAFBAsDCQQJAAAAAAAEAAAAAAAEBAAFBAIBCAAAAAACAQAABAYCAAEGAAADAQkIAAUACQAACAAAAQAAAAgKAAQAAAADAAMKBQMIAAAEAAYAAAAAAAAAAAUABAAEAQcKBAAAAAAAAAgMAgAADwsHAA0AAAUAAAEAAAcJAAAACQIECAADAAcHAAIBAAAIAAkAAAEAAAAAAAgBAAYEAAIAAQYAAAAGEAAHAAAEAAAAAAADAAAAAAAAAQUGAAAAAAYHAAAFAAQCBAAFAAAIAAAAAgAEAAsAAAABBwgAAgAAAAAABQAABQAKAAkAAAAAAQMABgAAAAAADQoGAwYACAIAAAkKAwcAAwAAAwAOBgkAAgsFAAUECAAEAgICBgEDAgAEAwUABgAKBwAKAgUDAAYACQAGAAQFCQAAAAgNBwAAAAUAAwMAAAcACAAAAAAAAAIEBAAAAgMAAwAAAAAABgEAAgIFBQAAAAAEAAAADAEAAAAJAAACAwADBAYADAAAAAACAAEBBQAAAAAHBAULAAQIBQAAAgIEBAAAAAkLBQAAAAAHDQkBAgYAAAABAAIACwAAAAAAAAUBAAAAAQQGBwEIBwQAAAAJAA0ACAQFAAAGBgAAAAAEBg0DCAAJAAAEAAAAAAACAAcAAAADAAkAAQIDAA0ACAABAgQABgAAAAAHAAYEBwAAAwkACAAIAwAHAAEBCQAKAAQAAAAGAQAACQAIAAAIBwAFAAAAAAAAAAAAAQgDCQAHAgQJCQECAAAABgAAAQEAAAYAAQkABQAADgAAAQMAAwoKAAAAAAgABQABBQAHAAMABAAIAAAPAgAAAAMAAAAAAAUADAUG2tbM0cnc1dbKytjS3tzTBAADAAwAAAAABQAAAAAEDAAACAAHAAEAAAAAAAAFBgQAAAAOEAEAAgcAAAUEAQAABwADAAAEBgYGBgAHBQACAAMBCQAIAQAAAAAHCAAAAAAAAAIEBQUBAwAAAgAAAQABAAIHAAICAAAAAAELAAABAQAAAAAHAAAAAAEIAAAKAAIAAwUAAAABBggKAAYAAAAAAAYAAAcCAAAAAAAHAAoAAwkAAAAHAAAAAAAD2tbX09/M28jL0tDN2cbW1tDZ2dvM3NTK18jHBwcJAAUFAQACBAAAAAMLAA4AAAMAAAAAAAAAAAEHAAkDAAUHCAAAAgMAAgEEBQAAAAEAAAADCAABCwoMAAAACAEABAULCAAACwAAAAgAAAECAAAAAAAEAAEAAAIABwQAAAYAAAALDgsAAQYEAAYDAAABAAEAAwwDBAAFBAIDAAEEAA0EAgoADgAAAAYCCAAAAAAIAAAFAAALAAUBCgQD0NLT3NXPzdTN4NXP2tfK1dTO1NrJ0uTJ0tvH2cXJ1OrM1tjM08/ZAAAPAAcMAAAIAQACCQAAAgAABQQCBgACBgQAAAEABgUACAAGAQAHAQAKAAIHCwACAAEAAAcAAgkAAAADAgAAAAMBAAAAAwABABIFAAAAAAMLCgAAAwAGCgABAgMACQAAAAAHCgAJAAEAAwMAAgAABwAFAAACAAIEBwAABQACAQwAAAAFAAAEAwEFBwABBgMAAAAAAAkAAAAAy83H1NzV2NPJztHU4dPR1tjR3N3P0MzUz87K1dnN2dXJ2t/H287GAAACBgAAAwcIAAAAAAIGAwAAAAELAAEACAcHAAADBQgCAAEDAAYCAAgEAAADBwACAAQAAAQDAAAGAAAAAAUDBgAAAAAAAgAABgQEAAMCCQAADAAABwAADAAFAgICBwAAAwACAgAAAwAAAAEADAAFAAkAAAABAAEEAAcAAAAAAAwBAAEDAAAHDAAAAQAHBQgAAAAABwAN2cbb19vKztPWys/H2tvK1szTyc/M1ePR093W19LdzdfO09TI0dPH2tfJ0NLEAAACBgMFAAMAAAUAAAAAAAkAAAUAAAMAAAAKCQAABgAAAQAGCQAAAAQAAAACBQAAAAIKAAQLAAAECQACBQAAFAAFAAABAAEFBwAFAAAAAAAAAAAABAoIAAABAAQACBAADwAAAgkLAAAAAAAAAAAACAAAAAkBCQYAAAANAAQAAAsADAABBQAIAAADAA4AAAABAAAH08rN1svKydHB1MbAz9PK1dHL09POztjL2srDyt7bxdDO3N3O2M/W1d3L19HRBAAAAQUAAAACAgADBQAAAAAMAgAAAAgABwMAAAsAAgALDgAJAAcMAAYAAwgBAQAJCAABAQYAAAAAAgAMAAcACQcAAAYAAAIACAcHAgEDAQQAAAIAAAAKAAEBAAAAAAAAAQAGBQABAAQEBQADAAsAAAAFAAUAAAwACAAAAAAPBAEEAAAFAAIHAwAGAwUAAAAG2s7K2dfD2NnP0tTV2dTHzs3M19PL3NbIydvO3tzN38TKzdDO2N3N3cvP2tPO1MzU1szNBQAAAAAKAAIBAgAHCQAGAgUAAAAABQAFBwMAAAECAwAAAAAAAAANBQMAAAYABgAEAA0AAAAGBAAKAAAABgAKBAEABgMPAwAAAQAAAAAAAAADAAAAAAoEAAAAAAUJAAQBAgIAAQAFAAAGAAADAAAAAgMEAAAAAAQGAAkHAQAGAAsECAACDgAACgMBAAUI3NbU1NfP6t7L3NHV2dTO2tvEzM3J0NnM3dfH0cjK1N/R2NLN1tnM09rM3uTW2Nm90tTSAAAIBAIABA4AAwoAAAAAAw0ABAEAAQQABgYCBQADAAAAAAAABwAAAgYBAA0BAAAFAAAGAgYAAAMFDgwEAAABAAAAAAAAAAUAAAABAQcADwAADQQAAAAABQAAAAMHAgAABwQAAAABAAAACgAFBwMCAAABAwAJAAAACQAHCggEAAADAAcBCgAAAAAHAAAH3tDP2c3RxtrZ29nS0dPS2NbJ2cvW0N7L29XWz93Q1tfP3tzR29PS4tfQ08nK2dHP2snMAwYHAwQCAwIYAAAEAAQAAAAFAQQAAgAAAAAIAgEAAg0FBgAAAgAAAAACAAADAwMBAAACAAIAAAYHAAAAAAICAAYDAAEEAAAAAAAAAAMAAAAABAkJBAAEAAAFAQwGDwACAAAAAAAAAAAFAgEAAggABgMAAAgECQAAAwABAwADAAgDBAAADAACAAAJAAAH2NjT48zK183L2dPXz83b19DX09nV0tPM18zL09HV19fO2t3J1MnN2NfR2tfQ0dHK1dm/AAAJBgEAAwAAAAgAAwMBAAAABgEABQACAAAAAgAAAAQAAAAAAAUAAwAABwAAAAcDAQAEAAQBAAQABwICAAAAAgAHAAADAQAIAAACAAAJBggABAAAAQAFBQEEAAAAAAAABQAABwIDBgAKAAgKBwIAAAUCAgAAAAUHBAUNAAMABgAAAQgAAgAAAAAAAAYA5NnJ09nK1M7O1uHL0NfR1tnIyM3T3tLJ0snM1dvSy9vQzt3Q1t7Ly9Pf2tLR09XL4dHOAAYCBAADAQADAAIEAAABCQAAAAAABgAAAAcFBgASAA4ABAkAAAAOAAQBAAIAAAAAAAAFAg4MBgAABQUFAAsAAAAABwAECQIFCwYGAAAKBAQACAIAAwABBAAIAgAAAAEACQAAAAAACwECAAIIABECAAEAAAAAAAIAEQAADQAAAAAAAQ8AAAAAAAAIAAACAgAA3NHD2drH1NrDzNnVyNHL1NLL1dXS2dLKytLRyNfJz8/N1NjS2tvK19PF0trIAAAFCQAAAAMAAgQEAgAIAAAADgAAAQEAAwAIDQAAAAMAAwAMAAAAAAIAAAAKAAACAwABBgsABQAABQAAAQAAAAMAAAAOABEAAAQAAAAABAEDAAkAAgIAAAAAAAABCgAABAEABAAHAAIIAAAEAAMAAgIAAAAAAAAAAAUBAAAAAAEAAAABAAIGAgcADgAAAwMABgICzMzV29jO0snEy9fR0NXK19PU29Hc18/O1dXU0c/C0c/X2d7L4svM2srH4dfJDAACAAAACxIABg0GAAAADwUAAAAMBQcACgMECgEHAAAAAAMECAMAAAIBCAAKDgoAAAAAAAgKAAAAAAUCBQADAAAABQgBAAEAAAIHAAQAAgwAAAABAwcAAwcIAAALAAABAAEACwEAAAAAAAABAgABAAAAAgIDAQMQAA8JBwMCAAIAAAcHBwkAAAUABA0EAAAOAAIBAAAK1c7K1tLIztzH1N/R2d/V1tnNztDK2M3M09vF19LT29jS08/W0s/UAAgBBwUABQAEAAMFCwMJAAAAAAAIAAAFAAcACAAACgABAAAGBgAAAAAABQACAAAAAAYLAgUAAAAAAAADAAABAQYABgADAAAAAgAAAAAJAAABAAAABAkEAAAAAAIKAAACAgsCAAAEAAEACAAAAAUCCgAAAAEKDAUBAAYKBQAAAAAAAAACAAIDBAQBAAACCggAAAkDAAANAgMA0NTK0NvF0tPS0Nna1dDS1tfJ19rS0MzO3cy/2s7R1uja2NnRz9vAAwAFAAAAAAIAAAMFAAAAAgAAAAADAAAAAgMABhgMDAEAAgcAAAAEAQAAAAANDQIAAAAHAQADBgAAAAsGAAABAAMAAAEIABIMBwAABgQAAAAAAgAAAQMAAAAHAAAAAAkAAQAAAAAAAwAABwEBAAADAAAABAkGAAACBgAACQAAAAEAAAAOAAICAgQHAAYCAQEAAAgAAAAMAgAAAAEAAAIF1NXDz97QyNPM2dbP0djTx9jM2OnH19DFyc7VAA0AAAAAAwAAAAAEAAABCQQDAAAAAAgGAAEAAAEAAgAEAAAACQIECAAAAAAHAAsACgQABAYCAAcNAAAHAQAABAAABgQAAAUAAAQAAwAABwQDAAAACQAFAAACAwsAAgADAAAAAwUAAAACAAAAAAABAAcABggAAQAAAQAACQQAAgACAQAAAAAECAAAAgAABwACBRQCBgsAAAAEAgAJAQEAAAAAAggAAAAAAAAA1dXLy9nQ2NXN3dXNz8/QAQAGAAAAAwAAAAAAAwYBAAEAAAgHAwAEAAEABgAADwAACA0ACAsFBAECAAAAAAgAAAcAAAADBAcAAA4AAAYACgEAAAMAAAAGBQYABwIMAAIABwAHAAAABAEAAQMDAAABAAABAAIAAAAAAAMDAAAAAgkCAAAGAAAAAAAAAAQKAAQIBgAAAAANAAUAAQAAAAAAAwAABQUGAAAABAcJAwAAAAEAAAEAAAgBAAAAAAEAAAAAAAIAAAAIAAECDAEBAAAAAAAAAwAADgIAAQAGAAwAAgAPAAEABAcAAAAAAQEAAAAABgIDAAACAAcEAAAABAcAAAAGAAAHAAAEBwAAAAcAAAAFAgAAAAAAAQAAAAkAAAUAAAAGCgUHBAACAAALAgQCBQYACgABBgAAAAQAAAEIBgMCAAYMAwAAAgcABQAAABEAAAQBAAAIAAYFAAAJAAcOBwMDAAoAAAAACAkOAAAABQsJCAgAAwAABAAJAAAFBwAAAAEKAw0AEQABAgcJCAAAAAAAAAAAAAYJBQAAAgAAAAADBgcAAgUDDQUGCgAAAAAAAAAAEwcAAAAAAAoDAAABAAAHAAAAAAQAAAYFBgIAAwQABgkEAgIABwEAAQUADAECAAABAAAAEAAABgIAAAECAAAABQAACwEAAAAGAgACAA0ABAAACgIHAQIJDwAAAAYACQAAAA4DAAAAAAIEAAAABAYAAAEAAAQAAgADAgkDAAQCBA4EDgQAAAoAAAcAAAAKCQAAAAAAAAADAAAAAAARAgMADQAIAAUCAAQABgIAAAMABQIAAAABAgUBBgAFAgAAAAgAAAEFAAAFDwAEBwEABgABBAAJAAEAAgAABAIAAAAAAAsBAAAJCQAADwAAAAAGAAACCwABAwgAAAAGBQQOAA0IAAATAAADAAAAAAQAAAQAAAADAAgACwIFAgMAAAAHAAIBAwUBBwAAAAEAAAMHAgEDAAsABQAAAAIICgAHAAABAAAAAAMABQAAAAAAAAAIAAAAAAIBAAIAAAAAAAcNDAAHAAAEAwAAAQIAAAAABAAGAAgCBgoJAAQGAwwJAgAABQAAAAAQAAIABAcABgAAAAAAAgAEBQAAAAMKAAQAAAAAAAAIAA0AAAsEAAMHBgADAAsIAAIDAA8GAQwBAwAAAwAEAAUAAAAACwAAAAQAAwQBAAAABwAAAQAQAAAEAAAEBAAKAwAAAAADCAAABgEDAAIDCgEABgQGAAQAAAAFAQAIDAANAAkAAAADAAcFCAMDAAgCAAAKBwAGBwMLAAAKCAARBAkACAAACgYAAAUBAAUFAQIABQAAAAsAAQUDAAMBAAAHAAAAAAwAAgAAAAAAAgAAAAALBQAPBQAKAQIABQsAAAEDAgAABwABCQ4DEAkAAgAAAAAABwAEAAABAQIGAAAAAAEKAAADAAAECgwAAAUAAQYGAAAAAAUHAAAGAAAAAAAADAADAAILBQMAAAAECQMAAAAACwcAAAABAAIAAgABBAAAAAAFAwgJAQUFAA4AAAACAQYACAsABQMAAgAADQgIAAgAAAAAAwMAAAALAAcHBQAJAAMDBQAIAAADBgAAAAUAAAMAAAAADwoVAAACAQAAAAAAAAAABAAAAQABDAIAAAUGAAAAABIAAAgJAAYAAQAKAgYCBwIACg0FAAAAAAAJAAAAAAgHAAEFAAAAAwMHAgAACwAAAwIBAAAABQUAAAAABwACAAADAwAFBAEGAAAABwAAAAwIAAAAAwADAAAEAAADAAACAAAHBAgAAwsAAAUAAgABAAAEAAAGAAAIAAAAAAACAAUEBAIAAAsDAQQBAAAAAAkAAwABAgAFAAAAAQADAAIFBgAEAAAAAAAABQACAAABAAAABQYMAAEAAAQACgQACwAEAAABDgAFAAIFAwAAAAsAAwAABgADAAAAAgkAAAAEAAAAAAACAwAAAAcAAwAEBQAAAAQAAQAAAAMGAAAAAAkBCAADAAMIBAAAAAAADAAACgEAAwMAAwQLAAYDAAQFAgMHCgADAAUAAQUIAwABBAAAAgsMAwAAAAMAAAADAAAAAAANAAAAAQMGAAAAAAkAAAIIBAAGAAIAAAAABwAAAgAAAAEKCwAEBgEHAAQBAAAAAAAAAAYABQAACAgAAAAAAAcHAAcABAAAAAAAAAYCAAgADQAAAAAHBAoAAAAAAAcAAAMCAQoAAwgBCgAABAAJAAAHCwAMAAALBQQABQAAAAAAAAsABgQAAwAAAAAAAAQHBAcIAAACAgAGAAUAAA4AAAAHAAQAAAAAAgADBQwDAAAAAAUAAAwBAAADAAUAAAADAAAAAwIAAwEAAQAAAAYAAQYABgAAAgAOAQAADQUBBAABAAUABQEAAAcDBQAADwgFAQcBBgcDDAAKBQAAAQMAAwAAAgMACwAAAAAFAAAAAAAAAwgAAAMAAAACAAAAAAAHCwEGBAUEAAUAAAAIAAQDCgIAAAAEAQAAAwAAAAEAAAAAAAEEBQAQBAIAAQACAQkJAAEDCQUAAwAAAwAAAAQGBQAKAAUCAgAAAwkEAAAAAAkBDQIACAoHAAMJDQADAAAAAQkAAAkAAAMAAAAJBgAAAwIECwAACAEFBAALABACDgACDAAABQAAAAABAAADBgAAAAAAAAAEBwcAAAMABQkFAAAABQAAAAEABQMAAAAIAAMIAAAAAAAAAAAAAAsEAAAEAAoABAIABQkCBAAAAAgABwcA"}, {"idx": 3, "cls": 1, "box": [0.5312, 0.3281, 0.3125, 0.3125], "img_b64": "CAACAAQCAQQABgAFAAULAAAGAAYABQMCAAQAAAAAAAAHAAgABAQIAAAAAwcAAAMAAAAJAAAGAAADAAAAAAAFAAQDCgIABgkAAAMAAAAGAAABDQAAAwYAAA0EAQgIAAABAAEAAAAAAAAGBQAFAQgCAAAACQcAAAAACAACBAAFAAABAAAAAAADAAoAAAAEAwAEBQEDAwAAAQAAAAAACQAAAAYAAQAAAQAADwoDBAADAwsJBwoAAAAAAxAAAAABAwUAAgALAAcHAwsAAAUFBAIABgABAAAABQUECQAAAwACAAAAAAAABgkAAAQAAAAACQAAAAAAAAYABQACAwAKAAAAAAUABwYAAAAACwAAAAwNAQoFAAwCAAMDABIAAAAABAUEAAAAAAAKAgAAAAAAAAQJAAALAAAAAAAEAAAAAAAACAgBCQYJAAACBggHCAANAAgAAAAKAwAAAAICAgEAAAAAAQMIAAILAQsAAAAAAAAAAgEAAAAABAQDBwAAAAAAAAAAAAcAAgYAAAAAAAAHAAAAAAYFCAAABgAABwAAAQAABQIBAAAAAAoCBwcAAAACAAAAAAAAAwAAAAMEEQAAAAUABwIAAAkAAAAIAAUABAsAAAQABwUABgAAAAUEDQkAAAgJAAMAAAAAAAgOAgMACQgAAwMGDAADBwMJAAAFAQIJBwAHAwAJAAAAAAAAAAADBQAMAAAAAAoAAAMBAAYDAAAAAAADAAAABQAABAAKAQkFAAAAAAACAAMCAQMAAAAAAwcAAAAAAwAAAAYAAwAAAAIACAMJAgcCAAABCAAKBwcKAAUFAAAAAAAIAAoAAgACCwAKAAULBQADAAwAAAAJAAUABQQAAgUAAAMIAQAAAgAAAAAIBgAEBQABAwAEAAAAAwkAAAAJAAIFDgAHBgQAAAUSAAAJAAAAAwAAAwAAAAcIAAoNAAQAAAIBAgACAAABBAAACAgBAAEABAADAAAFBgUAAAADAgAHAAAHAwADAAMCCA8LAQAJBgMAAAYBAAAABAAFAQAAAAUAAAcHAAIAAAMAAAABAAALAQAEBwADAAALAAAEAAAEAAYAAAAAAAEAAQABCAwACQAAAAAAAgADAQAAAwYBAAAAAgAABQACAgYOAAACBAoAAAAAAAUAAgAAAwAGAAQACQgBAAYAAAABAAEAAAAABgAAAAAABgMAAAsEAAIGAAAJAAAAAgIAAAcHAwAFCAQAAAABAAoKBQIDAAYAAAMABgAFAQ8ACgABAAkBCQYHAAgAAAAEBwYBAQAAAgQACAAMAQgDBAQAAgAEAQABAAAAAAMAAAAGBAMGBAMAAAEGAAUAAAQECAAAAAcAAAAJAAAABgAAAwAAAgcAAAQAAgIABgACAgwHAAsFCAACAgkAAgMLAAAKBgAABwwOAAUEBgAAAAADAAAEAAAAAwAAAAADAAEABwMAAAAAAAQAAQAAAAAMAAAGAAAAAAYAAwADAAAGAAoACQ8AAgAEAAAEAAAAAAANBggAAQwACAYABAYACQAFBQAAAAAABAMAAAAABwEHAAAAAAwBAQAAAAAAAwABBQMABgMAAwAACgAAAAcFAAwBCAIIBQoGAAsFAAAAAQMCAAABAwQABAUCBQwDAAAABwYHAQAAAAAABQMAAAEDAAAIAAADAAAACQAACgAFCwABAAAAAAQAAwYABQYEBAAEAAAAAAAFAAQEAgACBQAAAAAHAAAAAAADAAAICQAAAAAAAAAAAAQAAgAAAAYIAAAAAAEDAAAAAAUABhABAAAQBQAAAQAAAAAAAwcHAAIABgAAAAAABwYAAAAAAAAAAgIDAAAAAAACAwQKAAADEQAAAAAAAAAEAAcAAAgAAAAEAAEAAAAIAAAAAAADAAAAAAAFAQIHBAYAAgsOAAMEAAEABgQABgMIAQAEAAIDBgAAAQAHAAMAAAAAAAAFAAAIAAACAwAAAwAADwAAAwAABQoAAAACAAAGAgcAAQoAAAEBAgAAAAABAAALAAoECgACAAMCAAAACwwBAAAAAAIJAAwCAwAQAwAIAAYDAAEAAAAAAAACAAAAAAAAAAABAAAAAAEHAAoAAAAAAAMAAAAAAAkJAAUCBgUAAAAABQQDAQAABAAAAAMABQEAAAABAQAAAgQFAAAABwUCBAAEBgQDAAAAAAAKBwAAAAYAAAAAAAgAAAAAAwUAAAYAAAAAAAACAgYADAEAAAAAAAADAAAAAAIAAAwAAAABBwAFAAAAAAAACQAABwAACgAFAgAGAAAACgAABAgABgACBQACAAEJAAUDAAAAAgACBgAAAAAABQADAAAAAAUBAAAAAAAMAwACAAAAAAABCQkAAAQAAAoAAAMDABADAAAAAAAABAYBAAAABgACAAABBQUABgAHAAAAAAEABwsAAwcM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jpSsmIqyhZqllJirm4yvnpiqj5C0kZuklZupjpuyj6CZi5KhlpOykpGrkaKqjqCzmJijAAAAAgAAAAAIAAAAAAAAAAANCwAABQAAAwAAAAAABwAAAAQAAAAAAAEABAACAAkDAAUGAAAABgQABAACAAAAAAAHBgIEAAAAAAADAAoBAgAAAAADAAAGDwcABgAAAAAAAQMABAABCgAFBgUABgIABQAGAQMGAAMAAAcDAAIABAgDl5emjZSnk4uwiY+skqCjlpSkkJWsmI+vmZiilpyrh5ewk5izm5WrjI+qjJaol5qhj5yomKGqm5qgnI+rkJqeAgALAAUAAQAIAA8ACwYAAAIGAQ8ADQAACQEABQAABQsAAAMHAAUAAAcAAAABAgMCAAIAAAAADAIACQABAwoAAAIAAAIAAAAFBgkGAQAHAAQCBwAFAAAAAQYOAAUCAAAQBQQAAAAABAAAAgAAAAAAAAwGAwsDAAAFAAQAAwQABwMEkJyvjZyrlJiim5OklaGxnJuwlp2poZ2uj56koJWrjZeglo6klpiflZOmkpK4l4uelJqemJqukZabm5Wui42rBAYKCwAABAQADwAABgUPAAACAwADAAMJAAAKBwAGAgAADAAABxIEAAECBQIAAAAAAwAAAAIBAAUFAwEEBAUADgAIAAsLAAAGAAsAAAoHAAAMAAAAAAwAAAAABwAABQAAAAMABQMAAAAAAAUAAgAAAAABAAMGAAAADwAODgwBAAQAkKChn42zjpeumJehlqWmn5yyiomvl46umZeylJuxl5Cik5emj46ll5yslJaokqKTkaGqm5uziZasj56gmpayAAIBAAAHAQQIEgADAAQFAAIECAAAAQABAwAADwoABgADAAACBwUAAAAPAA4AAAUNBwAAAAAAAwAABwkHBgADBAAABQAAAQUADwAAAgMAAAAABwQAAAAEAw4FAAABAAAFAAAAAgMAAgYAAAYEAAgABQIHAAAAAgYAAwgAAAAGAAUCkJeojaKuj5eziZWxk5K3iZ2ij5eniZSij5eik5WhmZWwkZikjpyoqZmpg5KvlZqsm5efk5+smJOfi5qnmJCnBwMGCgADAgAHAAoBAAABAAIACgAGAAAIAAAAAAAABgYOAAABAAIAAAwAAQAIBQAEAwUACgMEAAUDAAENBAABAAYACgAGBQAAAAABAAACAAAABQYNAwAIAAAAAQcAAAAAAQAFAQAAAAABAAATAgAAAAMACgcAAAAAAAAACAUAAQoAkpiolZ6rjpqmm5qekpWqkJmympGklp6kkpmplpyilZOgipGroJmejJCtnpWvmZaliZ6qnpaskZS2kpCki5+sBAAIBgAACQAFBgkBBwAAAAAAAAUDAAADAAAAAAcAAgAAAAABAAYGAAABAAADCQABBwYAAAAKAAYAAAEAAAkABAQABwALAAQDAAgAAAAAAAYHAgMAAAAFAAkACgAAAAwAAwADAAQHAAcABQAEAAABAAAAAAUAAAELBwcAAwYCAAAAl5qrjYmzjZm1h5Oyi5mmi4+nkZaunpWtkJWwmJytlpqpopuqk5awhpqljpCukZmgpYuqkZmrjJmxlpKliJeiAQABBgAAAwAAAwYBAAYGAAEECQgIAgYIAQAAAQAABQQAAAMBAAABAAAAAAEDBgYFAAAAAAAAAAAAAwAACQkABAAAAAAUBwAAAwMAAQAOCAAABAAEAAAAAAAFAAsAAAAAAAAABAUGBQwAAAYDAAANCgoAAgAAAAALBQAAAgUABwABl5qnmY+rkJ2vkZSpj5mtjJymlaStpJOjl5Wok4ukmqewoI+tkJimjZenjYyqkp+mkqGplJask5auj5OulZurAAABAAoDAAEAAAAAAwwBAAcBCAAAAgABBgEEAAcCAAAAAAYCAAMDAAAHAAAAAAIABwAACQAAAAAEAAAAAgAIAAcABQMAAAEAAgsIAQcIAA4AAAAAAgAAAAAABAANBAAABQAABAQGAAEAAAADCgUAAAYABQAAAgAGBQAAAAkEAAABj46sm5GwjJmsjZOjlJahlJSsiJSulYqym5mojqCkl5atl5azlp+qlZehipGljKCyi6Gmk42nmp2wjpywlZWjAAgEAAACBQACAAAFAwAIAAcDAQYGAAgACwgEDQQABAAACQAABAADAAAABgAAAAMAAgAAAQACAAYGBwECAAAABgAEAAAAAQMCAAAACgUDBgYAAAUBAAYGAAAAAAAACgsAAAcBAAIAAAQJBgACDwAGAAAFAAAABAEAAAQAAAQDAAkCAQAAAAAAAAUABQcGAAsDAgAAAAAIAAgDAAAOAAQACQAAAgAAAAAAAgABAgAAAQACCwIKAAMQCwAHBQADAAAAAAgAAAkBAhAAAAALAwgBDAMAAAsAAAEACwABAAACAAIACwMAAAIDAAIAAAMAAAkGAAAAAAEDAAAEBAAABQABAAABAAAGAAEECgACAAIAAAcHAAYCBQABCAQBAAEBAwANAAAAAAAAABEAAAAAAAAACQMAAAACAAMABwAADQwCAAwAABAAAAACAAgAAAMFCAAAAgMIAAYABAIACAECDgABAwsAAAAEABAAAAAFBAALBgAEAQAAAAAAAAAFBwoAAQcDAAMAAAAAAAMLAAAAAQIAAgMAAQADAAAEAgcAAgMHAgoABAgAAAAAAAAAAAABAAEAAwIAAAQEAgMGAgAAAwcAAQAAAAAAAAAMAAIGAAAABQEABgMIAwAHBAgAAAkAAAAKAwABAAAAAAAACAACCQgABQIAAAAAAAAAAAUAAAAAAAUAAAABAAAAAAsAAAkACAcAAAcFAAMAAAADBQADAAoAAAAAAAAAAgAAAAAAAwAABwAEAAAACQAACwAAAAAFBAAAAA0AAAAAAgkABwAFAAAAAAQABgMMAAAAAQAAAAwACgAAAQIAAAwACQAABwAAAAcAAAAAAQABAwUAAAAHAAMOAAAAAAAAAAAAAAsBAAAAAAACAAUFAgIBCQYAAAMDAAAAAAkGAAcFAQsABQMAAAEKAAMAAAsAAAAKAAAHAgAICQAEAAAECAAIAAQKAAcAAAABAAUIAAAAAQACAQALCgAABggFAAYAAAIEAwIDAAAACAQDAAAHBwAEAAMABgAJAAAAEgAKAwACAAAEAAAHAAYACQYAAg4AAAIFBwAAAgAADQACAAgAAAoAAAUEBAAGAAQGAAQAAAAICAcACQAAAAAACAAGAAQIAAcAAgAIBAAAAwAAAAAAAgAAAgcGDAAABgAEAAcLEQAAAgsDBAAJAAAACgUGBwQGAgAAAgMAAAEGAwIAAAAGAwcNAAAKAgAAEAAAAAYBAAAAAAMAAQAIAAMAAQAKAAAAAAUAAAcAAQAFAAYABgAAAQAAAAAAAAQAAwAABQUAAgAAAwgNAAALBwAABwcPAQQAAAEMAwAAAAEAAAMBAAQCAAAHBAAAAAADAAUJBAICAAAGBAAEAAkEAAMABwECAAACAAAHAAsCAwAJBQAFAQADAAAEBQQAAwAIAAMBAAMCAAQCAAAIAAIFAAcCDAkHAwsAAAAKAAMAAwAAAAAABwYAAAABAAEBCgAGAA0BAQAAAAAAAggAAQgBAAIABAQCAAoAAAYJAAgAAAMHAAcCAAQHAAoAAAAAAAYIAAAAAAYNAwAACAQJAgYCAAYAAAAAAAMAAAEAAAAAAgAAAAYAAAASBgoADgMACAUAAAEGAAUGBgAEBAUAAQACAAADAAIAAAcCAwAFAAAAAwICAAAAAAUCAgUFAAAAAAoFAAYDABAAAAsAAAkAAAAFAAAABAQACAAPBAAGCRAEAAMEAAAAAAIAAAAGAAESAwUAAAEACwAEBQAAAAAJAAEAAAAABQcAAAMGAAgEAgAABQAFAAkABAAFBQUAAAoABQUPBQAIAAAADAgAAAcAAAwADQ0AAwQCDAAAAwAAAAAAAAAGDAYABQMHBQMHAAEHCQAABQAAAQAAAAAAAAACAQAFCwgAAAAABwMFCAIAAAAAAAAAAAAAAAAHAAkACAUAAAAAAAACAQAEAQACAAAHBAYBAAIJDQAAAAAAAwAHAAIAAAYACgAAAQAIAAABAgAAAAQABQAJEAgAAAQCAAMGBAcAAAAAAAgGAAgVAAABBAcPAAYHAAAAAAADAAYDBQACAAACAQEAAAAEAAcABQADAAEKAAsEAAAACQUBAAAAAwADAAACAAAJDAkHBwICAAAKBwAAAAIABQAABAABAwMDAAQAAAcIAAQEAAAHBwcFAAUABwsFAAoAAAMGAAAABAcGAAQACQAAAAQMAAAAAAoABAAABQAHBAMDAAAABgoAAgAAAAAAAwAECQAPABUBAAAAAAYAAAADBwgAAAADBgAACgEAAQMAAQAAAQEAAAUAAAMAAAYEAgEAAgAACgUSAA0AAAIAAAAAAAYAAAgBAAAAAAUAABAKAAQABQIHAAQAAAAEAAoACg4CAAAACQAAAAALAAUEBAkFAwEAAAACAAIAAwICAAIAAAcAAgUJAAAAAAAEAAAADQAAAQAAAAcACgAGBQAAAAABAAAGAAAAAAAAAAQFBgADAAAAAQkAAAgJBAIGAAwIAAwEAAAACAAAAAAAAAUNAQYDAAAFBgEACgAIAAAAEwQAAQMAAAAAAAAAAA0FAAQJAAABAAEEAgQDBgEAAAICAAkABQMBAAkABAAAAQAAAAAFAwgAAAAIAAcAAQAAAAAMAgAEAAEGBAAAAAAFAAEAAAAAAAAFAgIAAAEAAgwLCgAKBAACBgAAAAAAAAwABwoGAAYADQAEAAYBAwAAAAAAAAAACAACAAAAAAAABgAAAAABBQIMAwAAAAMFAAAAAgIABwMAAgIGBwAAAAQACAQAAAADAwAAAAMAAAYAAAMCAAEAAAcAAAYAAwAACQACAAAAAAAAAAIABAAACQEEAAAAAgAMAAwABAYEAgAAAAIIAAADBwAAAAoIAAACAAcAAgYAAgAAAAAABgADCQwAAAcHAAACBwMAAQQCBwAABgcGAAAAAAAAAwAAAAkAAAACAAAAAAYAAAoAAAAHAAYBAAAACAUFAAkAAAIDAAUHAAAGBwAGAAAACgAFAAAAAAAPAgAHCAAAAAAJDAACAAAABwAIAAEEBQUIAAAAAwQAAAAHBwACCQAABAACAAIAAwAAAAMABAAICAQBAAAAAAAAAAIAAQcAAAcDAAACBQUAAAAAAAAAAAAAAAAAAAYBAAMEBQAKAAAFCAIAAAoFAQAHAQAAAgEABgYHAAAACAICBAUAAA8LAAAABgAAAAAAAAcCCAgMBA0AAAkAAgIAAgACAAIAAAICAAAABQUAAAAAAAgACgEFAAEAAgIDAAAABAAKAwMFBAAAAQMAAAsAAAAAAAAAAAABAAAHBwkAAAgAAAIEAgABAAAAAAAGCAAAAAUBAAgAAAABAAoAAwAAAwQAAAYAAwAECQAAABEHAAACAAYAAgUEAAAADAEAAAIAAAMAAAAAAwgAAAAAAAAAAAAAAAAHEQACAAACAAANAAAEBAwACQgABwoADwsDAAQKBAEFDQAABgAAAAAAAAAABQEIAAAGBAAADAAAAQAAAAABCwAAAAUACAgGAwYMBAIFAAwAAAkACA4AAAYAAAoAAAAAAAkCCQAEAAQAAAAKAQAAAAYAAAAAAgIGAAAAAAAAAgYABgEABAAACQAAAAMIAAIADgAKAAQACAIAAAkACQABCQAJBAYBBQUAAAUBAwAHAwAABwAFBAEAAQEACQADCQAABAAABwYFBQAAAgcAAQoAAgAAAAADAAAAAAAFAg0AAAUGAAAABAgDBgcOAwACAQMAAwoABAgCAAYAAAAAAAAAAQAAAAAJCAAACQAEAAAGBgAEAggAAAgAAwADAAAAAAAAAAAAAQAAAAMAAgEHBAAAAwAJAQAAAAACBgAABAgADQAFAAADBgAAAAAABwAHAAcABwAIAQUAAAAAAAkAAAAABwMGAAkAAgAAAwAFAAAAAAADAQEEAAIABgABBQMABAIAAAAAAAIAAwAAAQAAAAADCgAEAAADAwAAAwAADAAAAwAAAAcAAAAIDwAHAAkAAAIDAAAGAgAAAAUDAAEDAAAACQMFAQAJAAAAAA8LDQADCwAAAAAAAQIADQAJABELAAEAAAYEAAAABAcDAAAAAAAFBgoAAAAAAAAAAwAAAAAAAAMAAAoBAAIBBwIDAwADDAAAAA0AAwUPAwAAAAUCAAAACQcAAAAAAAIACAcABAAAAgoAAQAGAAAIAAADAAMCAA4ACQAAAA8EAgQEAgAAAAAAAAAFBQAAAAABBAADAA0AAAQABQUAAAkMAAwAAAAAAAQOAQAAAAACAAcDAAgACwAAAAQFAAUAAAIEAgAACAMAAAAIAAAAEgIAAAQACgkAAAQAAAkABAAICwAKDQQAAAQABQAAAAAAAAAAAAABAAgABAMACgcAEAAAAAIAAQAADwAAAAEABQAEBQABCxMACQAKAQELAAYAAQABAAMAAQAIEAAACgYAAAAIBQAAAAAABwADAAAAAA0DAAAAAwEABQAABAAGAAcAAAUAAAADAAQAAAYAAAAAAAIAAAAODAAACQQAAQAIAAAAAAYFAAABAwAIBQAABgAEAhUADQAABwAAAAYAAwADBgkAAAgAAAEJAxAAAAAKAAAAAAQEAAADAAAGAAAAAAMAAAAABQgKABMABwACCAMBAAAGAAAADQAUAgAAAAAABAAAAAAAAAYAAAAABwAABgwFBgQAAAAAAAAABxAFBQIAAgAABAMEAAAABAMABQAKAAAEAAICAAAAAAAAAAAFAAYBAAQACAAACAADAwkAAwADBAQAAAABAgEAAAYEAA0FBgEKBQUAAAEAAAAAAgAABAQABQYBAAsAAAAACAUAAAAABwYEAgAGAAAGAAYABAAACQAPAAAACwUAAAoAAwoHAAMBBAAHAgAFAAQAAAAMBgACBgABAAcABQkAAAAAAgAIAAAABAsAAAEAEwcDBAACAwUAAwQAAgAAAAIAAAADBAACAAAABA0AAQAAAAMABwAABwAHAAABAAEEAwAKBQIAAAAABgAAAAAAAAAAAAABAAYCAQcDAQANCAgACAAACwQBCAQAAAAFAAAIAAMAAAIEAAADBwsAAAMAAAAAAgAAAwAAAAgAAAADBAAHAwAFAAAAAgoAAQABAwYAAAcBAAUAAQAHAAQJAAAAAAAQAAADBwMDAgASAAACDgAFBgAAAAoAAAAACAAHAwACAAMNAwEBAAELAAcDDAkAAAAJBAQEAAMAAgAEAAIBAAkABggFAQAAAAAAAAYAAAkIBQQAAQAABAIEAAAAAAgAAAQAAAAGAAEAAAcAAwkAABEAAAgGBAoABQABBQAGCAABBQUAAxABAAcBAAAAAAMAAwADBgcADQACBAIAAAAHBQAAAAYAAAAAAAAHAwMABQAAAAAAAAAIAAAAAgAIDAAIBAAAAAAGAAAGBQYAAAsCCQAGAAAAAwkHAggIAAAAAAIBAAIEBgAHAAAABQAIAAcLAwAAAAIAAAAJAwACAAMBAwADAAMFAAEAAAALAAAAAwAAAAABBAAHAAIAAwAAAAAIDwkJAAAGAAQAAgAHAAQABQAIBQAEAQAABgkAAAAAAAABAAAFAgYABAAABAMKAQsAAAUOAAAHAAAAAQ4ADxEAAAAIAgAABgYAAAYAAgACAAMAAAAHAAAACgADAAgAAAQDAA0KAAMEBAEAAAAPCAIAAAEDAQABAAYBAAAEAAsAAAIAAAAAAgAACAAAAAAGAgIBAAIHAAACAAAIAQAAAAQCAAkEAAAAAAAEAAgNAAQABgUAAAQGCAAFCQABAAYIBwQEAAAACAADAAADAQAAAgUHCAAAAAACCwQGAAACAAIAAAACAgAAAwQIAAUBCAMIAAAAAAYAAwAABQgAAgAAAgIAAAAPAAAKAAAEBwUAAAAAAAQABwAAAAAAAAQJAAAAAAYABgAPAAAAEAABAgAIAwMDAAAAAAAKABEAAwYCAwAHBRAABAMGBAIGAAAABgUFAgMAAAAICQAAAAAFAAMAAAMLAgAAAAACAQUBAAIAAgEDAAABAAAIAAAABAAPAAAAAAAJAAMAAAAABgAGDgAFBgEAAwsEAAQAAAMAAAMDAAAGAAAPAAAFCwMHAAALAAAAAAAAAAYFAAIDAAADAAMABgoCAAAAAAAIAAwAAAAAAAAAAAAIAgAAAQEHAAAEBwQKAAAHAAEAAAAEDgAAAAABCwIADwADBwAAAAUIAgAABgMACgAABQwAAAoGBAADCQMAAwYAAQAAAgAAAAEAAAAACgYOAAEAAAUDAQEIBAUAAgQBAAIGBwICCAUHAAEFAAADBwYQAgAAAAAJAQcHAAABCAUDBQAACBYAAAAEAgAGDQoAAQAAAAAABQACBQUAAwcACAAACQwCBAAIAgAABgEABgEAAQAAAAEAAAABAwADAAABAwUAAA0LAAAIAAAAAAAAAAABBwAAAAAEAAAAAAAAAAQAAAYEAAcACAAAAAsACAcFAQYIBQAABQIAAAUAAAACBAMBAAAFCwUBBwAIAAIAAAsAAAAAAAUAAAACBwUEAAAAAAQLAAUAAAAIBgYACAAECAAEAA0PAAAAAAALAAAFBwABAAsAAwAKAwsEAQgAAAACAAcAAAcFAgAEBAAEAAAAAAgGAgAACgAABwAAAQUEAAAABgACAQsIAAYEAAAAAAIABAAEBQAABgoHAAAAEwIGAAAAAQAAAA4ABgAAAAAABAQHAAYABgAEAAQAAAACBAAAAAcACQsMBAAAAAAAAwAADAYAAAACAAACAAAABgoFAAAGCAgFAQAHBQAGAQcADwACAAcAAAABAAYABwAGAAMIAAcJAgAHAAAAAQAACQAADQADAwcAAAQAAAMCCQUAAAAGAwEFAAABAAYDBgMABQAABwAFBwoAAAADCwAABQAEBwABAAMAAAABAAYAAAQBAAEBAQECAAAEAAAABgAAAAAAAAIAAAIAAAACAAAAAAEBAAAACAAAAAIABQIJAAAAAAABAAIAAQAAAAMBCgwAAQgABwAAAAIAAQQAAQAAAAcJAQEAAgAABgABAgcLAQIAAAAAAwAABgAABAcCCQABBAEBDAAAAAAFBwYAAAcCAAACAAAAAAABAA8JAAAABgAAAwABAAMCAAAABQAABAADAQADAAACAAkAAAMAAAABBgAAAQAAAAEMAAMIAAAIAAAABAwAAAAAAAYAAAEABgAKBwcKBgcABw0AAAMABQEDAAMJAAIAAAADBgACAAAAAAAAAAIAAAoAAAAEEgAABwMIBgwAAAAFAAUIAAsLAAAABQYAAwAAAgAICQAFAQYABQABAAABAAAAAgAAAAkGAgAAEAUGAAQCAAwFAAEGAgIAAAAHAAoACwABAAAFDgIABwAAAAADAAcAAgACAAAABAAGBQYAAAAHCAACAAAABwADAgAHCAAAAAUEAAcFBQACAQAEAAABAAAAAAkFAAAAAAEEBQIABQQPBQAACQcJABIAAAMBAAAIAAAADQMBAAAABQAAAAwADQABDQcAAAYEBAwAAAANBgACAAIBBAAACgACAQAKCAABAAQHAAkAAAYCBQUAAQgCAAkAAAAAAAAHAAAEBQALAAAIAAEAAAUABQAKCAECAAAMAAAKAAYAAAACAAAIBAQBBgIBAQgIAAEHBgMFAQAAAAAFAQAABQACAQIAAAIIAAYAAREAAAAABgYACQwAAAAAAAgACQYEAAAACAAFAAALAAEAAAAAAwYCBwIAAAAACgkAAAoCAAAACQAABQADAAEAAAAAAQANBAMACgAABAAABAsGAAAAAAsAAwAAAAcAAwIAEwMIBwIAAAACCAAAAAQAAAEAAAAAAgAABQALCAcIAAAAAAYAAgcHAgABAAAAAgAAAwUJAggJBxIAAAAAAAAAAAQDAAAJAAAABgAFAwABAgMNAAAEAAQAAAAFAAAAAAAAAAcAAAAHEQEHAAYGAggDAwgFAAAACQoBAAwACQMECwAAAAAHAA8AAAAABAAAAAAGAAMAAAAAAAALAAAAAAAAAAAAAAAIAAACCQAABAEBAAMAAAsGBQAAAAADAAAAAAEFBAIEAAsHBAAAAAQABgAAAAgCAAYBCAAAAwIBBwAAAAYGAAMLAAoAAgINBgAAAAAKAAAFBAEFEgAAAAQCAAMGAAQACgAHCgAAABEDAAAAAAAMAAgIAAcAAAcHAQAAAQwCAAAAAAACAAIAAAAIAAAPAQAHBwMKAAAABgUHABQDAAYECQAHAQcCAAACAAAAAAAAAAUGAAEAAgABBgAAAAAGCQAAAAAAAAAEAAIJAAAAAQAABgcBAwUAAAALAQMGAAAAAAUHAAAFAAABAwACAAACAAIAAQgJ"}, {"idx": 4, "cls": 0, "box": [0.6719, 0.4844, 0.4375, 0.4375], "img_b64": "AgAEDAgIAQ0BBgAAAAAAAAcEAQIADAIAAAAACAcJAAEACwMBAgAKFQAACAQFDwAAAAgNAAIEAAEGAw8HAAcBCwAFAAUFAAAIBgAABwIAAAAGAAUABQAABgMHAA8EAAgAAAoDCAcAAQADBwIHAAANAAcAAAAAAhAACQAAAAAABwEAAAUMAQAAAAAAAAAEAwACBgIBBwAAAAAIAAsEAAANAAEJAAAACQAAAAEABQUCAAAGBQIAAAQDAwYAAAAHAAABBAAFCwAAAAAAAAUCAAAAAwcLAAAFAAAGBgQCAAAAAAAAAAIAAAMDAAAACwADBAAABwMCDAAKAAYAAQUABQUAAgYAAAsADQAIBQYBAAALAAAAAA8ABwMCBQIAAAAAAAAACAAAAAAFAAAMAQAABwAAAAAAAAAABAAAAwsAAAINAAAFAAUHCAAAAggAAAIDAgMABwAJAwAAAAIABgYAAAEBAAgDAAIADwAHBAEAAAgBAAAAAAAAAAABAAMAAAQDAAABAAAABwYAAAMFDAAAAgAABAAGBgAJBQYFAAMAAAAAAAUIAAAAAAQBAAYHBAAAABAABAAAAAACAAIAAwMABgsEAAYABwEAAwEAAAAAAAIAAAAABQoABQAABQIEAAQIAAAGAAAEDQgABQgGAAABAQAAAAAGAwICAAAACwgAAwsFBgEABwAHBAAAAwABAAMFAQAKAAIAAAACAAAEAAEHBA8BAAAAAAACBAIDAAEABQADBQAEAwMAAAAAAAAFBQIBAgAACgACAAAHAwwAAgAAAAAEAAUHAAkAAA4GAAcJAAcADgAIAAcAAAAKAQAKBgIGBgADCwAAAAAFAAAAAAgAAAIWAAgJAAAAAwEEChAAAgAAAAAFBwAAAAAHBAAAAgYBAAAAAAAAAAACAAAFCgACAAAGAAAABQAAAAUABQQBAAYAAAAACgAAAAgFAAANAQwEAAMCAAECAAAEBAsDAwMFCwAAAAAPAAAAAgADAAIRBQQECQUAAAQAAAAADAIAAAAAAAMAAAIHAAAAAAAAAAABAQMAAAAABwAAAgAACgoAAAQABQYFAAAABAYCAAADCAAIAAkABwABBwAGAAAACAAAAgEDAAAABwAAAAAEAAAJCwUABwICAAECAAcACgYABgAEDQwJAAYAAAsACQAEAwACAgAJBwAIAAUAAAQAAAADAAEDAggAAAAAAAEAAAMAAAAGAAECAQUEAAABCQoHAAAFAAgAAgACBQAAAAYAAAAAAAAAAAAEAQAAAAMAAQAAAAAFAAIEAAAABAgACAAAAAAACAAAAAAAAwgACgAABA8ABAMACAUGAA4ABAIAAAAFDQAIAAAAAAACAAYAAAAACgUACQYAAAAMAAAAAAUCAAUCAwcABwcDBgAAAAIAAAIGAAQBAQQACwAAAAYAAAUAAwACAgIGAAEDAgAVCgEAAAcFAAkBAAAAAAAAAAAAAwAAAAARDQAAAAAEAAAAAQEAAQULAAAEAAgABgAAAAIAAwcEBg0AAgANAAEAAAoHBQAABwACAAIACQAABgICAAQHCQQAAQYMAwAGBgoCAAsAAAYAAAAAAAAAAAUABwgJAAYAAAMJAAcAAAAAAAAACwAAAAAGAAcADQAAAAcABAIAAQAAAAAAAAADAAAICQgAAAAAAAAACQoBDAcAAAIFAwcAAAUHAwIAAAAAAAAFAAADAAAACAYAAAACAQoAAQAAAQADAgQHBAEAAgcAAwAAAAABAAMAAAAAAwAAAAAAAAALAAAAAwAAAAIBCQMCAAAFDQUFAwkAAQABAAAABwAEBwAAAQAAAAAADQAKAAAMBAAAAgABAAEACQAAAAEIAwQABQAACAAJBQcJAAAEAAIAAAAAABAFAAAFAAEAAgoAAAAADAAAAAEAAQsECwAABAgHAAADCAAFAAAACAAGAgcCAAAAAwIAAQAFAAYDAAUEAAAAAgACAAMCAQwGAwEIAAAAAAkAAAAABgAAAAAAAAMIAAYEAAEAAAAAAAMBBQAAAAYAAgAAAgUIAAAFAAABAAAAAgAFAAEAAgMGBQAABwEABgUAAAIEAQYKAAEAAgAADQACAAAAAAAAAAAAAAABAAQAAAEBAAAEAAAABgUFCAAIBAAAAAEAAAAIAAAHAAsCBQACAAEABQEAAAkIAgAEDwAEAwAAAAECAAAAAAENAAoOCwAFAAUAAAAABQADCwAAAAAABQAAAw4AAAAAAAAHAQABAAIAAAQBAAYABQALAAEDAAAAAAAFAgEAAAQAAQEAAAoADQAHCQADAAAABQAFBgMBAAALAAQJAQAAAA0ACAAGAAAHAAAAAAMABQgAAAkEAgcDAAkJAQAAAAILAAAABAAFAAMAAQYFAgkAAAAAAAQABwMAAAAAAAAAAgkABQICAwAAAAMAAAEAAAAFAAsADBAACAAAAQcDAAAKAQgABQEPAgAFAAUAAAAIAQUJAgAGAAAAAAAPAAkAAgIJCAAIAAEHAgAAAAMABwAAAAAGAAMCBAAAAAAJAAAEAAkACAUAAwAGAAAAAgQKAwAAAAMAAAAAAgAAAAAAAAACAAYBAAUAAAAAAA4EBQcAAAAACwIAAAAEAAAACQYAAAIAAAQFAAEAAAALCQMAAwAAAAcLAAYAAAsCAAANAAAAAAAADAkEAAAEAAAKAAIAAQcBBAADAQAAAAUAAgQDAAAGAAAFAAAAAAAFBwAFAAAJAAAGABAAAg0AAAAAAAMAAAACCgMAAAAAAAEGAAACBQAAAwwABAADCQABBgMABwAMAAAIAAAAAAQBBwQABwAAAAEAAwAAAAAAAAAAAAAADwcAAAcBAQgKAggAAQYAAAgBAAADAgUAAAAHAAAABQAABQQAAAAJAgkAAAAJAQcDDQMAAQIADAgABAAFBAAADQAKAAQAAgALEgAHAAAAAAgAAAgKAAAABwAAAQAAAQABAAALAAoFAAUIAAAAAgcBDQAAAQAAAAAACAAHAAADAAAAAAAAAAAEBAIBAAAAAgcHAAQAAAoAAwUAAAcABgABAAgAAAAFCAAABQkABgsCAAAABgAAAQ0DAAACBgAABAQFAgABAwEACgcABQMABwQAAwAACgAAAAADBAAEAAAAAAQAAAAAAAMAAAAAAAALBQwAAAQAAAAAAgAAAAAAAAACAgAHAAIAAQEABQkHCAAAAAAIAwABAAwBAAMABQcAAAMAAAEAAAADAQwACQAAAAAAAAsICQIEAAAGBgABAAIAAAAAAAAGAAAABQAAAAAAAAAADwYAAAAAAAoHDQACAQAAAAAAAAAABAYEAAAAAAADAAAABQABCgIAAAYAAAAAAAIABwAKAAAKBAYDAwAGDAAICQAAAAsIBQAAAAACAAUABQAAAAIBBgwAAAYFAAQLAAAAAAAAAAMEBAAHAA0AAQAACAAGAAUEBAAABQAAAAAEAAAAAgoAAgAAAAAAAAAAAgAOAAIACwAAAAIAAwAAAAADBgECAQAEAAoAAAAIAwsCAAAEAAEABQAAAAEBAwkAAAAHAAMBBAcAAAEGAgAMAAAAAAAAAAAAAAAGCAAAAAAGAAcABAQAAQABBQkHAgAAAwYAAAoBAAANAAUABwYEAAMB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AAcLAAAAAAMLAgIMAAkAAAABAAAABgAFDgAACAYJAAAAAAgAAAAAAwQABQgAAAAACgAIAAwAAAAAAAAACwAABAAAAAAGAwAAAAkAAAcFBQIMAAQBBAQABAAIAwUABQAAAAUFAAECCQAFBwAABQAAAAAAAAIACgIEAAACDAAACwAJAAAIDQAABQIDBwAABQIAAAABAQAAAgsCAQAAAAAIBQMAAwABAAAAAgAABwYCCgQHCgUAAAALAwgJAAAABgAEAAUAAAAADAMGAAIHBAAAAQULAAAABQAIAAEBAAAAAAAAAAAKCAAGAAMCAAAAAgADAAkACQAAEAkAAAIAAAAAAAIAAAAABwAAAAAFBQMFAAAJAAAABAADAAAAAAAAAAAEAQMDAAkLCwAAAAAAABAAAwADAAADAAAFAAEAAgAHAgMGBwADAwEAAAgKBgQAAAEBAAoAAAAAAAcCAAACAAALAAIAAAEAAAAAAAADAAcAAAAAAAADAAsAAQAFAAAAAAcIAQAFAgIAAgYAAgIAAgMACQAAAAAAAAAABAAAAAACCwAEAAMBAAABAQAGAAkAAAAGDAENAAACAAACAAAABAMKCgAACAQAAAAAAQUABQIBAQIDAAACCAAHAgAFAAAABAAACQAMCAQAAgAAAAQABgABAAEABAAFAQAAAAUACwYAAAIBCgAAAAAABwAAAAAFAQQEBgEAAAECAAYACQAIAAYABAANAgEDAAEDAAAJBQAAAAAAAAAAEgsABgEAABAAAAAEAQACAAUAAAAECQAACwAAAAAAAAAAAQEABQAEAAAAAgQAAQMLAwAFCgUGDQsAAQMCEAcABQABAgQAAAYGCQcKAAAAAAAGBwAABAAGAAAGAQUABAkAAAAFCgEAAAMAAwAHAAIAAAAFAAQGAAAIAAsACAABAAAAAAAAAwALAAACAwEABgEAAAUHAAEGAAAEAAACBQAOAA8CAAAGAAUABAAOAAAAAAYABwAAAgUAAAsAAAEBCgEFCQAACgAGAAABAAAAAAkDBgAAAhQAAgcAAAADAAYABwALBQAAAAMABgABAAAAAAACBgAAAgAAAAECAAAABAYAAAADDAAAAAABAAAAAAAABQoAAAAAAAAHAgQLAAAAAgAFAAoAAAUEAQAAAAYAAAECBgcAAQAAAAQAAwsAAAACAAQDAQIDAAAAAAAMAwABAAAABAsABgYRAAUAAAkAAAcMAgAKAwAAAAkFAAoAAAAABAYAAAcCAAALCAIFAQAAAAIAAAAAAAACAAMABQABAAIAAAAGCwAAAwIIBwEBAAEAAAUADwAAAgAGAAgGAgAAAAkFAgQAAgAHAgUABwAABQAAAAAAAAAABwAADAAMAAAAAQoACwAAAAAAAQkGAAADAAAAAAADAQoAAAADCwIECAIAAAUJBQQJAAICDwADAAAGDAAAAgAFBQEABQMAAAAIAAYIAAAEAwQAAAAKAAYACwQAAA4EAAkAAAAFAgABCAAGAAACAAACAAAEAgAAAAIBAgAABQEAAAgABAQAAAEHBgoAAAAEAAEACgAHCAsCBAUAAAAACQAIAAcAAAIFBwICBQAEAAMABAAABAEDAgABAAAAAAQAAwYEAAoVAAAAAgUGAgAAAAgCAAMAAAAABQIEAAAOAgAEAA8LAAAKAAADAAoAAAAAAAAFCwAAAQQBAgAAAAEAAAAACgkJAAAHBQAAAAAABQQGAgAABgAAAAAEBwoDAAAAAAAAAAgAAAAMAAAFAAAACAALAAcABgACAAYGAAABAAYAAAAABwAAAAoADQAJBAoKAQABAwAMAAEIAwMDAAAAAAQDAAQABwAAAAAAAAEAAgAAAAAAAQEAAAAADQAAAAIAAAIJAAkADAAABAAEAwcACgACCA0AAAAFBAAHAAAACAMAAAQAAAAAAAAAAAAAAAEDAAgABAACAAAIAAAAAAQAAAACAAQBAAAAAAAMAAAAAAUJAAABAwUCAAIFAAAFAAAEAgAFAAANAAkACgEAAAABAAIJAAAAAAABAAAABgAFAAAABwwJAgkABwAHAgANBAcCAAcFBAUAAAAHAAAIAAIAAAAHDgAAAAAAAAEABAAABQAFAAAFAQgDBQALAAkAAAAPAAUAAA8LCAABAgQAAAMAAAAAAgQCAQADAAALAAAAAAADBAAACAAABgMGAAAAAAAAAAAABwACEAIIAQMABAIAAgAAAAsGBwAIAQoABgcABwIAAQIIAAIIAAYABgAABAcRAwAAAAUAAAAAAAQAAgACBQAAAQAACwAAAAwKBAAPCgMAAAYAAAAEAAgACgYAEQIEAAUAAgMAAAAAAAAAAAYDAQQDAAAJBwAAAgQGAAELAAAGAAAEAwAGAAUCAAQQAAcCAAAAAwABAAEACQAAAAMAAAQEBQcEABANBAoACAEAAAAAEAAAAAUBAAUAAAAAAQYBAAAAAAUIAAYAAAkAAAAAAAcAAAAAAAQMDQAAAAQABQwAAwAAAA4AAA4QAAMDAAcGCgAABQAAAAAAAAIAAgABBQAJAwcBAAIAAgwAAAAAAAIABBACAgACAAAAAQgCBwANBQAABgAAAQIDAAAGBAAEBAYABwAAAAAAAAAAAAEAAAYBAAEADQUFAgAEAAYKAAABBgABAAAJAwAAAAYAAQYCBgAABgMAAAAFAAAAAQAAAwANAgYAAAAABQAAAAAJAAIAAAQEAAAECQAAEAAAAAAEAAAEBA0ACgAAAgADAAAABgAAAA0JAAQABAYADwACBQACBQAJAAUAAAAFAAIABgMEAAUAAAkABQIAAAAIAwACAAAAAQMABwADAwAAAAAABAkGBAAAAAQAAAAFBgAFAAAAAAAAAQABAAIJCQYAAAAACAAEAAcCDAsBAgUCAQcABAAEAAAAAAAAAAACAQgLAAMAAAACAAEAAAwAAAAAAAAAAAAAAQMAAAEAAggAAAkAAAUABQYABgAAAAAABgANAQQKCQkAAAkFAQAAAQIADgYEBAEBAAMKAAUNEwIAAQkAAAAAAAAGCgAEAwABAAAAAAoAAAANAAoABAICAAAEBwAAAAEAAAgIAwgAAAAAAAAAAAQBABIAAAEFCgAIAAUABAECAAgABQgCBAYOAAYAAAABAAMAAQAAAgICAgAAAAIBAAADAAAFAAUEAgUEBQAAAAAAAAUABgIGBAAABgAAAAIDAQABAAQNAAAFAAAEAgAHAAAAAAAOCwQAAAIMAA0ABgAAAAAIBQAAAAIAAAAGBQADCAMAAAQABQAKAAEFBQcAAAAAAAAEAAEDAAAEAAkAAwAAAAILAAUABgAAAAkCBQAAAAQGBQAHAQQAAAACAAACAAAAAQYVAA0JAAYDAAUFAAEAAAAHAAsFCgAFBQAABwAABAAADAAABgQAAAMAAwAABAAADQgAAAAABwAAAgACAAIHAgMIBgALAAAFAAcEAAYABAIBAQAJAAMAAQABBAAAAAEFAgoACAkAAAEAAQAAAAgCAAUNAwwAAAYFDQAAAQEAAgAFAAYIAAAEAAAKAwsFAAMLAAALAAcBAAEAAAAIAAAABQUABgsAAAAHAAUAAAQACQAABwAABQACBgAAAAAAAAALBw0HBAAACwAACQAAAgAOAAIAAAAAAAEAAAAAAQQABgUFAAAAAAAAAwACBQMCAAAAAAAAAAIEAAAABQAACQAAAAAAAQAIAAUAAAEAAAAAAAAABQUJAQIACAAAAwUAAgEACQACAAAACQAAAgUACAUAAAAEBAAABQkAAwAABwAAAAUECAIAAAAEAAAABwEAAgcGAAAFDAAAAAAAAAMBAgAAAAAABwYPAAADCgAHAAQKAAABAQIABgMFAgAGDwANAAAEAQgEAAEAAAAMAgYDAgwCBgsAAAoUBgEDAAAEAAsAAAIAAAEAEQADBwACBgkGAAIDAAAIBAAIAwAGAAAAAQEAAAAAAAADAAAABAADAAACAAwHAAEAAgABBggIBAICAgAAAAoACAgAAAIAAAAAAQEABgcAAAIAAAAABQMHAAEABgMAEwUEBAAFAQYAHAgABwUAAAABBAIEAwcBAAAGAAMCAAAIBwMBAAAAAAkCAAIFAAAGAgAGAAAOBQABBQADAwAAAAAHAAAAAwMAAAAAAAsKAAUJBwABAQAFAAAFCAMJAAIAAQANAAgAAQkEAAoAAgAAAAcAAAACAAUAAgAQAAADAQEPBQACBAcAAgAAAAIAAgALAQUEBwAFAAAIAAMDAAAJAAAHBwMBAAAACAABBQEJAAAABgAADAQAAAAACAAJBwADAAcHAAAEAQ0DBgAEBgAAAQAAAAAAAAcABgABAAMBAAMEAgADBQUGBQEABgQAAAkAAwAACQEABQAABQADBgIDAAAAAAIAAAMFAQEBAAQAAAAA"}, {"idx": 5, "cls": 1, "box": [0.4219, 0.4844, 0.4062, 0.4062], "img_b64": "BgICAAwDAQAACwIAAgQAAAEBAAcABwAGCggAAAcBAAQABAAFBwIABAAEDREHDwAAAwcEBQsAAAAAAAMAAAYABQAABgAACgcIBAAAAAkAAAAECAAFCQEBCQAJBgAAAgAAAAACAAAAAAoAAAIAAAAAAAAAAQAACQQAAAAAAAAGAQAPAAIAAAEFAAIAAAEAAAoABgACAAcACgIABgwAAAcAAAAAAAMAAAAFAQMIAgADAgALBgAEDwIFAAYAAAADBQEAAAoEAAAFAAUJAAMIAAAAAAACAAAaEQAJAAAABQUACgADDwAAAAMJCwYACAAAAAsAAAAABQEAAgAACAACAAABAAILAAAGBgAAAAkAAAACAAIDBAAABQACAAABBwwEAAACAAAHBAAEAAcDBAADBwQAAAMBAAAAAwAAAAABAwUKBQAEAAEAAAIAAAANAAACBQYABAMMAwMACAYDEgQCAAAABwoAAQADAAUAAAIAAgIABgACAAMGAAABAAQABAABAAUAAwEEAAAAAAMABgcBAAoACwUAAAAAAAUACQAEAAAAAwAAAAAAAAMABwADAAAABgALAAEACQAAAwADAgAGAAAACAAGAAgBAAMDAA8BBgEAAQUAAAsICQACAAECAAABAAEFAAAAAAYABgACBgACAAAFAAAJAwAAAAUAAAAJAAkIAAAAAAAAAQYBAA8AAAAAAAAJAAEDAAYDAgAABwAAAAIAAAUAAAAAAAYEAA4ABQIBAAgABwAIAwIAAAUAAAMBAwcAAAABAAAAAAACAAAAAAMDAAsHAAAAAAACAwAHAQQAAAYAAAAAAAMAAAAEEAQADgcHAAcCAwkIDAQAAQIEAAABAgAAAAIHAAAAAAAAAAAHBgYAAAgIAQAABwUDAAICAAAECAAFBwMIBQADAAkFBgAGAAIAAAAAAAANABMIAAkLAAUCAAAAAAABAwEAAwAABgAAAAUOCAACAAAAAAEAAAUBAAAAAgQAAAAHAQAHAAAGAwAAAgUAAAEABgAAAAAAAAQACAAGAA4ABwAAAAAGAAAABwAHAAAFAAoDDAAAAwQLAAAABQAAAAQAAAsFAAMEAgAAAQAAAwAAAAYAAAMABwEHAwkBAAUAAwAEBAALAQAEAAEAAwEAAAAEAwAAAgAAAwAEAAAABgUABAQBCAAHAAUAAwMBAAAAAAAHBAkHAAAAAAAAAAoBAwAAAAAAAA4AAgAACAAHAAAACAAAAAIAAAcAAAIAAAEFAAACAAIBAQcAAAUFAA0CBAcGAAIFAAgAAAYAAAAGAAAMDgAEAAADAwAAAAUAAAACCQkCAAEABQEDAwAABgEFAAoBAQAFBAAABwAJAAwDAAAEAAIAAAABAgAFAQAAAAECAwAAAAAADQMADQAAAQEBCAAAAgMADAAADwAAAAAABwAFAgcAAAAEAwADAAAFAAgFAAIAAAEABwEABgAACAAADAAHAAADAAACAAAEAQIAAgAIEAQAAwEAAQ8ABQMAAA4AAAADAAAAAAAAAAAFCQAGAAAAAQABAAMDBAAAAQAADAAHAAIFBwAAAwwDAAsAAgAAAwAABAAEAAAAAAMCAAAACAQJBQcAAAkAAwAADwAKABIKAAkAAAYFAgAFAAABAAAAAAcPFAkACAAGBwACAAADBAAHAwAHAAUCAAALCAAAAAAEAAsBAAAACwAAAAAAAQAAAAAAAAkAAAMAAAABAAAGBwAAAAADAwAAAAAAAAINAAAAAAIMAAIBBgIAAAACAAAAFAEAAAkABgAACwUBAAAAAgAOAAUAAAMAAAAAAwAACQAAAAAAAgUEBwcKAAAAAwABAwAAAAIBAAgFEQsAAAAGAAABAAAEAAADAQIABAUGAAcAAAAABAAEBAMAAAAABAAAAAAIBQAIBwAAAA4AAAAABgAFAAQAAAYHAAAKAAoAAAAAAwAABwIAAxEAAAABCQMABgAEAAACBQAJAwAAAQQAAAMCAgcBAgYCAAMEAAABAwMAAwYECAADAAQBAwAHBQIJBQEAAAACAAAABQAAAAQAAAIEAAECBwkABQUABQkLBQAAAAsAAAAABQQKDAACAAkAAAAAAAIAAAAAAAEADQAABQAAAAIAAAUABAAAAQMGAAQHBgYCAAADAAEABwcIAAACAAIAAAEAAAAEAgcADAYIAwcEBQMABwAAEQAHBAACAwQJBgAKAAAABQoLCwAAAQAFCAAAAAQAAAAADgAEAAIAAAACCgAFAAABAAQCCQoAAAAABAYAAAIHAAAAAQAHAAQCAAIAAAEKAAEGBwAAEQIAAAAADwADAwAAAAAFBwIHCgQABQAAAAAKAAAJBgAAAAEIAAALAAAAAAkAAAACBwAFAAoAAAQACwAFBgcAAAAAAwAACQwAAAYDAAALBAgHCQgHAgEAAAIIAAAGAAIJBQQABQcACAALAAABAQAAAAAAAgAIAAQACQgABgAAAAACAAQABwAAAAABAgcEDQIAAAIAAwQAAAMAAAYABgAAAAAABAUIBAAEAAAJAAAEAAAAAAIBAAAAAAUAAAAABQQFBwgABAAAAQAFBAAAAAcFAQAHAAAAAAoABgYDAAIGAgUCAAAAAAgAAAoBAQAHDAcCAAoACAUKAQIHAAAGAgIABAECAAAAAAQDAAAHAQEHAQEAAAAAAQAHAwAAAgAABQANAAAAAAQJAQUAAAoAAAAACgMDAAAHAAcAAAAGAQgDAwIAAAYACAAAAAIBAAAAAAIGDAECAAAQAAAQBQAIAQACAAAGAAEDBwAAAAAAAAALAAAADQAKAQAABQAAAAALAAAAAwAAEwgCAAAAAQAFAAAFAAADAAEOAAAAAAACAAAGAAEBBQAAAAoAAAAHAAAJAAYAAwsACQIAAQAFAAgAAAcAAQIAAAAACgsAAQAGCQABAAAOAA8HBgAAAAAAAAUAAAAABggFAAACDQAABAAEAgMAAAAAAAQJBQIMAAAFAAkADgAABgAAAAAFAAAFAAAAAAALBgUDAwABAAAFAAEHAAYKAQABAAAAAAEACgAGAAAGEQAAAAkEAAEAAAcDAAAAAgABAAIDAAAAAAYABQcAAQkABQAFAAAEAAABAAMHAAMBCwIBAA4DAAAAAA0LAAAAAAMAAAIACgAAAAAIBAAEAAICCgAAAAAFAAQFBhAKBQABAQEMAAYAAAAACgAABQAAAAAFBAgDBQAAEAMDAAAFBwACAwUAAAAAAAAAAAIAAwoAAAACAAYNCQUMAAQHAAcDAAABAAAAAQkAAAADAAAACwAAAgADAAAFAAYAAAAIAAEABgADAAYAAAMAAAMAAAAAAAADBgALAAAAAAACBgIAAAMBAQUBAAUACQcFAgIAAg8QAwAIBwAQAAAABgAAAAALDAAADAoFCggIAAIBBQQABwAABA8AAgQBBAUAAAAABAAAAAAABwAEAwAAAAABAAAGEAAAAAABAAALBQIAAwAJAAABAAUNBQAEAAQAAAALAAEAAgkACgAHAgADAAAAAAsCAAAAAAQCBQAHAAkAAgIAAAALAgUMAA0AAAAAAAYKAAYAAAQFBgAAAQAABwMAAwACBQEIDwYAAAoABgAAAAAAAAAAAAAAAAUAAAAAAAAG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AAAHAQECAAAAAAAABgIEBQAAAAQAAwABBQADAAgAAAAAAwABAAYAAAAAAAAAAAAACgAAAAkABAABAQMDAAAAAwYHAAEDAQAAAAAAAAUFAAAHAAkAAwADAAYIAAcAAAAEAAAIAAgABwAHAAQJAwAHAAQBAAYAAAAAAQAAAAIACAMLBwAAAwEPAAQAAAAPAAYAEAAJAAAFAAkAAAAAAAcCAAkACgEAAQAAAAAGAQQACAIJAAYABQgAAAUAAAUAAAUBAwAAAwAABAAAAAABAAADBgUAAAABAAkABQQABAECAAAABQUAAAkAAQQDAAAAAQMAAAADAAAAAAAKAAAABgAABAUBAAIAAQMACAgDAAIAAAEEAAAAAAAAAAAAAQkAAwAABAMFAAgCAAALAAMABQEAAAECAwANAAkCAAAABQAAAAAGAAwAAAAAAAABBQAADQQABAACCAMDBQgFAAQAAAAAEQAACAAAAAcABQAAAgABAAAGAAAAEQAAAAAAAAYNBwAABwUPCAQHAAMAAQABAAAAAAgJAAABDwAIBwAAAAADAAADAAAIAAAAAAcFAAkNAAIAAwUAAAMAAAkACQMADQECAAAABAUDAAMDAAIAAQAAAgMEAA0FAAEKDQAFCgAACAAAAA0AAAICBwAABQkFAAAEABUFAAAKAQASAQYAAQgAAQUACgIOAAAABQAAAQABAAAAAAYHBQQABwAABwsCAAAADQAAAAABAAAEAAAABgARAgEEAAEAAAABAwABAAEAAgAAAAkHCAAICgIBAAADAwIDCAkDAAAFAAAAAAALAAIAAAAFAAADAgUJBQQDBgAAAAABCQcBAwAAAwQFCAIAAAACAAMAAAAFAAAAAAUAAAAABQIAAAMABgAAAggAAAAAAAAABwEAAwAABgAAAAAACAMDBgcAAAUDAwQIBQAAAgQBAwEAAQcABAACAAcHCwMICwYCAAQKAQIABgEGBQACAAAIAAADBQAAAQUBCAMEAAADAAAAAAAEBQAABQUAAQAACAAAAAAAAQAAAAADAAAAAAAACwAAAAABAAMEBQcEAgACBAAAAAAFAAAAAAICBQIAAAMAAAAIAAAAAAIAAgIABQAACgAAAgADDgcLAAQJAgABAAAEAAACAAADAAMIAAAACgIADQEQAAADAAAAAQAAAA4IAAAMDQsCAAMAAAsFAAAIAAADAAADAAAAAAAAAQMAAgAAAAQAAAADAAAAAAAREhAEAAAAAAIAAAEKAAAGAAAHAgAACgYGCAAFAAADAAYAAgACAAAACQAAEQAAAAQAAAwAAwAFAAAACQMICgEFBgUAAAAABQAAAAMHAgAIBwAGAAABBwcHAQAEAAAABQAAAAAHAAAAAwAAAAkAAAAEAAAAAAAAAAAGAAUAAAQAAAUAAAICAgUIAAUFAQAABAMIAwANAAADAAAGAAIDAAICCAAGAAcXAgAAAwAADgAGAAEABAEAAAAACAABAAoAAAUAAAQAAAIKAAADAgAABQAAAAAEAgARAwALAAADAAYAAAAADwAAAwQAAAQDAAAAAAYAAAAAAAAAAAEAAAAAAAkAAAENAAAGAAICAAAAAAIAABUBBgAACQcABQMAAAMOAAoABgAAAAECAwAADQAABgoKAAAIAAkAAAAAAA0FAAAIBgADAAIAAgIKAAAGBgACAAAAAgAAAAMAAgoAAAAAAAUAAAELAgQNAAYKAAAAAAAAAAAAAQEAFQAEAAALAAAACwIAAAEDEAADAAEBBgAFBgAAFQAABwIHAAsCAAAJAAAFAwAABAYAAwADCAQBAAMFBAMABQ4BAAcJAwAGAAMKAwQBAAAAAAAADwgAAAAABgUGAAAAAAAABAADDwQAAAAAAAIEAAAAAAUAAAUDAAIAAQADAAAAAAADCQAAAAAAAAAAAAADAAQFBgcACAYEAQAAAgQFAAAAAAAIAAIBAQMFAAAAAAAACAAAAwkBAAQAAAAEAAAMAgAAAAUQAAAAAAABBgYABwoBAAQMEAUAAAABAwYBBwECCQMIAAoLAAAAAAAFAAQABQ4AAgAGAAAGBQAAAQACAQMFAAALAAkABQ0AAgAABAAAAAUCAAAAAAAJBgAABQMABQAHBwAAAAIJAAIGAAAHAAUABwMAAggAAAAAAAYAAwATCgQABAMSAAAEAAAAAAUAAAAFAAEAAAEPAAsEBgAABQAAAAAAAAACBwAAAQUMBwAAAAsAAAAAAAQAAAAAAQACBgAACQAGAAAADgMAAQMACgMAAQMAAAAAAAAGBQULAAEDBQAAAAAAAAAAAQAEAAMGAQAACgAAAAAABAECAAQAAAAAAAAEAAAACAAGAAUHAAAAAAwDBwAAAAMAAAIAAAAAAAIABgAHAAgCBAYABgoABQACAAgABQgGDAAABAEEAAABAAAAAAAACQAHAgMKAAAAAAYABAAAAAAAAwAABgAPDwUDBgACAgAABgUFAAMDAAQADAUCBgYGCAQIBwAGAAAAAAAHAAMAAgAAAAEKAAAAAAQKAAQAAAAEAwACDAQAAAAACQAOAAAGBgAFAAACBAIBAAAAAAAADQABBQoUAwMDAAUAAAAAAAAABgUHAAkAAwAFAAoEAAIIAAAAAgADAAACBwAGAAIABQABCxAAAAADAAAAAAAJAgAACAAABQAACgAAAAEJCgEAAAIABwAABAAAAAAAAAAACQIAAAQCAAAABAQKCgYEAgEAAQMAAQAABAAABQIAAAIAAAADAAAAAAAABwAHAAAAAwAAAAAAAA8BCAAFAAsAAAAABgUFDwAMAAMAAAAAAAQNAAAAAgAHAAAAAAACBwYCAAAAAAADAgkAAQAIBwAAAQQABwEAAAAABQUHAAAHChAHBAYAAQAGAAAFAAAAAAAABwcABQMGAAkAAwAGAAAAAAQBBQAEAAAABwAMAAAHCAAAAAMAAAYAAQACAAAGAAQABgkAAQMAAAcAAAAAAAUCBAAAAAACAAAAAAAAAAAAEgMAAAAAAAAHAAgBAAAAAA0EAAgAAAAABQgOAAUAAAAABAEGAAAAAAAABAAAAAABAAcAAAADAgANAgAHAAAAAQMAAAAABAAAAAoAAgAAAAkAAAAABAAAAAoAAAIABQAADAAAAAAACAAABwUABA0ABwQAAAABAAAAAwYCAAAEAAAAAAUAAAAEAAEAAAcACAEAAwgAAAEDAAAFAAAACgAOAQEAAQgACQAABAYAAAQAAAADAQUAAQMGAAADAAAEAAUAAAAFAAAJAAAAAAAHAAAABgkAAAAAAgIBAAAAAAYACwEAAAoAAAcAAAAAAAEAAgMEAAAAABAJAAAADQAAAAAAAAEACQAAAAEABQAABgsACAAMBwYAAAEAAAADBAAAAAALBwEGBwAEAAAGAAoAAAMAAA0DBAAIAwoGAQAAAAAAAQAAAAADAAACAAUABAUAAAAEAQ4BAAgAAAMAAAQPAAAFAAMABgIAAQgAAAAAAAQIAAAGDAEACwAAAAMAAAAABgMCAAACBAAHAAQAAQAAAAcABAAFCQYDAQAAAAoACQAACwAEAAAABwwAAgAEBwAAAAAABgAAAAEGAwAAAAECAAUAAAQAAQADAAAIBQYJCQIACAAGBwIAAQMEBAACAAYJAAYAAgAECQACAAAAAAAAAAMHAwEAAAQABgQAAAAACgAACQMFAAAJAAoECwAABAMAAgAAAwUAAAAACQAAAAAAAwAACAAACAAGAAADAAUAAAQFAAwJCgADCxAAAAAFAAABAAQAAAsAAAAEBAAAAQAAAQABAAAAAAAAAAIABw4AAAAAAAAABgAADQIAAAEDAAABAQAACAoACQQFAAsACQIAAAACAAAACwAKAAQDAgQNBgAAAgAAAAAABAAAAAgAAAAABwACCAMACgAAAAAABAQHCgMNAAAAAwAFAAAABAAJAAwABAADCwAAAAMABwIJAAACAAQCAAIDAQAAAgAAAAkAAQAMAAAACwAACgACAAAABwAAAAACARAACQACAAIFBgAFAAQCAgIAAAEAAAUACgAGAAwAAA4AAAQABw0KAQADBQAEAAEGAAQAAAEAAAIBAAcABAAGCAAAAAEBAAAAAAAIAQkCAQYAAQgABwAKAAUAAAUGAgENAAcFAwALAQAABgAAAAMDBgAAAAACAAADAwAEAAQDBQkABgACBwAKAQAAAAUDAAgFCAAKAAADAAQAAAIHAAAACgAHAAQABAAABAEFAgMGBgAAAAMAAAYKAAAAAwAAAAAACAAJAAAAAAkEAAAFCAEACQABBQADAAUACQAAAAcBAAAHBAABBAAACQAAAAcFAAUAAAAACAAHAAAADgAFAA0CAwAIAAECAAAGBAcBCQICAgEJBgsAAAEKBQkABgMHAAAAAAEAAAEC"}], "model": {"layers": [{"name": "conv_32", "out": [null, 64, 64, 32], "params": 896}, {"name": "pool_32", "out": [null, 32, 32, 32], "params": 0}, {"name": "conv_64", "out": [null, 32, 32, 64], "params": 18496}, {"name": "pool_64", "out": [null, 16, 16, 64], "params": 0}, {"name": "conv_128", "out": [null, 16, 16, 128], "params": 73856}, {"name": "pool_128", "out": [null, 8, 8, 128], "params": 0}, {"name": "gap", "out": [null, 128], "params": 0}, {"name": "dense_128", "out": [null, 128], "params": 16512}, {"name": "class_output", "out": [null, 2], "params": 258}, {"name": "box_output", "out": [null, 4], "params": 516}], "total_params": 110534}}</script>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+var box = document.querySelector(".lab-plot");
+if (box && !box.dataset.jsErr) {
+box.dataset.jsErr = "1";
+var p = document.createElement("p");
+p.className = "js-error";
+p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+box.insertBefore(p, box.firstChild);
+}
+});
+
+/* ══ Lab multi-output: 6 samples với bbox, class filter ══ */
+(() => {
+const DATA = JSON.parse(document.getElementById("lesson-data").textContent);
+const $ = id => document.getElementById(id);
+const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+/* ── Canvas: vẽ 6 ảnh sample với ground-truth boxes ── */
+function drawSamples(filterClass) {
+const c = $("sampleCanvas"), ctx = c.getContext("2d");
+const W = c.width, H = c.height;
+ctx.clearRect(0, 0, W, H);
+
+const samples = DATA.samples.filter(s => filterClass === "all" || s.cls === parseInt(filterClass));
+const cols = 3, rows = 2;
+const cellW = W / cols, cellH = H / rows;
+const imgSize = Math.min(cellW, cellH) * 0.7;
+
+const circleCol = cssVar("--c0") || "#1f77b4";
+const squareCol = cssVar("--c1") || "#ff7f0e";
+const gtCol = cssVar("--success") || "#24734d";
+
+for (let i = 0; i < samples.length; i++) {
+const s = samples[i];
+const col = i % cols, row = Math.floor(i / cols);
+const x0 = col * cellW + (cellW - imgSize) / 2;
+const y0 = row * cellH + (cellH - imgSize) / 2;
+
+/* Giải mã ảnh từ base64 */
+const raw = atob(s.img_b64);
+const imgData = new Uint8Array(raw.length);
+for (let j = 0; j < raw.length; j++) imgData[j] = raw.charCodeAt(j);
+const img = new ImageData(imgSize, imgSize);
+const srcW = 64, srcH = 64;
+for (let py = 0; py < imgSize; py++) {
+for (let px = 0; px < imgSize; px++) {
+const sx = Math.floor(px * srcW / imgSize);
+const sy = Math.floor(py * srcH / imgSize);
+const si = (sy * srcW + sx) * 3;
+const di = (py * imgSize + px) * 4;
+img.data[di] = imgData[si];
+img.data[di+1] = imgData[si+1];
+img.data[di+2] = imgData[si+2];
+img.data[di+3] = 255;
+}
+}
+ctx.putImageData(img, x0, y0);
+
+/* Vẽ ground-truth box (xanh) */
+const [cx, cy, w, h] = s.box;
+const bx = x0 + (cx - w/2) * imgSize;
+const by = y0 + (cy - h/2) * imgSize;
+const bw = w * imgSize;
+const bh = h * imgSize;
+ctx.strokeStyle = gtCol;
+ctx.lineWidth = 2;
+ctx.strokeRect(bx, by, bw, bh);
+
+/* Label */
+ctx.fillStyle = s.cls === 0 ? circleCol : squareCol;
+ctx.font = "bold 12px system-ui";
+ctx.textAlign = "center";
+ctx.fillText(s.cls === 0 ? "Circle" : "Square", x0 + imgSize/2, y0 - 5);
+}
+}
+
+/* ── Bảng layer params ── */
+function renderLayerTable() {
+const tb = $("layer-tbody");
+tb.innerHTML = "";
+DATA.model.layers.forEach(layer => {
+const tr = document.createElement("tr");
+const note = layer.name === "conv_128" ? "<span class='good'>nhiều params nhất</span>"
+: layer.name === "gap" ? "GAP thay Flatten" : "";
+tr.innerHTML =
+`<td class="mono">${layer.name}</td>` +
+`<td class="mono">[${layer.out.join(', ')}]</td>` +
+`<td class="num">${layer.params.toLocaleString()}</td>` +
+`<td class="muted">${note}</td>`;
+tb.appendChild(tr);
+});
+const tr = document.createElement("tr");
+tr.innerHTML = `<td colspan="2" class="mono"><strong>Total</strong></td><td class="num"><strong>${DATA.model.total_params.toLocaleString()}</strong></td><td></td>`;
+tb.appendChild(tr);
+}
+
+/* ── Bảng dataset stats ── */
+function renderStatsTable() {
+const tb = $("stats-tbody");
+tb.innerHTML = "";
+['train', 'test'].forEach(split => {
+const s = DATA[split];
+const tr = document.createElement("tr");
+const note = split === "train" ? "seed=42" : "seed=43";
+tr.innerHTML =
+`<td class="mono">${split}</td>` +
+`<td class="num">${s.n}</td>` +
+`<td class="num">${s.class_counts[0]}</td>` +
+`<td class="num">${s.class_counts[1]}</td>` +
+`<td class="mono">[${s.w_min.toFixed(4)}, ${s.w_max.toFixed(4)}]</td>` +
+`<td class="muted">${note}</td>`;
+tb.appendChild(tr);
+});
+}
+
+/* ── Update theo class filter ── */
+function update() {
+const filterClass = $("classFilter").value;
+$("classLabel").textContent = filterClass === "all" ? "All (6 samples)"
+: filterClass === "0" ? "Circle only (3 samples)"
+: "Square only (3 samples)";
+
+const samples = DATA.samples.filter(s => filterClass === "all" || s.cls === parseInt(filterClass));
+const s = samples[0];
+$("valIdx").textContent = s.idx.toString();
+$("valClass").textContent = s.cls === 0 ? "Circle (0)" : "Square (1)";
+$("valGT").textContent = `[${s.box.map(v => v.toFixed(4)).join(', ')}]`;
+const wPx = (s.box[2] * 64).toFixed(1);
+const hPx = (s.box[3] * 64).toFixed(1);
+$("valPx").textContent = `${wPx} x ${hPx} px`;
+const area = (s.box[2] * s.box[3] * 100).toFixed(2);
+$("valArea").textContent = `${area}% of image`;
+
+let msg;
+if (filterClass === "all") {
+msg = "6 mẫu (3 circle + 3 square) với ground-truth boxes (xanh). Box format: (cx, cy, w, h) ∈ [0,1]⁴.";
+} else if (filterClass === "0") {
+msg = "3 mẫu circle với bbox ground-truth. Circle dễ phân biệt bằng shape, bbox tight.";
+} else {
+msg = "3 mẫu square với bbox ground-truth. Square có corners rõ, bbox khớp chặt.";
+}
+$("interpret").textContent = msg;
+
+drawSamples(filterClass);
+}
+
+$("classFilter").addEventListener("change", update);
+renderLayerTable();
+renderStatsTable();
+update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+btn.addEventListener("click", () => {
+const answer = document.getElementById(btn.dataset.answer);
+const open = answer.hidden;
+answer.hidden = !open;
+btn.setAttribute("aria-expanded", String(open));
+btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+});
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+const head = box.querySelector("header");
+const pre = box.querySelector("pre");
+if (!head || !pre) return;
+const btn = document.createElement("button");
+btn.type = "button";
+btn.className = "copy-btn";
+btn.textContent = "Copy";
+btn.addEventListener("click", async () => {
+try {
+await navigator.clipboard.writeText(pre.textContent);
+btn.textContent = "Đã copy";
+} catch (err) {
+const range = document.createRange();
+range.selectNodeContents(pre);
+const sel = window.getSelection();
+sel.removeAllRanges();
+sel.addRange(range);
+btn.textContent = "Đã chọn — Ctrl+C";
+}
+setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+});
+head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+const n = boxes.filter(b => b.checked).length;
+$("pCount").textContent = `${n}/${boxes.length}`;
+$("pFill").style.width = `${(n / boxes.length) * 100}%`;
+try { localStorage.setItem("l1410-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+const saved = JSON.parse(localStorage.getItem("l1410-progress") || "null");
+if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+</body>
+</html>

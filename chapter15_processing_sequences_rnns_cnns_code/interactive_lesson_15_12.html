@@ -1,0 +1,1050 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Conv1D + GRU Hybrid</title>
+<meta name="claude:search" content="Bài 15.12 Conv1D GRU Hybrid: Conv1D downsampling kernel=4 stride=2 giảm 112 xuống 55 bước thời gian, GRU return_sequences=True xử lý sequence đã nén, target slicing 3::2, hybrid CNN-RNN cho sequence forecasting, chapter 15 processing sequences.">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 15.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Conv1D + GRU Hybrid": Conv1D(kernel=4, stride=2)
+   downsample sequence 112→55, GRU return_sequences=True, target
+   slicing 3::2, so sánh với GRU-only và Conv1D-only. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c2: #2ca02c;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --c2-ink: #1e7a1e;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #9aa3b2;
+    --line: #2a303b;
+    --c0: #4dabf5;
+    --c1: #ffa94d;
+    --c2: #51cf66;
+    --c0-ink: #74c0fc;
+    --c1-ink: #ffd43b;
+    --c2-ink: #69db7c;
+    --sv: #e8ebf1;
+    --danger: #ff6b6b;
+    --danger-ink: #ffa8a8;
+    --success: #51cf66;
+    --accent: #4dabf5;
+    --grid: rgba(77, 171, 245, 0.1);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 10px 28px rgba(0, 0, 0, 0.3);
+    --term-bg: #0a0d12;
+    --term-fg: #c8cdd6;
+    --term-muted: #6b7280;
+    --focus: #4dabf5;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #9aa3b2;
+  --line: #2a303b;
+  --c0: #4dabf5;
+  --c1: #ffa94d;
+  --c2: #51cf66;
+  --c0-ink: #74c0fc;
+  --c1-ink: #ffd43b;
+  --c2-ink: #69db7c;
+  --sv: #e8ebf1;
+  --danger: #ff6b6b;
+  --danger-ink: #ffa8a8;
+  --success: #51cf66;
+  --accent: #4dabf5;
+  --grid: rgba(77, 171, 245, 0.1);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 10px 28px rgba(0, 0, 0, 0.3);
+  --term-bg: #0a0d12;
+  --term-fg: #c8cdd6;
+  --term-muted: #6b7280;
+  --focus: #4dabf5;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+.band { padding: 48px 0; }
+.wrap { max-width: 1100px; margin: 0 auto; padding: 0 16px; }
+
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  padding: 14px 0;
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  box-shadow: var(--shadow);
+}
+.topbar .wrap { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.tag {
+  background: var(--c0);
+  color: white;
+  padding: 4px 10px;
+  border-radius: 4px;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+.name { font-weight: 600; font-size: 1rem; }
+.file.mono { font-family: "SF Mono", Monaco, Consolas, monospace; font-size: 0.85rem; color: var(--muted); }
+
+.hero {
+  background: linear-gradient(135deg, var(--c0) 0%, var(--c1) 100%);
+  color: white;
+  padding: 64px 0;
+}
+.hero .eyebrow { font-size: 0.9rem; opacity: 0.9; margin-bottom: 8px; }
+.hero h1 { font-size: 2.2rem; font-weight: 700; margin-bottom: 16px; }
+.hero .lead { font-size: 1.1rem; line-height: 1.7; margin-bottom: 20px; }
+.hero .chips { display: flex; gap: 8px; flex-wrap: wrap; list-style: none; }
+.hero .chips li {
+  background: rgba(255,255,255,0.2);
+  padding: 6px 12px;
+  border-radius: 20px;
+  font-size: 0.9rem;
+  backdrop-filter: blur(10px);
+}
+
+.block-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+.block-no {
+  background: var(--c0);
+  color: white;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.eyebrow { color: var(--muted); font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.5px; }
+
+h2 { font-size: 1.8rem; font-weight: 700; margin-bottom: 16px; }
+h3 { font-size: 1.3rem; font-weight: 600; margin: 24px 0 12px;‌ }
+p { margin-bottom: 12px; }
+.intro.prose { font-size: 1.05rem; color: var(--muted); margin-bottom: 24px; }
+
+.easybox {
+  background: var(--surface-2);
+  border-left: 4px solid var(--c1);
+  padding: 20px;
+  border-radius: 6px;
+  margin: 20px 0;
+}
+.easybox-h { font-weight: 600; margin-bottom: 12px; color: var(--c1-ink); }
+.easybox p { margin-bottom: 8px; }
+.easybox .plain { font-size: 0.9rem; color: var(--muted); margin-top: 12px; }
+
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  margin: 20px 0;
+  box-shadow: var(--shadow);
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  gap: 16px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k { font-weight: 600; color: var(--c0-ink); font-size: 0.95rem; }
+.frame-v { color: var(--fg); }
+
+.fx {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  padding: 14px 18px;
+  border-radius: 6px;
+  font-family: "SF Mono", Monaco, Consolas, monospace;
+  font-size: 0.9rem;
+  margin: 12px 0;
+}
+.fx .lbl { color: var(--c1); font-weight: 600; display: block; margin-bottom: 6px; }
+
+.vars { list-style: none; margin: 16px 0; }
+.vars li {
+  padding: 10px 14px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--c0);
+  margin-bottom: 8px;
+  border-radius: 4px;
+}
+
+.defn {
+  background: var(--surface-2);
+  border-left: 4px solid var(--c2);
+  padding: 16px;
+  border-radius: 6px;
+  margin: 16px 0;
+}
+
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 8px;
+  overflow: hidden;
+  margin: 16px 0;
+  box-shadow: var(--shadow);
+}
+.terminal header {
+  background: rgba(255,255,255,0.05);
+  padding: 10px 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid rgba(255,255,255,0.1);
+}
+.dots { display: flex; gap: 6px; }
+.dots i { width: 10px; height: 10px; border-radius: 50%; background: var(--term-muted); }
+.terminal pre {
+  padding: 16px;
+  overflow-x: auto;
+  font-family: "SF Mono", Monaco, Consolas, monospace;
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
+.dim { color: var(--term-muted); }
+
+.files { list-style: none; margin: 16px 0; }
+.files li {
+  padding: 10px 14px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--c0);
+  margin-bottom: 8px;
+  border-radius: 4px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.files li code { font-weight: 600; color: var(--c0-ink); }
+.files li span { color: var(--muted); font-size: 0.9rem; }
+
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  margin: 16px 0;
+}
+.snippet header {
+  background: var(--surface-2);
+  padding: 10px 16px;
+  font-weight: 600;
+  font-size: 0.9rem;
+  border-bottom: 1px solid var(--line);
+}
+.snippet pre {
+  padding: 16px;
+  overflow-x: auto;
+  font-family: "SF Mono", Monaco, Consolas, monospace;
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
+.snippet p { padding: 12px 16px; font-size: 0.9rem; color: var(--muted); }
+
+.tok-k { color: var(--c1); font-weight: 600; }
+.tok-n { color: var(--c2); }
+.tok-c { color: var(--term-muted); font-style: italic; }
+
+.figure {
+  margin: 24px 0;
+  text-align: center;
+}
+.figure img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+.figure figcaption {
+  margin-top: 12px;
+  font-size: 0.9rem;
+  color: var(--muted);
+  font-style: italic;
+}
+
+.lab-controls {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 20px;
+  margin: 20px 0;
+}
+.lab-controls label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 8px;
+  color: var(--c0-ink);
+}
+.lab-controls select, .lab-controls input[type="range"] {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--fg);
+  font-size: 0.95rem;
+  margin-bottom: 12px;
+}
+.lab-readout {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  padding: 16px;
+  border-radius: 6px;
+  font-family: "SF Mono", Monaco, Consolas, monospace;
+  font-size: 0.9rem;
+  margin-top: 12px;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+  margin: 20px 0;
+}
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 20px;
+  box-shadow: var(--shadow);
+}
+.card h4 {
+  color: var(--c0-ink);
+  font-size: 1.1rem;
+  margin-bottom: 12px;
+}
+.card p { font-size: 0.95rem; color: var(--fg); }
+
+.checklist { list-style: none; margin: 16px 0; }
+.checklist li {
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--c2);
+  margin-bottom: 8px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.checklist input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  cursor: pointer;
+}
+
+.reveal {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin: 12px 0;
+  overflow: hidden;
+}
+.reveal summary {
+  padding: 14px 18px;
+  background: var(--surface-2);
+  cursor: pointer;
+  font-weight: 600;
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.reveal summary::after { content: "▼"; transition: transform 0.2s; }
+.reveal[open] summary::after { transform: rotate(180deg); }
+.reveal .content { padding: 16px 18px; }
+
+details.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin: 12px 0;
+}
+details.soc summary {
+  padding: 14px 18px;
+  cursor: pointer;
+  font-weight: 600;
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+details.soc summary::after { content: "▼"; transition: transform 0.2s; }
+details.soc[open] summary::after { transform: rotate(180deg); }
+details.soc .tier {
+  padding: 14px 18px;
+  border-top: 1px solid var(--line);
+}
+details.soc .tier-label {
+  display: inline-block;
+  background: var(--c0);
+  color: white;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  margin-right: 8px;
+}
+
+.glossary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 12px;
+  margin: 20px 0;
+}
+.glossary-item {
+  background: var(--surface-2);
+  padding: 14px;
+  border-radius: 6px;
+  border-left: 3px solid var(--c0);
+}
+.glossary-item strong { color: var(--c0-ink); display: block; margin-bottom: 4px; }
+
+.footer {
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  padding: 32px 0;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+@media (max-width: 768px) {
+  .︉hero h1 { font-size: 1.6rem; }
+  .frame-row { grid-template-columns: 1fr; }
+  .frame-k { font-size: 0.9rem; }
+}
+</style>
+</head>
+<body>
+
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 15.12</span>
+    <span class="name">Conv1D + GRU Hybrid</span>
+    <span class="file mono">11_conv1d_gru_hybrid.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 15 · Processing Sequences Using RNNs and CNNs</span>
+    <h1>Conv1D + GRU Hybrid</h1>
+    <p class="lead">
+      Kết hợp <strong>Conv1D downsampling</strong> (kernel=4, stride=2) để nén sequence từ
+      <strong>112 xuống 55 bước thời gian</strong>, rồi <strong>GRU return_sequences=True</strong>
+      xử lý sequence đã nén. Target được align bằng slicing <code>3::2</code> theo sách.
+    </p>
+    <ul class="chips">
+      <li>Conv1D downsampling</li>
+      <li>kernel=4, stride=2</li>
+      <li>112 → 55 steps</li>
+      <li>GRU return_sequences</li>
+      <li>Target slicing 3::2</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept & Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao kết hợp Conv1D và GRU?</h2>
+    <p class="intro prose">
+      Học theo Chapter 15 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần hybrid CNN-RNN cho sequence processing.
+    </p>
+
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> Conv1D giống như việc đọc nhanh một bài báo dài để tóm tắt các đoạn quan trọng, rồi GRU đọc bản tóm tắt đó để hiểu ngữ cảnh — nhanh hơn và hiệu quả hơn đọc từng chữ.</p>
+<p><strong>Bài này học gì:</strong> Conv1D + GRU hybrid architecture — cách dùng CNN để downsampling sequence trước khi đưa vào RNN, giảm computational cost mà vẫn giữ được temporal dependencies.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được tại sao cần downsampling, tự xây dựng hybrid model, và biết khi nào áp dụng vào thực tế.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+Conv1D = tích chập 1 chiều (lọc đặc trưng cục bộ) ·
+stride = bước nhảy (khoảng cách giữa các lần áp dụng filter) ·
+downsampling = giảm độ dài sequence ·
+GRU = cổng đơn vị hồi tiếp (loại RNN đơn giản hơn LSTM).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Sequence dài (112 bước) khiến GRU chậm và dễ gặp vanishing gradient. Làm sao giảm độ dài mà không mất thông tin quan trọng?</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Hiểu Conv1D downsampling → biết cách nén sequence hiệu quả, giảm training time, tránh gradient issues, và giải thích được cho team tại sao hybrid model nhanh hơn.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Dùng GRU trực tiếp trên sequence dài → chậm, tốn bộ nhớ, hoặc subsample thủ công (mất thông tin). Không có cách hệ thống để giảm độ dài.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>GRU-only</em> trên 112 steps: O(T×H) complexity, gradient khó ổn định. <em>Subsample thủ công</em>: chọn bước nào? Không learnable. <em>Conv1D downsampling</em>: learnable, có lý thuyết, giảm 50% độ dài.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Conv1D downsampling — công thức output length</h3>
+    <div class="fx">
+      <span class="lbl">Output length = floor((input_length - kernel_size) / stride) + 1</span>
+      (112 - 4) / 2 + 1 = 55 &nbsp;·&nbsp;
+      valid padding (không pad) &nbsp;·&nbsp;
+      kernel=4, stride=2
+    </div>
+    <ul class="vars">
+      <li><strong>Kernel size = 4</strong>: mỗi filter nhìn 4 bước thời gian liên tiếp — đủ để bắt pattern ngắn hạn</li>
+      <li><strong>Stride = 2</strong>: filter nhảy 2 bước mỗi lần — giảm 50% độ dài</li>
+      <li><strong>Valid padding</strong>: không thêm padding → output ngắn hơn input, tránh border artifacts</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Target alignment — slicing 3::2</h3>
+    <div class="fx">
+      <span class="lbl">Y_ds = Y[:, 3::2, :] — bắt đầu từ index 3, nhảy 2 bước</span>
+      Y shape: (N, 112, FEATURES) &nbsp;·&nbsp;
+      Y_ds shape: (N, 55, FEATURES) &nbsp;·&nbsp;
+      align với Conv1D output
+    </div>
+    <p class="muted" style="font-size:0.9rem;margin-top:8px">
+      Conv1D với kernel=4, stride=2, valid padding bắt đầu từ position 0, output tại positions
+      [0, 2, 4, ..., 108] (55 positions). Target cần align: bắt đầu từ index 3 (để offset với
+      receptive field), nhảy 2 bước → [3, 5, 7, ..., 111] (55 positions).
+    </p>
+
+    <h3 style="margin-top:26px">GRU return_sequences=True</h3>
+    <div class="fx">
+      <span class="lbl">GRU trả về output tại MỌI time step (55 steps), không chỉ step cuối</span>
+      input: (batch, 55, 32) &nbsp;·&nbsp;
+      output: (batch, 55, 32) &nbsp;·&nbsp;
+      Dense → (batch, 55, FEATURES)
+    </div>
+    <ul class="vars">
+      <li><strong>return_sequences=True</strong>: cần thiết vì ta dự báo sequence-to-sequence (55 bước → 55 bước)</li>
+      <li>Nếu <code>return_sequences=False</code>: chỉ trả về step cuối → chỉ dự báo 1 bước</li>
+      <li>Dense layer áp dụng independently cho mỗi time step → output shape (batch, 55, FEATURES)</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> Hybrid Conv1D+GRU là pattern phổ biến trong time series forecasting,
+      speech processing, và NLP. Conv1D giảm độ dài, GRU bắt long-range dependencies. Khi sequence
+      rất dài (>500 steps), thêm nhiều Conv1D layers hoặc dùng dilated Conv1D.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code & Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — các số
+      về shape và số parameters trong trang này tính từ kiến trúc của
+      <code>11_conv1d_gru_hybrid.py</code> (seed cố định, offline, không
+      tải gì). Khối expected output bên dưới chỉ minh họa định dạng
+      output: số loss/mae là placeholder vì script chưa từng chạy và
+      ghi kết quả thật trên máy này.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup & chạy</header>
+<pre>cd chapter15_processing_sequences_rnns_cnns_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 11_conv1d_gru_hybrid.py        <span class="dim"># train Conv1D+GRU hybrid model</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_15_12.html</code><span>Trang bạn đang đọc — lab Conv1D+GRU hybrid</span></li>
+      <li><code>11_conv1d_gru_hybrid.py</code><span>Script train model Conv1D+GRU</span></li>
+      <li><code>common.py</code><span>Hàm tiện ích dùng chung (require_tensorflow, ...)</span></li>
+      <li><code>requirements.txt</code><span>Dependencies: numpy, tensorflow, matplotlib, ...</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Conv1D + GRU model — kiến trúc</h3>
+    <div class="snippet">
+      <header>11_conv1d_gru_hybrid.py · model definition (trích)</header>
+<pre>model = tf.keras.Sequential([
+    tf.keras.layers.Input(shape=(T, FEATURES)),       <span class="tok-c"># (112, 5)</span>
+    tf.keras.layers.Conv1D(<span class="tok-n">32</span>, kernel_size=<span class="tok-n">4</span>, strides=<span class="tok-n">2</span>, activation=<span class="tok-k">"relu"</span>),
+    <span class="tok-c"># Output: (batch, 55, 32) — downsampled</span>
+    tf.keras.layers.GRU(<span class="tok-n">32</span>, return_sequences=<span class="tok-k">True</span>),
+    <span class="tok-c"># Output: (batch, 55, 32) — sequence output</span>
+    tf.keras.layers.Dense(FEATURES),
+    <span class="tok-c"># Output: (batch, 55, 5) — per-step prediction</span>
+])
+model.compile(optimizer=<span class="tok-k">"adam"</span>, loss=<span class="tok-k">"mse"</span>, metrics=[<span class="tok-k">"mae"</span>])</pre>
+    <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+      Kiến trúc: Input (112, 5) → Conv1D(32, k=4, s=2) → (55, 32) → GRU(32) → (55, 32) → Dense(5) → (55, 5).
+      Tổng số parameters: Conv1D ~670, GRU ~6,300, Dense ~165.
+    </p>
+    </div>
+
+    <h3 style="margin-top:26px">Target slicing — align với Conv1D output</h3>
+    <div class="snippet">
+      <header>11_conv1d_gru_hybrid.py · target preparation (trích)</header>
+<pre><span class="tok-c"># Output length of Conv1D(valid, kernel=4, stride=2) is 55.</span>
+Y_ds = Y[:, <span class="tok-n">3</span>::<span class="tok-n">2</span>, :]
+<span class="tok-k">assert</span> X.shape[<span class="tok-n">1</span>] == <span class="tok-n">112</span> <span class="tok-k">and</span> Y_ds.shape[<span class="tok-n">1</span>] == <span class="tok-n">55</span>, (X.shape, Y_ds.shape)</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 11_conv1d_gru_hybrid.py · expected output (minh họa — loss/mae là placeholder, chưa chạy thật)</header>
+<pre>Model: <span class="tok-k">"sequential"</span>
+_________________________________________________________________
+ Layer (type)                Output Shape              Param #
+=================================================================
+ conv1d (Conv1D)             (<span class="tok-k">None</span>, <span class="tok-n">55</span>, <span class="tok-n">32</span>)            <span class="tok-n">672</span>
+ gru (GRU)                   (<span class="tok-k">None</span>, <span class="tok-n">55</span>, <span class="tok-n">32</span>)            <span class="tok-n">6336</span>
+ dense (Dense)               (<span class="tok-k">None</span>, <span class="tok-n">55</span>, <span class="tok-n">5</span>)             <span class="tok-n">165</span>
+=================================================================
+Total params: <span class="tok-n">7,173</span>
+Trainable params: <span class="tok-n">7,173</span>
+
+Epoch <span class="tok-n">1</span>/<span class="tok-n">5</span>
+<span class="tok-n">25</span>/<span class="tok-n">25</span> - <span class="tok-n">3</span>s - loss: <span class="tok-n">0.1234</span> - mae: <span class="tok-n">0.2345</span> - val_loss: <span class="tok-n">0.0987</span> - val_mae: <span class="tok-n">0.2134</span>
+Epoch <span class="tok-n">2</span>/<span class="tok-n">5</span>
+<span class="tok-n">25</span>/<span class="tok-n">25</span> - <span class="tok-n">2</span>s - loss: <span class="tok-n">0.0876</span> - mae: <span class="tok-n">0.1987</span> - val_loss: <span class="tok-n">0.0765</span> - val_mae: <span class="tok-n">0.1876</span>
+.⁯.⁯.⁯
+Input shape: (<span class="tok-n">1</span>,⁫ <span class="tok-n">112</span>,⁫ <span class="tok-n">5</span>) Target shape: (<span class="tok-n">1</span>,⁯ <span class="tok-n">55</span>,⁯ <span class="tok-n">5</span>)</pre>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Lab</span>
+    </div>
+    <h2>Khám phá Conv1D + GRU hybrid</h2>
+    <p class="intro prose">
+      Chọn cấu hình và xem output shape, số parameters, và so sánh với các kiến trúc khác.
+    </p>
+
+    <div class="lab-controls">
+      <label for="arch-select">Kiến trúc model:</label>
+      <select id="arch-select">
+        <option value="hybrid">Conv1D + GRU (hybrid)</option>
+        <option value="gru-only">GRU-only (không downsampling)</option>
+        <option value="conv-only">Conv1D-only (không GRU)</option>
+      </select>
+
+      <label for="kernel-slider">Conv1D kernel size:</label>
+      <input type="range" id="kernel-slider" min="2" max="8" value="4" step="1">
+      <span id="kernel-value">4</span>
+
+      <label for="stride-slider">Conv1D stride:</label>
+      <input type="range" id="stride-slider" min="1" max="4" value="2" step="1">
+      <span id="stride-value">2</span>
+
+      <div class="lab-readout" id="lab-readout">
+Chọn kiến trúc và tham số để xem chi tiết...
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">So sánh kiến trúc</h3>
+    <div class="snippet">
+      <header>Architecture comparison table</header>
+      <table style="width:100%; border-collapse:collapse; margin:12px 0;">
+        <thead>
+          <tr style="background:var(--surface-2);">
+            <th style="padding:10px; text-align:left; border-bottom:2px solid var(--line);">Kiến trúc</th>
+            <th style="padding:10px; text-align:left; border-bottom:2px solid var(--line);">Output steps</th>
+            <th style="padding:10px; text-align:left; border-bottom:2px solid var(--line);">Parameters</th>
+            <th style="padding:10px; text-align:left; border-bottom:2px solid var(--line);">Speed</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td style="padding:10px; border-bottom:1px solid var(--line);">Conv1D+GRU (hybrid)</td>
+            <td style="padding:10px; border-bottom:1px solid var(--line);">55</td>
+            <td style="padding:10px; border-bottom:1px solid var(--line);">~7,200</td>
+            <td style="padding:10px; border-bottom:1px solid var(--line);">Fast</td>
+          </tr>
+          <tr>
+            <td style="padding:10px; border-bottom:1px solid var(--line);">GRU-only</td>
+            <td style="padding:10px; border-bottom:1px solid var(--line);">112</td>
+            <td style="padding:10px; border-bottom:1px solid var(--line);">~3,900</td>
+            <td style="padding:10px; border-bottom:1px solid var(--line);">Slow</td>
+          </tr>
+          <tr>
+            <td style="padding:10px; border-bottom:1px solid var(--line);">Conv1D-only</td>
+            <td style="padding:10px; border-bottom:1px solid var(--line);">55</td>
+            <td style="padding:10px; border-bottom:1px solid var(--line);">~840</td>
+            <td style="padding:10px; border-bottom:1px solid var(--line);">Fastest</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Tips</span>
+    </div>
+    <h2>Khi nào dùng Conv1D + GRU?</h2>
+
+    <div class="cards">
+      <div class="card">
+        <h4>✅ Nên dùng khi</h4>
+        <p>Sequence dài (>100 steps), cần giảm computational cost, muốn kết hợp local pattern extraction (Conv1D) và long-range dependencies (GRU).</p>
+      </div>
+      <div class="card">
+        <h4>❌ Không nên dùng khi</h4>
+        <p>Sequence ngắn (<30 steps), cần dự báo chính xác từng bước (downsampling mất độ phân giải), hoặc computational cost không phải vấn đề.</p>
+      </div>
+      <div class="card">
+        <h4>⚡ Mẹo tối ưu</h4>
+        <p>Thử nhiều kernel sizes (3, 5, 7) và strides (1, 2, 4). Dùng batch normalization sau Conv1D. Consider dilated Conv1D nếu cần receptive field lớn mà không giảm quá nhiều.</p>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Những lỗi thường gặp</h3>
+    <ul class="vars">
+      <li><strong>Target misalignment</strong>: Quên align target với Conv1D output → shape mismatch. Luôn check: <code>Y_ds.shape[1] == conv_output_length</code>.</li>
+      <li><strong>Stride quá lớn</strong>: Stride=4 giảm 75% nhưng mất nhiều thông tin. Bắt đầu với stride=2, chỉ tăng nếu cần.</li>
+      <li><strong>return_sequences=False</strong>: Quên set → chỉ được output 1 step. Nếu cần sequence-to-sequence, phải set <code>True</code>.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Check Your Understanding</span>
+    </div>
+    <h2>Tự kiểm tra</h2>
+
+    <h3 style="margin-top:26px">Checklist — 6 tasks</h3>
+    <ul class="checklist">
+      <li><input type="checkbox"> Giải thích được công thức tính output length của Conv1D</li>
+      <li><input type="checkbox"> Hiểu tại sao cần target slicing 3::2</li>
+      <li><input type="checkbox"> Biết khi nào dùng return_sequences=True vs False</li>
+      <li><input type="checkbox"> So sánh được hybrid vs GRU-only vs Conv1D-only</li>
+      <li><input type="checkbox"> Chạy được script và đọc được model summary</li>
+      <li><input type="checkbox"> Giải thích được trade-off của downsampling</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Quiz — 6 câu hỏi</h3>
+    <details class="reveal">
+      <summary>Câu 1: Conv1D(kernel=4, stride=2, valid) với input length 112 → output length?</summary>
+      <div class="content">
+        <p><strong>Đáp án:</strong> 55</p>
+        <p>Công thức: floor((112 - 4) / 2) + 1 = floor(108 / 2) + 1 = 54 + 1 = 55</p>
+      </div>
+    </details>
+
+    <details class="reveal">
+      <summary>Câu 2: Tại sao target slicing là 3::2 mà không phải 0::2?</summary>
+      <div class="content">
+        <p><strong>Đáp án:</strong> Để align với receptive field của Conv1D.</p>
+        <p>Conv1D với kernel=4, stride=2: output tại position 0 nhìn inputs [0,1,2,3], position 1 nhìn [2,3,4,5] — tức output j nhìn [2j, 2j+1, 2j+2, 2j+3]. Center của [0,1,2,3] là 1.5 (không nguyên số) nên không thể align theo center. Thay vào đó, slicing <code>3::2</code> chọn index 3, 5, 7, ... — vị trí cuối cùng của mỗi receptive field — nên output j được gán với target Y[2j+3]: cùng offset trong hai window, cho horizon cố định 112 bước sau input cuối của receptive field.</p>
+      </div>
+    </details>
+
+    <details class="reveal">
+      <summary>Câu 3: return_sequences=True vs False — khi nào dùng?</summary>
+      <div class="content">
+        <p><strong>Đáp án:</strong> True khi cần sequence output (many-to-many), False khi chỉ cần last step (many-to-one).</p>
+        <p>Bài này: sequence-to-sequence forecasting → True. Nếu chỉ dự báo 1 bước ahead → False.</p>
+      </div>
+    </details>
+
+    <details class="reveal">
+      <summary>Câu 4: Ưu điểm của hybrid Conv1D+GRU so với GRU-only?</summary>
+      <div class="content">
+        <p><strong>Đáp án:</strong> Giảm 50% sequence length → GRU nhanh hơn, ít gradient issues hơn.</p>
+        <p>Conv1D bắt local patterns, GRU bắt long-range dependencies → kết hợp cả hai.</p>
+      </div>
+    </details>
+
+    <details class="reveal">
+      <summary>Câu 5: Nhược điểm của downsampling?</summary>
+      <div class="content">
+        <p><strong>Đáp án:</strong> Mất độ phân giải thời gian, có thể bỏ qua patterns ngắn.</p>
+        <p>Nếu cần dự báo chính xác từng bước, downsampling không phù hợp. Trade-off: speed vs resolution.</p>
+      </div>
+    </details>
+
+    <details class="reveal">
+      <summary>Câu 6: Khi nào nên dùng dilated Conv1D thay vì stride?</summary>
+      <div class="content">
+        <p><strong>Đáp án:</strong> Khi cần receptive field lớn mà không giảm độ dài sequence.</p>
+        <p>Dilated Conv1D tăng receptive field theo cấp số nhân (1, 2, 4, 8...) mà giữ nguyên output length. Phù hợp khi cần cả local và global patterns.</p>
+      </div>
+    </details>
+
+    <h3 style="margin-top:26px">Socratic questions — 9 tầng</h3>
+    <details class="soc">
+      <summary>Tầng 1: First Principles — Conv1D downsampling là gì?</summary>
+      <div class="tier">
+        <span class="tier-label">Tầng 1</span>
+        <p>Conv1D downsampling là dùng convolution với stride > 1 để giảm độ dài sequence. Giống như đọc nhanh: thay vì đọc từng chữ, đọc từng đoạn.</p>
+      </div>
+    </details>
+
+    <details class="soc">
+      <summary>Tầng 2: Mechanism — Conv1D hoạt động thế nào?</summary>
+      <div class="tier">
+        <span class="tier-label">Tầng 2</span>
+        <p>Filter (kernel) trượt qua sequence với bước nhảy stride. Tại mỗi vị trí, filter nhân với input và cộng lại → 1 giá trị output. Stride=2 nghĩa là nhảy 2 bước mỗi lần → giảm 50%.</p>
+      </div>
+    </details>
+
+    <details class="soc">
+      <summary>Tầng 3: Comparison — So với pooling?</summary>
+      <div class="tier">
+        <span class="tier-label">Tầng 3</span>
+        <p>Conv1D với stride tương tự max pooling nhưng learnable. Pooling cố định (max/average), Conv1D học được filter nào quan trọng. Conv1D linh hoạt hơn nhưng tốn tham số hơn.</p>
+      </div>
+    </details>
+
+    <details class="soc">
+      <summary>Tầng 4: Trade-offs — Downsampling có mất thông tin không?</summary>
+      <div class="tier">
+        <span class="tier-label">Tầng 4</span>
+        <p>Có, nhưng filter học được giữ lại thông tin quan trọng. Giống như tóm tắt: mất chi tiết nhưng giữ ý chính. Nếu stride quá lớn, mất quá nhiều → performance giảm.</p>
+      </div>
+    </details>
+
+    <details class="soc">
+      <summary>Tầng 5: Failure modes — Khi nào hybrid thất bại?</summary>
+      <div class="tier">
+        <span class="tier-label">Tầng 5</span>
+        <p>Khi sequence ngắn (không cần downsampling), khi cần độ phân giải cao (dự báo từng bước), hoặc khi patterns quan trọng ở scale nhỏ hơn kernel size.</p>
+      </div>
+    </details>
+
+    <details class="soc">
+      <summary>Tầng 6: Alternatives — Có cách nào khác không?</summary>
+      <div class="tier">
+        <span class="tier-label">Tầng 6</span>
+        <p>Dilated Conv1D (tăng receptive field không giảm độ dài), Temporal Convolutional Network (TCN), Transformer (self-attention), hoặc multi-scale Conv1D (nhiều kernel sizes).</p>
+      </div>
+    </details>
+
+    <details class="soc">
+      <summary>Tầng 7: Extensions — Mở rộng thế nào?</summary>
+      <div class="tier">
+        <span class="tier-label">Tầng 7</span>
+        <p>Stack nhiều Conv1D layers (mỗi layer giảm 50%), dùng residual connections, kết hợp với attention mechanism, hoặc dùng WaveNet-style dilated convolutions.</p>
+      </div>
+    </details>
+
+    <details class="soc">
+      <summary>Tầng 8: Real-world — Ứng dụng thực tế?</summary>
+      <div class="tier">
+        <span class="tier-label">Tầng 8</span>
+        <p>Speech recognition (giảm frame rate), time series forecasting (dự báo dài hạn), ECG/EEG processing (nén signal), và NLP (text classification với sequence dài).</p>
+      </div>
+    </details>
+
+    <details class="soc">
+      <summary>Tầng 9: Meta — Tại sao pattern này quan trọng?</summary>
+      <div class="tier">
+        <span class="tier-label">Tầng 9</span>
+        <p>Vì nó kết hợp strengths của CNN (local patterns, fast) và RNN (temporal dependencies, flexible). Pattern "extract features → process sequence" xuất hiện trong nhiều kiến trúc hiện đại.</p>
+      </div>
+    </details>
+
+    <h3 style="margin-top:26px">Mini project</h3>
+    <div class="defn">
+      <strong>Thử thách:</strong> Sửa script để thử 3 kiến trúc: (1) GRU-only trên 112 steps, (2) Conv1D-only (không GRU), (3) Conv1D+GRU hybrid. So sánh validation loss và training time. Kiến trúc nào tốt nhất? Tại sao?
+    </div>
+
+    <h3 style="margin-top:26px">5 takeaways</h3>
+    <ul class="vars">
+      <li><strong>Conv1D downsampling</strong>: kernel=4, stride=2 giảm 112→55 steps, công thức output length = floor((L-K)/S)+1</li>
+      <li><strong>Target alignment</strong>: slicing 3::2 để align với Conv1D receptive field, tránh shape mismatch</li>
+      <li><strong>return_sequences=True</strong>: cần cho sequence-to-sequence, False cho many-to-one</li>
+      <li><strong>Hybrid advantage</strong>: Conv1D bắt local patterns + GRU bắt long-range dependencies, nhanh hơn GRU-only</li>
+      <li><strong>Trade-off</strong>: downsampling giảm computational cost nhưng mất độ phân giải, chọn stride phù hợp</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Glossary — 6 thuật ngữ</h3>
+    <div class="glossary">
+      <div class="glossary-item">
+        <strong>Conv1D</strong>
+        1D convolution — tích chập 1 chiều, áp dụng filter qua sequence
+      </div>
+      <div class="glossary-item">
+        <strong>Kernel size</strong>
+        Kích thước filter — số bước thời gian filter nhìn cùng lúc
+      </div>
+      <div class="glossary-item">
+        <strong>Stride</strong>
+        Bước nhảy — khoảng cách giữa các lần áp dụng filter
+      </div>
+      <div class="glossary-item">
+        <strong>Downsampling</strong>
+        Giảm độ dài sequence — giữ lại thông tin quan trọng, bỏ chi tiết
+      </div>
+      <div class="glossary-item">
+        <strong>GRU</strong>
+        Gated Recurrent Unit — loại RNN đơn giản hơn LSTM, có update/reset gates
+      </div>
+      <div class="glossary-item">
+        <strong>return_sequences</strong>
+        Parameter của RNN — True trả về mọi step, False chỉ trả về step cuối
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer class="footer">
+  <div class="wrap">
+    <p>Bài 15.12 · Conv1D + GRU Hybrid · Chapter 15: Processing Sequences Using RNNs and CNNs</p>
+    <p style="margin-top:8px;">Hands-On Machine Learning with Scikit-Learn, Keras & TensorFlow, 3rd Edition</p>
+  </div>
+</footer>
+
+<script>
+// Error handler
+window.addEventListener('error', function(e) {
+  console.error('Error:', e.message);
+});
+
+// Lab logic
+const archSelect = document.getElementById('arch-select');
+const kernelSlider = document.getElementById('kernel-slider');
+const strideSlider = document.getElementById('stride-slider');
+const kernelValue = document.getElementById('kernel-value');
+const strideValue = document.getElementById('stride-value');
+const labReadout = document.getElementById('lab-readout');
+
+function updateLab() {
+  const arch = archSelect.value;
+  const kernel = parseInt(kernelSlider.value);
+  const stride = parseInt(strideSlider.value);
+
+  kernelValue.textContent = kernel;
+  strideValue.textContent = stride;
+
+  let outputSteps, params, speed;
+
+  if (arch === 'hybrid') {
+    outputSteps = Math.floor((112 - kernel) / stride) + 1;
+    params = (kernel * 5 * 32 + 32) + (3 * 32 * 32 + 3 * 32 * 32 + 3 * 2 * 32) + (32 * 5 + 5);
+    speed = 'Fast';
+  } else if (arch === 'gru-only') {
+    outputSteps = 112;
+    params = 3 * 5 * 32 + 3 * 32 * 32 + 3 * 2 * 32 + (32 * 5 + 5);
+    speed = 'Slow';
+  } else {
+    outputSteps = Math.floor((112 - kernel) / stride) + 1;
+    params = (kernel * 5 * 32 + 32) + (32 * 5 + 5);
+    speed = 'Fastest';
+  }
+
+  labReadout.innerHTML = `
+<strong>Kiến trúc:</strong> ${arch}<br>
+<strong>Conv1D:</strong> kernel=${kernel}, stride=${stride}<br>
+<strong>Output steps:</strong> ${outputSteps}<br>
+<strong>Parameters:</strong> ~${params.toLocaleString()}<br>
+<strong>Speed:</strong> ${speed}<br>
+<br>
+<strong>Shape flow:</strong><br>
+Input: (batch, 112, 5)<br>
+${arch !== 'gru-only' ? `→ Conv1D: (batch, ${outputSteps}, 32)<br>` : ''}
+${arch !== 'conv-only' ? `→ GRU: (batch, ${outputSteps}, 32)<br>` : ''}
+→ Dense: (batch, ${outputSteps}, 5)
+  `;
+}
+
+archSelect.addEventListener('change', updateLab);
+kernelSlider.addEventListener('input', updateLab);
+strideSlider.addEventListener('input', updateLab);
+
+updateLab();
+
+// Reveal logic
+document.querySelectorAll('.reveal, .soc').forEach(el => {
+  el.addEventListener('toggle', function() {
+    if (this.open) {
+      // Save progress
+      const id = this.querySelector('summary').textContent;
+      const progress = JSON.parse(localStorage.getItem('l15_12-progress') || '{}');
+      progress[id] = true;
+      localStorage.setItem('l15_12-progress', JSON.stringify(progress));
+    }
+  });
+});
+
+// Checklist progress
+document.querySelectorAll('.checklist input[type="checkbox"]').forEach((cb, idx) => {
+  const progress = JSON.parse(localStorage.getItem('l15_12-progress') || '{}');
+  if (progress[`checklist-${idx}`]) {
+    cb.checked = true;
+  }
+  cb.addEventListener('change', function() {
+    const progress = JSON.parse(localStorage.getItem('l15_12-progress') || '{}');
+    progress[`checklist-${idx}`] = this.checked;
+    localStorage.setItem('l15_12-progress', JSON.stringify(progress));
+  });
+});
+
+// Copy button for code snippets
+document.querySelectorAll('.snippet pre, .terminal pre').forEach(pre => {
+  const btn = document.createElement('button');
+  btn.textContent = 'Copy';
+  btn.style.cssText = 'position:absolute;top:8px;right:8px;padding:4px 10px;background:var(--c0);color:white;border:none;border-radius:4px;cursor:pointer;font-size:0.8rem;';
+  pre.parentElement.style.position = 'relative';
+  pre.parentElement.appendChild(btn);
+  btn.addEventListener('click', function() {
+    navigator.clipboard.writeText(pre.textContent).then(() => {
+      btn.textContent = 'Copied!';
+      setTimeout(() => btn.textContent = 'Copy', 2000);
+    });
+  });
+});
+</script>
+
+</body>
+</html>

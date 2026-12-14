@@ -1,0 +1,1747 @@
+<meta charset="utf-8">
+<title>Custom Layer-Normalized RNN Cell</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='4' cy='8' r='3' fill='%231f77b4'/><circle cx='8' cy='8' r='3' fill='%23ff7f0e'/><circle cx='12' cy='8' r='3' fill='%232ca02c'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 15.10 về Custom Layer-Normalized RNN Cell: tự viết LNSimpleRNNCell kế thừa tf.keras.layers.Layer với SimpleRNNCell activation=None cộng LayerNormalization rồi tanh, hợp đồng state_size output_size call, dùng với tf.keras.layers.RNN và return_sequences, LayerNorm chuẩn hóa pre-activation theo feature, toy data 256x56x5 seed 42, bài processing sequences RNN chapter 15. Hay còn gọi là bài viết custom RNN cell, bài LayerNorm cho RNN, lesson 15.10.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/9.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "LN pipeline explorer": select stage {input,
+   linear, layer_norm, activation, state} + slider units 8..128
+   → canvas 5 ô highlight stage, readout shape/param; Bảng 1
+   tham số tính từ shape theo U (U²+9U+1); Bảng 2 so SimpleRNN
+   vs custom cell. Frame First Principles + Socratic 9 tầng
+   (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 15.10</span>
+    <span class="name">Custom Layer-Normalized RNN Cell</span>
+    <span class="file mono">09_custom_layer_normalized_rnn_cell.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 15 · Processing Sequences Using RNNs and CNNs phần 10</span>
+    <h1>Custom Layer-Normalized RNN Cell</h1>
+    <p class="lead">
+      Tự viết <strong>LNSimpleRNNCell</strong> đúng mẫu sách: gộp
+      <code>SimpleRNNCell</code> (chỉ tuyến tính) + <code>LayerNormalization</code>
+      + <code>tanh</code>, rồi đưa vào <code>tf.keras.layers.RNN</code>.
+      Toy sequence <strong>(256, 56, 5)</strong>, <strong>units = 32</strong>,
+      seed 42, <strong>3 epochs</strong> — bài này giải phẫu
+      <em>từng dòng của <code>call()</code></em> và hợp đồng
+      <code>state_size / output_size</code> mà Keras đòi ở một custom cell.
+    </p>
+    <ul class="chips">
+      <li>custom cell contract</li>
+      <li>LayerNorm trước tanh</li>
+      <li>tf.keras.layers.RNN</li>
+      <li>return_sequences=True</li>
+      <li>seed 42 · 256×56×5 · units 32</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao tự viết một cell có LayerNorm?</h2>
+    <p class="intro prose">
+      Học theo Chapter 15 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần xử lý gradient khi train RNN — nối tiếp bài 15.9
+      (gradient clipping + dropout) bằng cách chuẩn hóa ngay
+      <em>trong</em> một time step thay vì vá từ bên ngoài.
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> cùng một phép tính, nhưng cho "canh trung bình + chia độ lệch" trước khi dùng — dữ liệu đầu ra về cùng một "mức" nên mạng học êm hơn. LayerNorm trong RNN cũng vậy: nó canh pre-activation ngay trước khi <code>tanh</code> bấm.</p>
+<p><strong>Bài này học gì:</strong> viết lớp <code>LNSimpleRNNCell</code> kế thừa <code>tf.keras.layers.Layer</code>, với thứ tự <code>linear → LayerNorm → tanh</code>, và dùng nó qua <code>tf.keras.layers.RNN(cell, return_sequences=True)</code>.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được hợp đồng <code>state_size / output_size / call()</code>, tự sửa cell cho task riêng, và biết vì sao <code>SimpleRNNCell</code> phải đặt <code>activation=None</code>.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+Layer Normalization = chuẩn hóa theo chiều đặc trưng ·
+custom cell = "ô" RNN viết tay, gắn vào wrapper ·
+pre-activation = giá trị tuyến tính trước khi kích hoạt ·
+state = trạng thái ẩn mang sang bước kế tiếp.</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">RNN huấn luyện trên chuỗi dài dễ hỏng: gradient nổ/tan, và pre-activation lệch miền qua từng time step. Bài 15.9 (<code>08_rnn_gradient_stability_dropout.py</code>) mới chỉ vá <em>từ bên ngoài</em> bằng gradient clipping + dropout — không gì chuẩn hóa chính hidden pre-activation bên trong cell.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Viết được custom cell = mở được bất kỳ bước tính toán nào trong Keras (thêm normalization, đổi gating, state tùy biến) thay vì bị giới hạn ở <code>SimpleRNN</code>/<code>LSTM</code> dựng sẵn; đồng thời đọc hiểu code mẫu sách và debug shape khi <code>fit()</code> báo lỗi.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Dùng <code>keras.layers.SimpleRNN</code> (bài 15.5) rồi chồng thêm <code>BatchNormalization</code> layer phía sau — không kiểm soát được thứ tự <code>linear → norm → activation</code> <em>bên trong</em> một time step, và BatchNorm lấy thống kê theo batch (sai với dữ liệu chuỗi).</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>SimpleRNN thuần</em> không chuẩn hóa pre-activation → train khó ổn định với chuỗi 56 bước. <em>BatchNorm</em> trộn thống kê giữa các sample trong batch. <em>LayerNorm</em> chuẩn hóa theo feature của từng sample từng bước — nhưng layer dựng sẵn không cho chèn giữa cell, nên <strong>bắt buộc tự viết cell</strong> (đúng chủ đề bài này).</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Hợp đồng custom cell với Keras</h3>
+    <div class="fx">
+      <span class="lbl">Một bước time step — cell trả output và state mới (luôn là list)</span>
+      h<sub>t</sub> = tanh( <b>LN</b>( x<sub>t</sub>·W + h<sub>t−1</sub>·U + b ) ) &nbsp;→&nbsp; return ( h<sub>t</sub>, [h<sub>t</sub>] )
+    </div>
+    <ul class="vars">
+      <li><strong><code>state_size</code> = units</strong> (script: 32) — wrapper dùng để khởi tạo state zeros mỗi chuỗi</li>
+      <li><strong><code>output_size</code> = units</strong> — kích thước output mỗi time step</li>
+      <li><strong><code>call(inputs, states, training=None)</code></strong> trả <code>(normalized, [normalized])</code> — state <em>phải</em> là list, kể cả khi chỉ có một tensor</li>
+      <li>Inner cell: <code>SimpleRNNCell(units, activation=None)</code> → chỉ trả pre-activation <code>z</code>; <code>LayerNormalization()</code> và <code>tanh</code> do chính <code>call()</code> áp sau đó</li>
+      <li>Script: <code>X = tf.random.normal((256, 56, 5))</code> = [batch=256, time=56, features=5]</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Thứ tự ba phép: linear → LayerNorm → tanh</h3>
+    <div class="fx">
+      <span class="lbl">Chính dòng <code>self.activation(self.layer_norm(outputs))</code> trong call()</span>
+      z = x<sub>t</sub>·W + h<sub>t−1</sub>·U + b &nbsp;→&nbsp; ẑ = γ ⊙ (z − μ) / √(σ² + ε) + β &nbsp;→&nbsp; h<sub>t</sub> = tanh(ẑ)
+    </div>
+    <ul class="vars">
+      <li><strong>μ, σ²</strong> tính theo chiều <em>feature</em> của mỗi (sample, time step) — không đụng tới batch, không leak giữa các chuỗi</li>
+      <li><strong><code>activation=None</code></strong> ở cell trong là chìa khóa: nếu để <code>tanh</code> mặc định thì hàm kích hoạt chạy <em>trước</em> LN — mất ý nghĩa chuẩn hóa pre-activation</li>
+      <li><strong>γ, β</strong> là tham số học được của <code>LayerNormalization</code>, shape <code>(32,)</code></li>
+      <li>State mới chính là output <em>đã chuẩn hóa rồi mới kích hoạt</em> → truyền tiếp <code>[normalized]</code> sang bước t+1</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Đóng gói bằng tf.keras.layers.RNN</h3>
+    <div class="fx">
+      <span class="lbl">Cell lo "một bước"; wrapper lo vòng lặp theo thời gian (unrolling — bài 15.1)</span>
+      RNN( LNSimpleRNNCell(32), return_sequences=True ): (B, 56, 5) → <b>(B, 56, 32)</b> → Dense(1) → (B, 56, 1)
+    </div>
+    <ul class="vars">
+      <li><code>tf.keras.layers.RNN</code> lặp 56 time step, ghép state qua các bước, và cho BPTT (bài 15.2) đi ngược toàn bộ</li>
+      <li><strong><code>return_sequences=True</code></strong> trả output <em>mọi</em> bước → chuỗi (256, 56, 32); <code>Dense(1)</code> mới có nghĩa với dữ liệu chuỗi</li>
+      <li>Target trong script: <code>y = mean(X[:, -14:, :], axis=-1)</code> shape <strong>(256, 14, 1)</strong> — trung bình 14 bước cuối, mỗi feature</li>
+      <li><code>model.compile(adam, mse, mae)</code> + <code>fit(..., epochs=3, batch_size=32, validation_split=0.2)</code></li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> chạy <code>python 09_custom_layer_normalized_rnn_cell.py</code>
+      (cần TensorFlow — <code>pip install -r requirements.txt</code>). Script
+      seed 42, in <code>model.summary()</code> rồi 3 epoch; giữ seed khi muốn
+      tái lập số, đổi <code>units</code> hoặc <code>activation</code> để thấy
+      param và đường cong loss đổi.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script. Script cần
+      <strong>TensorFlow</strong> (<code>tensorflow&gt;=2.15</code>) — trang này
+      không môi trường TF, nên terminal output là
+      <strong>expected output (from script docs)</strong>: mô tả cấu trúc
+      <code>summary()</code>/<code>fit()</code>, không bịa số loss.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter15_processing_sequences_rnns_cnns_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 09_custom_layer_normalized_rnn_cell.py   <span class="dim"># cần TensorFlow</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_15_10.html</code><span>Trang bạn đang đọc — lab LN pipeline</span></li>
+      <li><code>09_custom_layer_normalized_rnn_cell.py</code><span>Script chính — cell LNSimpleRNNCell + model toy</span></li>
+      <li><code>08_rnn_gradient_stability_dropout.py</code><span>Bài 15.9 (trước): clip gradient + dropout</span></li>
+      <li><code>10_lstm_and_gru_comparison.py</code><span>Bài 15.11 (sau): gates thay norm tay</span></li>
+      <li><code>README.md</code><span>Curriculum Chapter 15 — 16 lab</span></li>
+      <li><code>requirements.txt</code><span>numpy, pandas, matplotlib, sklearn, tensorflow…</span></li>
+      <li><code>outputs/</code><span>Lesson này không sinh figure (02_ridership_last_year.png thuộc bài 15.3)</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">1. Custom cell — subclass Layer, ba thuộc tính bắt buộc</h3>
+    <div class="snippet">
+      <header>09_custom_layer_normalized_rnn_cell.py · LNSimpleRNNCell (trích)</header>
+<pre><span class="tok-k">class</span> LNSimpleRNNCell(tf.keras.layers.Layer):
+    <span class="tok-k">def</span> __init__(self, units, activation=<span class="tok-s">"tanh"</span>, **kwargs):
+        <span class="tok-k">super</span>().__init__(**kwargs)
+        self.state_size = units                    <span class="tok-c"># contract với RNN wrapper</span>
+        self.output_size = units
+        self.simple_rnn_cell = tf.keras.layers.SimpleRNNCell(units, activation=<span class="tok-k">None</span>)
+        self.layer_norm = tf.keras.layers.LayerNormalization()
+        self.activation = tf.keras.activations.get(activation)
+
+    <span class="tok-k">def</span> call(self, inputs, states, training=<span class="tok-k">None</span>):
+        outputs, _new_states = self.simple_rnn_cell(inputs, states, training=training)
+        normalized = self.activation(self.layer_norm(outputs))
+        <span class="tok-k">return</span> normalized, [normalized]             <span class="tok-c"># output, state mới</span></pre>
+    </div>
+
+    <h3 style="margin-top:26px">2. Toy data + model — sequence-to-sequence</h3>
+    <div class="snippet">
+      <header>09_custom_layer_normalized_rnn_cell.py · model (trích)</header>
+<pre>tf.random.set_seed(<span class="tok-n">42</span>)
+X = tf.random.normal((<span class="tok-n">256</span>, <span class="tok-n">56</span>, <span class="tok-n">5</span>))                              <span class="tok-c"># [batch, time, features]</span>
+y = tf.reduce_mean(X[:, -<span class="tok-n">14</span>:, :], axis=-<span class="tok-n">1</span>, keepdims=<span class="tok-k">True</span>)       <span class="tok-c"># (256, 14, 1)</span>
+model = tf.keras.Sequential([
+    tf.keras.layers.Input(shape=(<span class="tok-n">56</span>, <span class="tok-n">5</span>)),
+    tf.keras.layers.RNN(LNSimpleRNNCell(<span class="tok-n">32</span>), return_sequences=<span class="tok-k">True</span>),
+    tf.keras.layers.Dense(<span class="tok-n">1</span>),
+])
+model.compile(optimizer=<span class="tok-s">"adam"</span>, loss=<span class="tok-s">"mse"</span>, metrics=[<span class="tok-s">"mae"</span>])
+model.summary()
+model.fit(X, y, epochs=<span class="tok-n">3</span>, batch_size=<span class="tok-n">32</span>, validation_split=<span class="tok-n">0.2</span>, verbose=<span class="tok-n">2</span>)</pre>
+      <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+        Seed 42 cố định; y lấy trung bình 14 bước cuối của X (mỗi mẫu một
+        vector 14×1). Đọc lại shape y và output model trước khi fit — xem
+        "Bẫy thường gặp" ở khối Engineering.
+      </p>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> expected output (from script docs)</header>
+<pre><span class="dim"># Script cần TensorFlow — output dưới đây mô tả cấu trúc theo code,
+# không phải số đo (chưa chạy thật trong môi trường này).
+# Loss/mae để trống: không bịa số.</span>
+
+Model: <span class="tok-s">"sequential"</span>
+_________________________________________________________________
+ Layer (type)                   Output Shape              Param #
+=================================================================
+ rnn (RNN)                      (None, 56, 32)            <span class="dim">= cell + LN — xem Bảng 1</span>
+ dense (Dense)                  (None, 56, 1)             <span class="tok-n">33</span>   <span class="dim"># 32×1 + 1</span>
+=================================================================
+Total params: <span class="dim">&lt;chạy script để thấy — đối chiếu Bảng 1 (units=32)&gt;</span>
+Trainable params: <span class="dim">&lt;...&gt;</span>   Non-trainable params: <span class="dim">&lt;...&gt;</span>
+
+Train on <span class="tok-n">204</span> samples, validate on <span class="tok-n">52</span> samples     <span class="dim"># 256 × 0.8, validation_split=0.2</span>
+Epoch 1/3
+<span class="dim">- loss: ...   mae: ...   val_loss: ...   val_mae: ...</span>
+Epoch 2/3
+<span class="dim">- loss: ...   mae: ...   val_loss: ...   val_mae: ...</span>
+Epoch 3/3
+<span class="dim">- loss: ...   mae: ...   val_loss: ...   val_mae: ...</span></pre>
+    </div>
+
+    <p class="muted" style="font-size:0.85rem;margin-top:12px">
+      Số <strong>204/52</strong> và <strong>33</strong> là tính từ tham số của
+      script (256 × 0.8; Dense 32×1+1) — còn loss/mae và tổng param phải lấy
+      từ <code>model.summary()</code> khi bạn chạy thật. Không có figure trong
+      <code>outputs/</code> cho lesson này.
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>LN pipeline explorer — chọn stage, kéo units</h2>
+    <p class="intro prose">
+      Sơ đồ 5 stage của <code>call()</code> — mỗi ô là một dòng code trong
+      script. Chọn <strong>stage</strong> bằng select để highlight và đọc
+      readout; kéo slider <strong>units</strong> (mặc định 32 như script) để
+      shape và bảng tham số tính lại theo công thức. Số trong bảng
+      <em>tính từ shape của script</em>, không phải số in ra
+      <code>model.summary()</code>.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ sơ đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="lnCanvas" width="800" height="380" aria-label="Sơ đồ pipeline 5 stage của LNSimpleRNNCell: input, linear, layer norm, tanh, state"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Input</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Linear z</span>
+        <span><i class="sw-dot" style="background:var(--success)"></i>LayerNorm</span>
+        <span><i class="sw-dot" style="background:var(--danger)"></i>tanh</span>
+        <span><i class="sw-dot" style="background:#7b5ea7"></i>State</span>
+        <span class="mono" id="canvasNote">stage: input</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="stageSelect">Stage trong call()</label>
+            <span class="c-value" id="stageLabel">Input</span>
+          </div>
+          <select id="stageSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit">
+            <option value="input" selected>1 · Input — x_t và state h_{t−1}</option>
+            <option value="linear">2 · Linear — SimpleRNNCell (activation=None)</option>
+            <option value="layer_norm">3 · LayerNormalization</option>
+            <option value="activation">4 · Activation — tanh</option>
+            <option value="state">5 · State — return (h_t, [h_t])</option>
+          </select>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="unitsSlider">Units (chiều hidden)</label>
+            <span class="c-value" id="unitsLabel">U = 32</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="unitsSlider" min="8" max="128" step="8" value="32" aria-label="Chọn số units từ 8 đến 128">
+          </div>
+          <p class="ctrl-note">
+            Select đổi stage đang highlight; slider đổi <strong>units</strong>
+            (script dùng 32) — Bảng 1 và readout tính lại shape/tham số theo
+            công thức <code>5·U + U² + U</code>… ngay lập tức.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Stage hiện tại</h3>
+          <dl>
+            <dt>Stage</dt><dd id="valStage">—</dd>
+            <dt>Tính gì</dt><dd id="valCompute">—</dd>
+            <dt>Output shape</dt><dd id="valShape">—</dd>
+            <dt>Tham số stage</dt><dd class="good" id="valParams">—</dd>
+            <dt>Ghi chú</dt><dd id="valNote">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · Tham số model theo units — tính từ shape (không phải số in ra)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Thành phần</th><th>Shape (U = slider)</th><th id="unitsHead">Tham số (U = 32)</th><th>Công thức</th></tr>
+        </thead>
+        <tbody id="param-tbody">
+          <tr><td colspan="4" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 2 · SimpleRNN dựng sẵn vs LNSimpleRNNCell (bài này)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Khía cạnh</th><th>keras.layers.SimpleRNN (15.5)</th><th>LNSimpleRNNCell (15.10)</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Thứ tự trong một step</td><td class="mono">z → tanh(z)</td><td class="mono">z → LayerNorm(z) → tanh</td></tr>
+          <tr><td>Chuẩn hóa pre-activation</td><td class="mono">không</td><td class="mono">LayerNormalization theo feature</td></tr>
+          <tr><td>Viết code</td><td class="mono">zero — dùng layer có sẵn</td><td class="mono">subclass Layer + call()</td></tr>
+          <tr><td>Gói bằng</td><td class="mono">layer tự lặp theo time</td><td class="mono">tf.keras.layers.RNN(cell)</td></tr>
+          <tr><td>Xử lý gradient (liên hệ 15.9)</td><td class="mono">chỉ clip/dropout từ ngoài</td><td class="mono">thêm chuẩn hóa trong cell</td></tr>
+          <tr><td>Tham số extra</td><td class="mono">0</td><td class="mono">γ + β = 2×U (32×2 = 64)</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Bảng 1</strong>: kéo slider tới U=128 → recurrent params nhảy
+      U²=16384 (chiếm phần lớn tổng); đây là lý do SimpleRNN/RNN cell tốn
+      tham số theo bình phương hidden, không theo độ dài chuỗi.</li>
+      <li><strong>Bảng 2</strong>: difference duy nhất "có chủ đích" là vị trí
+      LayerNorm — mọi thứ khác (unrolling, fit, optimizer) giữ nguyên nhờ
+      hợp đồng <code>state_size / output_size / call()</code>.</li>
+      <li><strong>γ + β = 2×U</strong> là giá trị phải thấy trong
+      <code>model.summary()</code> của <code>rnn</code> layer khi bạn chạy
+      script — đó là cách verify "LN đã thật sự vào model".</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Custom cell trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Cell là "plugin một bước tính toán": bạn thay một dòng trong pipeline
+      sequence, mọi thứ còn lại (fit, checkpoint, gradient) vẫn chạy — miễn
+      bạn giữ đúng hợp đồng với <code>tf.keras.layers.RNN</code>.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào viết custom cell</div>
+        <p>Một bước tính toán không có trong thư viện: chuẩn hóa tùy chỉnh (bài này), gating khác LSTM/GRU, state nhiều tensor, activation nghiên cứu, hoặc muốn đặt LayerNorm <em>chính xác</em> giữa linear và tanh. Keras nhận cell qua <code>tf.keras.layers.RNN(cell)</code> — optimizer/BPTT/masking giữ nguyên.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
+        <p><code>SimpleRNN</code>/<code>LSTM</code>/<code>GRU</code> dựng sẵn đủ cho phần lớn việc (15.5, 15.11); chỉ đổi activation thì truyền tham số; chuỗi rất dài cần gates hơn norm thuần; quan sát cục bộ → Conv1D (15.12–15.13). Đừng viết cell khi chưa biết verify shape/state — chi phí debug lớn hơn lợi ích.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Đặt <code>state_size</code>/<code>output_size</code> trong <code>__init__</code>; (2) <code>call()</code> luôn trả list state; (3) <code>activation=None</code> trong cell trong, tự áp activation sau LN; (4) seed 42 khi cần tái lập; (5) test cell với batch (1, features) trước khi <code>fit()</code> full; (6) <code>return_sequences</code> đúng tầng khi stack layer.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Thiếu <code>state_size</code>/<code>output_size</code></strong>
+          → wrapper không biết kích thước state để khởi tạo zeros → lỗi ngay lúc build;
+          (2) <strong>Trả tensor thay <code>[tensor]</code></strong> → shape error vì RNN mong state là list;
+          (3) <strong>Để <code>activation="tanh"</code> trong <code>SimpleRNNCell</code></strong> → tanh chạy trước LN, sai mẫu sách;
+          (4) <strong>Shape target ≠ output</strong> — script: <code>y (256, 14, 1)</code> vs <code>model (None, 56, 1)</code>: luôn assert hai shape khớp trước <code>fit()</code> (loss broadcast sẽ báo incompatible shapes);
+          (5) <strong>Quên <code>return_sequences</code></strong> khi nối layer sequence phía sau;
+          (6) <strong>So loss tuyệt đối</strong> giữa hai lần chạy không cùng seed.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>15.9</strong> (<code>08_…dropout.py</code>): clip gradient +
+          dropout — vá triệu chứng từ ngoài cell.<br>
+          <strong>15.5</strong> (<code>05_…rnn.py</code>): chính là cell trong
+          không có LN.<br>
+          <strong>15.11</strong> (<code>10_lstm_and_gru.py</code>): gates
+          giải quyết gradient thay cho norm "hand-crafted", có kernel GPU.<br>
+          <strong>15.6 deep RNN</strong>: stack nhiều tầng → LN càng quan trọng.<br>
+          <strong>15.12–15.13 Conv1D</strong>: bỏ luôn recurrence.<br>
+          <strong>Chương 16</strong>: attention thay state tuần tự.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường (venv + pip install) và chạy python 09_custom_layer_normalized_rnn_cell.py</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Đọc model.summary() — đối chiếu param của layer rnn với Bảng 1 (units=32)</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở Interactive HTML — chọn 5 stage, kéo slider units, đọc readout</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Xem Bảng 1 (tham số theo U) + Bảng 2 (SimpleRNN vs custom cell)</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Vẽ tay pipeline z → LN → tanh với shape (batch, 32) và đánh dấu state mới</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Hợp đồng của một custom RNN cell với Keras gồm những gì? Kể 3 điều bắt buộc.</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        (1) Kế thừa <code>tf.keras.layers.Layer</code>;
+        (2) đặt <code>self.state_size</code> và <code>self.output_size</code>
+        (script: đều bằng <code>units</code>);
+        (3) implement <code>call(inputs, states, training=None)</code> trả
+        <code>(output, new_states)</code> với state là <strong>list</strong>.
+        Thiếu (2) → <code>tf.keras.layers.RNN</code> không biết kích thước state
+        để khởi tạo zeros mỗi chuỗi → lỗi khi build.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Vì sao <code>SimpleRNNCell</code> được tạo với <code>activation=None</code> thay vì mặc định <code>tanh</code>?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        Vì activation phải áp <strong>SAU</strong> LayerNorm — dòng
+        <code>self.activation(self.layer_norm(outputs))</code>. Nếu để
+        <code>tanh</code> trong cell trong thì hàm kích hoạt chạy trước LN:
+        LN làm việc trên giá trị đã nén về (−1, 1) và ta vô tình áp hai lớp
+        kích hoạt chồng nhau. Với <code>activation=None</code>, cell trong chỉ
+        trả pre-activation <code>z = x·W + h·U + b</code> cho LN xử lý.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Viết lại thứ tự ba phép trong <code>call()</code> và giải thích vì sao đúng thứ tự đó.</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        (1) <code>simple_rnn_cell(inputs, states)</code> → <code>z</code> tuyến
+        tính (activation=None); (2) <code>layer_norm(z)</code> → ẑ với
+        μ, σ² theo chiều feature; (3) <code>self.activation(ẑ)</code> →
+        <code>tanh</code> nén về (−1, 1). LN trên <em>pre-activation</em> (chưa
+        nén) là chuẩn hóa thống kê có ý nghĩa; tanh cuối cùng vừa nén biên,
+        vừa trả state đã chuẩn hóa để truyền tiếp.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Vì sao dùng <code>tf.keras.layers.RNN(cell)</code> thay vì tự viết <code>for</code> 56 bước?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Wrapper lo vòng lặp time (unrolling — bài 15.1), khởi tạo/reset state
+        mỗi chuỗi, batching/masking, và cho BPTT (bài 15.2) đi ngược toàn bộ
+        graph — tất cả trong graph mode nên chạy nhanh. Cell chỉ lo "một bước".
+        Tự viết <code>for</code> = chậm (Python loop), dễ sai state/mask, và
+        không có optimizer/fit miễn phí.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> <code>return_sequences=True</code> cho output shape nào? Bỏ <code>False</code> thì sao?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        Input <code>(None, 56, 5)</code> → <code>True</code>:
+        <code>(None, 56, 32)</code>, <code>Dense(1)</code> →
+        <code>(None, 56, 1)</code> — dự báo mỗi time step (sequence-to-sequence).
+        <code>False</code>: <code>(None, 32)</code> → <code>Dense(1)</code> →
+        <code>(None, 1)</code> — một giá trị cho cả chuỗi. Script chọn
+        <code>True</code> vì target mang chiều time — và luôn assert
+        <code>y</code> khớp <code>y_pred</code> trước khi fit (xem Bẫy).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> LayerNorm ở đây chuẩn hóa theo chiều nào? Khác <code>BatchNormalization</code> ra sao?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        Theo <strong>chiều feature</strong> (<code>axis=-1</code>) của từng
+        sample tại từng time step: μ, σ² lấy từ chính <code>units</code> phần
+        tử của vector đó, với γ, β học được. BatchNorm lấy thống kê trung bình
+        <em>qua batch</em> — không ổn định với batch nhỏ và trộn thông tin giữa
+        các chuỗi; LN không phụ thuộc batch nên hợp với dữ liệu sequence.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao cần LayerNorm trong cell thay vì chỉ clip gradient / dropout như bài 15.9?</summary>
+      <div class="soc-a">Clip chặn gradient <em>nổ</em>, dropout giảm overfit — cả hai đều sửa từ <b>bên ngoài</b> và không đụng tới phân phối của pre-activation. LN đưa <code>z</code> về trung bình 0 / độ lệch 1 ngay trước <code>tanh</code>, nên tín hiệu xuyên 56 time step ổn định hơn về mặt thống kê — train êm hơn mà không cần tinh chỉnh clip threshold.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất "custom cell" là gì — Keras thay đổi gì ở cách nó gọi code mình?</summary>
+      <div class="soc-a">Keras <b>không</b> biết nội dung cell; nó chỉ đòi hợp đồng <code>state_size</code>, <code>output_size</code>, và <code>call()</code> trả <code>(output, [state])</code>. <code>tf.keras.layers.RNN</code> dùng đúng contract đó để khởi tạo zeros, lặp theo time, nối state t→t+1. Nhờ vậy "một bước tính toán tùy ý" của bạn vẫn đi cùng optimizer, <code>fit()</code> và BPTT.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify LNSimpleRNNCell này đúng?</summary>
+      <div class="soc-a">(1) Chạy script, mở <code>model.summary()</code> — param của <code>rnn</code> phải bằng SimpleRNNCell (160+1024+32) cộng LayerNorm (γ+β=64); (2) tay tính theo Bảng 1 với U=32; (3) test riêng cell: <code>call()</code> trên input <code>(1, 5)</code> trả tensor <code>(1, 32)</code> và list một phần tử; (4) tắt LN (thay bằng identity) thì output phải trùng <code>SimpleRNNCell(activation="tanh")</code>.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu bỏ LayerNorm và đặt activation="tanh" ngay trong SimpleRNNCell thì sao?</summary>
+      <div class="soc-a">Bạn có đúng <code>SimpleRNN</code> chuẩn của bài 15.5: <code>z → tanh(z)</code>, không chuẩn hóa. Ngược lại, nếu đặt LayerNorm <em>sau</em> tanh thì vẫn train được nhưng chuẩn hóa trên miền (−1, 1) đã nén — mất ý nghĩa "canh pre-activation". Điểm mấu chốt luôn là <b>vị trí</b>: LN nằm giữa linear và activation.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Tự viết cell vs dùng LSTM/GRU có sẵn (15.11) — đánh đổi gì?</summary>
+      <div class="soc-a"><b>Tự viết</b>: linh hoạt tuyệt đối (thêm norm/gating/state tùy biến, đúng mẫu sách) nhưng mất fast-path kernel GPU, và bạn phải tự test shape/state. <b>LSTM/GRU</b>: gates giải quyết vanishing đã được tối ưu, code ít hơn, kiến trúc cố định. Chọn cell = chọn kiểm soát; chọn LSTM = chọn tốc độ và độ tin cậy.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Những cách cell này có thể hỏng?</summary>
+      <div class="soc-a">(1) Quên <code>state_size</code>/<code>output_size</code> → build lỗi; (2) trả state không phải list → shape error; (3) activation đặt sai chỗ (trong cell trong) → mất mục đích LN; (4) <code>y</code> và output lệch shape — script có <code>(256, 14, 1)</code> vs <code>(None, 56, 1)</code>, luôn assert trước <code>fit()</code>; (5) không seed → không tái lập; (6) stack cell sau layer khác mà quên <code>return_sequences=True</code> → shape sai tầng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Thế nào là "LayerNorm hoạt động đúng" trong lab này?</summary>
+      <div class="soc-a">Kiểm tra bất biến: kéo slider units → Bảng 1 khớp tay tính công thức <code>U² + 9U + 1</code>; chọn từng stage → readout mô tả đúng phép tính và shape. Khi chạy thật: param <code>rnn</code> trong summary khớp bảng, 3 epoch không NaN, và so với SimpleRNN 15.5 thì loss đầu tiên khác — dấu hiệu phân phối pre-activation đã đổi.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ bài 15.10 với các bài khác của chương 15?</summary>
+      <div class="soc-a"><b>15.1/15.2</b>: <code>call()</code> chính là "một ô" của sơ đồ unrolled và BPTT đi ngược qua nó; <b>15.5</b>: SimpleRNN = cell trong không LN; <b>15.9</b> (<code>08_…</code>): clip/dropout — cách khác xử lý gradient; <b>15.11</b> (<code>10_…</code>): gates thay norm tay; <b>15.6</b>: deep RNN stack nhiều tầng → LN càng hữu ích; <b>15.12+</b>: Conv1D bỏ recurrence; <b>chương 16</b>: attention.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng custom LN cell vào sản phẩm?</summary>
+      <div class="soc-a">(1) Forecast CTA (15.5–15.7): thay <code>SimpleRNN</code> bằng cell LN, so val MAE với cùng seed; (2) model nhỏ chạy trên thiết bị — LN rẻ hơn nhiều so với gates LSTM; (3) nghiên cứu: thêm recurrent dropout hoặc gate riêng ngay trong <code>call()</code>. Production nhớ: mask sequence, chia train/val/test theo thời gian, và khi load model phải khai báo <code>custom_objects={"LNSimpleRNNCell": ...}</code>.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> viết lại <code>LNSimpleRNNCell</code>
+        trong Notebook: (1) tách <code>call()</code> thành 3 hàm
+        <code>linear()</code>, <code>norm()</code>, <code>activate()</code> —
+        verify output khớp class gốc trên cùng input; (2) chạy với
+        <code>units ∈ {8, 32, 128}</code> — so param trong
+        <code>summary()</code> với Bảng 1; (3) thay
+        <code>LayerNormalization</code> bằng <code>BatchNormalization</code>,
+        giải thích vì sao độ ổn định đổi khi <code>batch_size=4</code>;
+        (4) (khám phá) bật <code>return_sequences=False</code> và cắt
+        <code>y</code> về <code>(256, 1)</code> — model còn fit được không?
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Custom cell = Layer subclass</strong> với <code>state_size</code>, <code>output_size</code> và <code>call()</code> trả <code>(output, [state])</code> — đó là toàn bộ hợp đồng với Keras.</li>
+      <li><strong>Thứ tự z → LN → tanh</strong>: <code>SimpleRNNCell(activation=None)</code> trả pre-activation, LN chuẩn hóa theo feature, <code>tanh</code> đóng lại — khác mẫu SimpleRNN 15.5 đúng một bước.</li>
+      <li><strong>Bọc bằng <code>tf.keras.layers.RNN</code></strong> với <code>return_sequences=True</code>: (B, 56, 5) → (B, 56, 32) → <code>Dense(1)</code> → (B, 56, 1).</li>
+      <li><strong>Script toy</strong>: seed 42, X (256, 56, 5), y mean 14 bước cuối, units 32, epochs 3, batch 32, validation_split 0.2 — param tính từ shape (U²+9U+1 = 1313, chưa kể moving stats).</li>
+      <li><strong>LN nối chương</strong>: 15.9 vá gradient từ ngoài → 15.10 chuẩn hóa trong cell → 15.11 thay bằng gates (LSTM/GRU).</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>Layer Normalization</dt><dd>Chuẩn hóa vector theo chiều feature của từng (sample, time step) với γ, β học được; không dùng thống kê batch.</dd></div>
+      <div><dt>custom cell</dt><dd>Lớp Layer tự viết, thoả hợp đồng state_size/output_size/call để dùng trong tf.keras.layers.RNN.</dd></div>
+      <div><dt>state_size / output_size</dt><dd>Hai thuộc tính báo wrapper kích thước trạng thái và đầu ra mỗi bước; thiếu là build lỗi.</dd></div>
+      <div><dt>pre-activation</dt><dd>Giá trị tuyến tính z = x·W + h·U + b trước khi normalize/kích hoạt — chính là thứ LayerNorm canh.</dd></div>
+      <div><dt>return_sequences</dt><dd>Cờ của layer RNN: True trả output mọi time step (cần cho stack/seq2seq), False chỉ trả bước cuối.</dd></div>
+      <div><dt>tanh</dt><dd>Hàm kích hoạt (−1, 1) đặt SAU LayerNorm trong cell này — nén biên và là giá trị truyền làm state.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 15 · Lesson 15.10 — Custom Layer-Normalized RNN Cell</span>
+    <span class="mono">seed=42 · X (256, 56, 5) · units=32 · epochs=3 · y (256, 14, 1)</span>
+  </div>
+</footer>
+
+<script type="application/json" id="lesson-data">{"meta":{"lesson":"15.10","title":"Custom Layer-Normalized RNN Cell","source":"09_custom_layer_normalized_rnn_cell.py","seed":42,"units":32,"time_steps":56,"features":5,"samples":256,"horizon":14,"epochs":3,"batch_size":32,"validation_split":0.2},"stages":[{"id":"input","short":"Input","label":"Input bước t","compute":"x_t (batch, 5) và state h_{t−1} (batch, U) do RNN wrapper truyền vào call()","shape":"(B, 5) + (B, U)","hint":"wrapper chuẩn bị input + state","note":"B = batch (script: 256 mẫu), U = units (script: 32). Wrapper lặp 56 time step."},{"id":"linear","short":"Linear z","label":"SimpleRNNCell (activation=None)","compute":"z = x_t·W + h_{t−1}·U + b — chỉ tuyến tính, chưa kích hoạt","shape":"(B, U)","hint":"chỉ tuyến tính, chưa activation","note":"activation=None để KHÔNG tanh trước LayerNorm — điểm khác cốt lõi với SimpleRNN dựng sẵn."},{"id":"layer_norm","short":"LayerNorm","label":"LayerNormalization","compute":"ẑ = γ⊙(z−μ)/√(σ²+ε) + β — chuẩn hóa theo chiều feature","shape":"(B, U)","hint":"chuẩn hóa theo feature mỗi step","note":"μ, σ² tính riêng từng (sample, time step) — không dùng thống kê batch như BatchNorm."},{"id":"activation","short":"tanh","label":"activation (tanh)","compute":"h_t = tanh(ẑ) — nén về (−1, 1)","shape":"(B, U)","hint":"nén về (−1, 1) sau khi norm","note":"self.activation lấy từ tham số khởi tạo LNSimpleRNNCell(units, activation=\"tanh\")."},{"id":"state","short":"State","label":"Trả về cho wrapper","compute":"return normalized, [normalized] — output chính là state mới","shape":"(B, U) → [(B, U)]","hint":"output = state, luôn là list","note":"State phải là list; RNN wrapper dùng nó làm h_t của bước t+1."}]}</script>
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab LN pipeline: select stage + slider units → canvas + readout + bảng ══ */
+(() => {
+  const DATA = JSON.parse(document.getElementById("lesson-data").textContent);
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const fmt = v => v.toLocaleString("en-US");
+
+  const COL = {
+    input: cssVar("--c0") || "#1f77b4",
+    linear: cssVar("--c1") || "#ff7f0e",
+    layer_norm: cssVar("--success") || "#24734d",
+    activation: cssVar("--danger") || "#d62728",
+    state: "#7b5ea7"
+  };
+
+  /* Tham số model theo công thức shape của script (U = units). */
+  const ROWS = [
+    { name: "kernel W", shape: u => "(5, " + u + ")", params: u => 5 * u, formula: "5·U" },
+    { name: "recurrent U", shape: u => "(" + u + ", " + u + ")", params: u => u * u, formula: "U²" },
+    { name: "bias b", shape: u => "(" + u + ",)", params: u => u, formula: "U" },
+    { name: "LayerNorm γ", shape: u => "(" + u + ",)", params: u => u, formula: "U" },
+    { name: "LayerNorm β", shape: u => "(" + u + ",)", params: u => u, formula: "U" },
+    { name: "Dense kernel + bias", shape: u => "(" + u + ", 1) + (1,)", params: u => u + 1, formula: "U + 1" }
+  ];
+
+  function stageParams(id, U) {
+    if (id === "linear") return 5 * U + U * U + U;
+    if (id === "layer_norm") return 2 * U;
+    return 0;
+  }
+
+  function shapeOf(stage, U) {
+    return stage.shape.replace(/\bU\b/g, String(U));
+  }
+
+  function draw() {
+    const c = $("lnCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height;
+    const active = $("stageSelect").value;
+    const U = Number($("unitsSlider").value);
+    const stages = DATA.stages;
+    const n = stages.length;
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const fgCol = cssVar("--fg") || "#151922";
+    const surface = cssVar("--surface") || "#fff";
+    const surface2 = cssVar("--surface-2") || "#eef1f6";
+    const accent = cssVar("--accent") || "#1f77b4";
+
+    ctx.clearRect(0, 0, W, H);
+    const padX = 22, gap = 16, boxY = 74, boxH = 178;
+    const boxW = (W - padX * 2 - gap * (n - 1)) / n;
+
+    ctx.font = "bold 12px system-ui";
+    ctx.fillStyle = mutedCol;
+    ctx.textAlign = "left";
+    ctx.fillText("tf.keras.layers.RNN(LNSimpleRNNCell(" + U + "), return_sequences=True)", padX, 24);
+    ctx.fillStyle = accent;
+    ctx.fillText("call() — một time step (lặp 56 lần, unrolling bài 15.1)", padX, 44);
+
+    for (let i = 0; i < n; i++) {
+      const st = stages[i];
+      const bx = padX + i * (boxW + gap);
+      const isActive = st.id === active;
+      const col = COL[st.id] || mutedCol;
+
+      if (i > 0) {
+        const x0 = bx - gap + 2, x1 = bx - 4, midY = boxY + boxH / 2;
+        ctx.strokeStyle = lineCol;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(x0, midY);
+        ctx.lineTo(x1 - 5, midY);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(x1 - 5, midY);
+        ctx.lineTo(x1 - 11, midY - 4.5);
+        ctx.lineTo(x1 - 11, midY + 4.5);
+        ctx.closePath();
+        ctx.fillStyle = lineCol;
+        ctx.fill();
+      }
+
+      ctx.fillStyle = isActive ? surface2 : surface;
+      ctx.strokeStyle = isActive ? accent : col;
+      ctx.lineWidth = isActive ? 2.5 : 1.4;
+      ctx.beginPath();
+      ctx.roundRect(bx, boxY, boxW, boxH, 10);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(bx + 16, boxY + 20, 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = isActive ? accent : fgCol;
+      ctx.font = isActive ? "bold 13px Space Grotesk, system-ui" : "bold 12.5px system-ui";
+      ctx.textAlign = "left";
+      ctx.fillText(st.short, bx + 28, boxY + 24);
+
+      ctx.strokeStyle = lineCol;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(bx + 12, boxY + 36);
+      ctx.lineTo(bx + boxW - 12, boxY + 36);
+      ctx.stroke();
+
+      ctx.fillStyle = mutedCol;
+      ctx.font = "10px JetBrains Mono, monospace";
+      ctx.fillText("shape", bx + 12, boxY + 56);
+      ctx.fillStyle = fgCol;
+      ctx.font = "11px JetBrains Mono, monospace";
+      const shapeTxt = shapeOf(st, U);
+      ctx.fillText(shapeTxt.length > 18 ? shapeTxt.slice(0, 17) + "…" : shapeTxt, bx + 12, boxY + 72);
+
+      ctx.fillStyle = mutedCol;
+      ctx.font = "10px JetBrains Mono, monospace";
+      ctx.fillText("params", bx + 12, boxY + 98);
+      const p = stageParams(st.id, U);
+      ctx.fillStyle = p > 0 ? (isActive ? accent : fgCol) : mutedCol;
+      ctx.font = (p > 0 ? "bold " : "") + "13px JetBrains Mono, monospace";
+      ctx.fillText(p > 0 ? fmt(p) : "0", bx + 12, boxY + 116);
+
+      ctx.fillStyle = mutedCol;
+      ctx.font = "10px system-ui";
+      const words = st.hint.split(" ");
+      let line = "", ly = boxY + 142;
+      for (const w of words) {
+        const test = line ? line + " " + w : w;
+        if (ctx.measureText(test).width > boxW - 24) {
+          ctx.fillText(line, bx + 12, ly);
+          line = w; ly += 13;
+          if (ly > boxY + boxH - 8) break;
+        } else line = test;
+      }
+      if (ly <= boxY + boxH - 8) ctx.fillText(line, bx + 12, ly);
+
+      if (isActive) {
+        ctx.fillStyle = accent;
+        ctx.font = "bold 10px JetBrains Mono, monospace";
+        ctx.textAlign = "right";
+        ctx.fillText("ACTIVE", bx + boxW - 12, boxY + 24);
+        ctx.textAlign = "left";
+      }
+    }
+
+    const y0 = boxY + boxH + 16;
+    ctx.strokeStyle = lineCol;
+    ctx.setLineDash([5, 5]);
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(padX + 6, y0);
+    ctx.lineTo(W - padX - 6, y0);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = mutedCol;
+    ctx.font = "11px JetBrains Mono, monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("RNN wrapper lặp lại 56 time step · state [h_t] nối sang bước t+1", W / 2, y0 + 20);
+    ctx.fillText("shape/tham số tính từ công thức của script — không phải số in ra của model.summary()", W / 2, y0 + 38);
+
+    $("canvasNote").textContent = "stage: " + active + " · U = " + U;
+  }
+
+  function renderTable() {
+    const U = Number($("unitsSlider").value);
+    const tb = $("param-tbody");
+    tb.innerHTML = "";
+    let total = 0;
+    ROWS.forEach(r => {
+      const p = r.params(U);
+      total += p;
+      const tr = document.createElement("tr");
+      tr.innerHTML =
+        "<td>" + r.name + "</td>" +
+        '<td class="num">' + r.shape(U) + "</td>" +
+        '<td class="num">' + fmt(p) + "</td>" +
+        '<td class="num mono">' + r.formula + "</td>";
+      tb.appendChild(tr);
+    });
+    const trT = document.createElement("tr");
+    trT.className = "active-row";
+    trT.innerHTML =
+      "<td><strong>Tổng (cộng dồn)</strong></td>" +
+      '<td class="num">—</td>' +
+      '<td class="num"><strong>' + fmt(total) + "</strong></td>" +
+      '<td class="num mono"><strong>U² + 9U + 1</strong></td>';
+    tb.appendChild(trT);
+    $("unitsHead").textContent = "Tham số (U = " + U + ")";
+  }
+
+  function update() {
+    const id = $("stageSelect").value;
+    const U = Number($("unitsSlider").value);
+    const st = DATA.stages.find(s => s.id === id) || DATA.stages[0];
+    const p = stageParams(id, U);
+
+    $("stageLabel").textContent = st.short;
+    $("unitsLabel").textContent = "U = " + U;
+    $("valStage").textContent = st.label;
+    $("valCompute").textContent = st.compute;
+    $("valShape").textContent = shapeOf(st, U);
+    $("valParams").textContent = p > 0 ? fmt(p) + " tham số (từ shape)" : "0 — không có tham số";
+    $("valNote").textContent = st.note;
+
+    let msg = "Stage " + st.short + " với U = " + U + ". ";
+    if (id === "input") {
+      msg += "Wrapper chuẩn bị x_t (5 features) và state từ bước trước (U = " + U + ") rồi gọi call().";
+    } else if (id === "linear") {
+      msg += "Chỉ tuyến tính: " + fmt(5 * U) + " (kernel) + " + fmt(U * U) + " (recurrent) + " + U + " (bias) = " + fmt(5 * U + U * U + U) + " tham số — chưa kích hoạt.";
+    } else if (id === "layer_norm") {
+      msg += "γ + β = " + fmt(2 * U) + " tham số; μ, σ² tính từ chính " + U + " phần tử của vector, không đụng batch.";
+    } else if (id === "activation") {
+      msg += "Không tham số mới — tanh(ẑ) nén về (−1, 1), giá trị này chính là state trả về.";
+    } else {
+      msg += "Output = state mới, trả về dạng list [normalized] — RNN wrapper dùng nó làm h_t của bước t+1.";
+    }
+    $("interpret").textContent = msg;
+
+    draw();
+    renderTable();
+  }
+
+  $("stageSelect").addEventListener("change", update);
+  $("unitsSlider").addEventListener("input", update);
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l1510-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l1510-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+
+</script>

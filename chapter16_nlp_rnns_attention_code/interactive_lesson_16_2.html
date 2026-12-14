@@ -1,0 +1,1123 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Stateful Char-RNN</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='5' cy='5' r='4' fill='%231f77b4'/><circle cx='11' cy='11' r='4' fill='%23ff7f0e'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 16.2 về Stateful Char-RNN: GRU trạng thái, cửa sổ không chồng lấn non-overlapping windows, giữ hidden state giữa các batch, callback reset ResetAtEpochStart, Shakespeare character language model, stateless vs stateful RNN, batch size 1, bài NLP RNN attention chương 16. Hay còn gọi là bài GRU trạng thái, stateful character GRU, lesson 16.2.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+Kế thừa token bài 15.x/16.x + Tutor Protocol CSS. Layout: 5
+khối Theory → Implementation → Experiment → Engineering →
+Assessment. Lab "Stateful window explorer": select mode
+{stateful_nonoverlap, stateless_overlap} + slider seq_length +
+slider batch_index → vẽ windows trên text strip, readout
+window/shift/overlap/state/reset; bảng so sánh stateless vs
+stateful; frame First Principles + Socratic 9 tầng (protocol). */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --success: #24734d;
+  --danger: #c0392b;
+  --warn-bg: #fff7e6;
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.65;
+}
+.wrap { max-width: 980px; margin: 0 auto; padding-inline: clamp(16px, 4vw, 28px); }
+.band { border-bottom: 1px solid var(--line); }
+.mono { font-family: var(--mono); font-size: 0.92em; }
+code {
+  font-family: var(--mono);
+  font-size: 0.88em;
+  background: var(--surface-2);
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+}
+pre code { background: none; padding: 0; font-size: inherit; }
+a { color: var(--c0); }
+/* ── topbar ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); position: sticky; top: 0; z-index: 50; }
+.topbar .wrap {
+  display: flex; align-items: center; gap: 12px;
+  padding-block: 10px; flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.75rem; font-weight: 700; letter-spacing: 0.04em;
+  text-transform: uppercase; color: var(--c0);
+  background: color-mix(in srgb, var(--c0) 12%, transparent);
+  padding: 3px 9px; border-radius: 999px;
+}
+.topbar .name { font-weight: 600; font-size: 0.95rem; }
+.topbar .file { margin-left: auto; color: var(--muted); font-size: 0.8rem; }
+/* ── hero ── */
+.hero { background: linear-gradient(160deg, var(--surface) 0%, var(--surface-2) 100%); }
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-family: "Space Grotesk", sans-serif;
+  font-size: clamp(1.8rem, 4.5vw, 2.6rem);
+  line-height: 1.2; margin: 0.4rem 0 0.8rem;
+}
+.hero .lead { font-size: 1.05rem; color: var(--muted); max-width: 46em; margin: 0 0 1.2rem; }
+.eyebrow {
+  font-size: 0.78rem; font-weight: 700; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--c0);
+}
+.chips { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; padding: 0; margin: 0; }
+.chips li {
+  font-size: 0.8rem; font-weight: 600; padding: 5px 12px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface); color: var(--fg);
+}
+/* ── sections ── */
+.section { padding-block: clamp(2rem, 5vw, 3.2rem); background: var(--surface); }
+.section + .section { background: var(--bg); }
+.block-head { display: flex; align-items: center; gap: 12px; margin-bottom: 0.4rem; }
+.block-no {
+  font-family: var(--mono); font-weight: 700; font-size: 0.85rem;
+  color: var(--surface); background: var(--fg);
+  width: 34px; height: 34px; border-radius: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.section h2 {
+  font-family: "Space Grotesk", sans-serif;
+  font-size: clamp(1.35rem, 3vw, 1.75rem); margin: 0.2rem 0 0.6rem;
+}
+.section h3 { font-family: "Space Grotesk", sans-serif; font-size: 1.1rem; margin: 1.4rem 0 0.5rem; }
+.intro { color: var(--muted); max-width: 52em; }
+.prose p { margin: 0.5em 0; }
+.muted { color: var(--muted); }
+.good { color: var(--success); font-weight: 600; }
+.warn { color: var(--danger); font-weight: 600; }
+.num { font-family: var(--mono); text-align: right; }
+/* ── easybox ── */
+.easybox {
+  background: color-mix(in srgb, var(--c0) 6%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--c0) 25%, var(--line));
+  border-radius: 12px; padding: 16px 18px; margin: 1.2rem 0;
+}
+.easybox-h { font-weight: 700; margin-bottom: 0.5rem; }
+.easybox p { margin: 0.4em 0; font-size: 0.95rem; }
+.easybox .plain { font-size: 0.88rem; color: var(--muted); margin-top: 0.6rem; }
+/* ── frame (4 rows) ── */
+.frame {
+  border: 1px solid var(--line); border-radius: 12px;
+  overflow: hidden; margin: 1.2rem 0; background: var(--surface);
+}
+.frame-row {
+  display: grid; grid-template-columns: minmax(140px, 200px) 1fr;
+  gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line);
+  font-size: 0.93rem;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k { font-weight: 700; color: var(--c0); }
+.frame-v { color: var(--fg); }
+/* ── fx / vars / defn ── */
+.fx {
+  background: var(--surface-2); border-radius: 10px;
+  padding: 12px 16px; font-family: var(--mono); font-size: 0.88rem;
+  margin: 0.6rem 0; overflow-x: auto;
+}
+.fx .lbl { display: block; font-family: "Be Vietnam Pro", sans-serif; font-weight: 700; font-size: 0.85rem; margin-bottom: 4px; color: var(--c1); }
+.vars { margin: 0.5rem 0; padding-left: 1.2em; }
+.vars li { margin: 0.35em 0; font-size: 0.95rem; }
+.defn {
+  border-left: 4px solid var(--c0); background: var(--surface-2);
+  padding: 12px 16px; border-radius: 0 10px 10px 0; margin: 1.2rem 0;
+  font-size: 0.95rem;
+}
+/* ── terminal / snippet ── */
+.terminal, .snippet {
+  background: #12161d; color: #d7dde8; border-radius: 12px;
+  overflow: hidden; margin: 1rem 0; position: relative;
+  border: 1px solid #232a36;
+}
+.terminal header, .snippet header {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 14px; background: #1a2030;
+  font-family: var(--mono); font-size: 0.78rem; color: #8b96ab;
+  border-bottom: 1px solid #232a36;
+}
+.snippet header { background: #1a2030; }
+.terminal pre, .snippet pre {
+  margin: 0; padding: 14px 16px; overflow-x: auto;
+  font-family: var(--mono); font-size: 0.82rem; line-height: 1.55;
+}
+.dots { display: inline-flex; gap: 5px; }
+.dots i { width: 9px; height: 9px; border-radius: 50%; background: #3a4356; display: block; }
+.dots i:nth-child(1) { background: #ff5f57; }
+.dots i:nth-child(2) { background: #febc2e; }
+.dots i:nth-child(3) { background: #28c840; }
+.dim { color: #6b768c; }
+.tok-k { color: #c792ea; }
+.tok-n { color: #f78c6c; }
+.tok-c { color: #546e7a; font-style: italic; }
+.tok-s { color: #c3e88d; }
+.copy-btn {
+  margin-left: auto; font-family: inherit; font-size: 0.72rem;
+  font-weight: 600; padding: 3px 10px; border-radius: 6px;
+  border: 1px solid #3a4356; background: #232a36; color: #d7dde8;
+  cursor: pointer;
+}
+.copy-btn:hover { background: #2d3648; }
+/* ── files list ── */
+.files { list-style: none; padding: 0; margin: 1rem 0; }
+.files li {
+  display: flex; gap: 12px; align-items: baseline;
+  padding: 8px 12px; border-bottom: 1px solid var(--line);
+  font-size: 0.9rem;
+}
+.files li code { flex-shrink: 0; }
+.files li span { color: var(--muted); font-size: 0.85rem; }
+/* ── figure ── */
+.figure { margin: 1.2rem 0; }
+.figure img { width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--line); display: block; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 0.5rem; }
+/* ── lab ── */
+.lab {
+  border: 1px solid var(--line); border-radius: 14px;
+  background: var(--surface); overflow: hidden; margin: 1.2rem 0;
+}
+.lab-plot { padding: 14px; background: var(--surface-2); position: relative; }
+.lab-plot canvas { width: 100%; height: auto; display: block; background: var(--surface); border-radius: 8px; border: 1px solid var(--line); }
+.js-error {
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+  border: 1px solid var(--danger); color: var(--danger);
+  padding: 8px 12px; border-radius: 8px; font-size: 0.88rem; margin: 0 0 10px;
+}
+.legend {
+  display: flex; flex-wrap: wrap; gap: 14px; padding: 8px 14px;
+  font-size: 0.8rem; color: var(--muted); border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.sw-line { width: 14px; height: 3px; display: inline-block; border-radius: 2px; }
+.lab-controls {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 0;
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 720px) { .lab-controls { grid-template-columns: 1fr; } }
+.ctrl { padding: 14px 16px; border-right: 1px solid var(--line); }
+.ctrl:last-child { border-right: none; }
+.ctrl-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.ctrl-head label { font-weight: 700; font-size: 0.88rem; }
+.c-value { font-family: var(--mono); font-size: 0.82rem; color: var(--c0); font-weight: 600; }
+.ctrl-note { font-size: 0.82rem; color: var(--muted); margin: 8px 0 0; }
+.ctrl select, .ctrl input[type="range"] { width: 100%; }
+.ctrl select {
+  padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface); color: var(--fg); font: inherit; font-size: 0.9rem;
+}
+.slider-row { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.slider-row label { font-size: 0.82rem; font-weight: 600; color: var(--muted); }
+input[type="range"] { accent-color: var(--c0); }
+.readout { padding: 14px 16px; background: var(--surface); }
+.readout h3 { margin: 0 0 8px; font-size: 0.95rem; }
+.readout dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-size: 0.88rem; }
+.readout dt { color: var(--muted); }
+.readout dd { margin: 0; font-family: var(--mono); font-weight: 600; text-align: right; }
+.readout .desc { font-size: 0.84rem; color: var(--muted); margin-top: 10px; line-height: 1.5; }
+/* ── tables ── */
+.tbl-wrap { overflow-x: auto; margin: 0.8rem 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+table.preds { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+table.preds th, table.preds td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; }
+table.preds th { background: var(--surface-2); font-weight: 700; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); }
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num { font-family: var(--mono); text-align: right; }
+/* ── cards ── */
+.cards { list-style: none; padding: 0; margin: 1rem 0; display: grid; gap: 12px; }
+.cards li {
+  border: 1px solid var(--line); border-radius: 12px;
+  padding: 14px 16px; background: var(--surface);
+}
+.cards .k { font-weight: 700; font-size: 0.95rem; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
+.cards .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.cards p { margin: 0; font-size: 0.9rem; color: var(--muted); }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 720px) { .grid2 { grid-template-columns: 1fr; } .frame-row { grid-template-columns: 1fr; gap: 4px; } }
+.card {
+  border: 1px solid var(--line); border-radius: 12px;
+  padding: 14px 16px; background: var(--surface);
+}
+.card h3 { margin-top: 0 !important; }
+/* ── progress / tasks ── */
+.progress-head {
+  display: flex; align-items: center; gap: 12px;
+  margin: 1rem 0 0.6rem; flex-wrap: wrap;
+}
+.plabel { font-weight: 700; font-size: 0.9rem; }
+.pcount { font-family: var(--mono); font-size: 0.85rem; color: var(--c0); font-weight: 700; }
+.pbar {
+  flex: 1; min-width: 120px; height: 8px; background: var(--surface-2);
+  border-radius: 999px; overflow: hidden; display: block;
+}
+.pbar i { display: block; height: 100%; width: 0%; background: var(--success); border-radius: 999px; transition: width 0.25s; }
+.tasklist { list-style: none; padding: 0; margin: 0.5rem 0 1rem; }
+.tasklist li {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px;
+  margin-bottom: 6px; background: var(--surface); font-size: 0.92rem;
+}
+.tasklist input[type="checkbox"] { margin-top: 4px; accent-color: var(--success); width: 16px; height: 16px; flex-shrink: 0; }
+.tasklist label { cursor: pointer; }
+/* ── quiz ── */
+.qbox {
+  border: 1px solid var(--line); border-radius: 12px;
+  padding: 14px 16px; margin: 0.8rem 0; background: var(--surface);
+}
+.qbox .q { margin: 0 0 10px; font-size: 0.95rem; }
+.reveal-btn {
+  font-family: inherit; font-size: 0.82rem; font-weight: 700;
+  padding: 6px 14px; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--c0); background: color-mix(in srgb, var(--c0) 10%, var(--surface));
+  color: var(--c0);
+}
+.reveal-btn:hover { background: color-mix(in srgb, var(--c0) 18%, var(--surface)); }
+.answer {
+  margin-top: 10px; padding: 10px 12px; border-radius: 8px;
+  background: var(--surface-2); font-size: 0.9rem; line-height: 1.6;
+  border-left: 3px solid var(--success);
+}
+/* ── socratic ── */
+.socratic { margin: 0.8rem 0; }
+details.soc {
+  border: 1px solid var(--line); border-radius: 10px;
+  margin-bottom: 8px; background: var(--surface); overflow: hidden;
+}
+details.soc summary {
+  cursor: pointer; padding: 11px 14px; font-weight: 600;
+  font-size: 0.92rem; list-style: none; display: flex;
+  align-items: center; gap: 10px; flex-wrap: wrap;
+}
+details.soc summary::-webkit-details-marker { display: none; }
+details.soc summary::before { content: "▸"; color: var(--c0); font-weight: 700; }
+details.soc[open] summary::before { content: "▾"; }
+.soc-tier {
+  font-size: 0.7rem; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.05em; padding: 2px 8px; border-radius: 999px;
+  background: color-mix(in srgb, var(--c1) 15%, transparent);
+  color: var(--c1); flex-shrink: 0;
+}
+.soc-a {
+  padding: 0 14px 13px; font-size: 0.9rem; color: var(--muted);
+  border-top: 1px dashed var(--line); padding-top: 10px; margin: 0 14px 0;
+}
+/* ── takeaways / glossary ── */
+.takeaways { margin: 0.6rem 0; padding-left: 1.2em; }
+.takeaways li { margin: 0.45em 0; font-size: 0.95rem; }
+.glossary { margin: 0.8rem 0; }
+.glossary > div {
+  display: grid; grid-template-columns: minmax(120px, 180px) 1fr;
+  gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line);
+  font-size: 0.9rem;
+}
+.glossary dt { font-weight: 700; font-family: var(--mono); color: var(--c0); }
+.glossary dd { margin: 0; color: var(--muted); }
+@media (max-width: 600px) { .glossary > div { grid-template-columns: 1fr; gap: 2px; } }
+/* ── footer ── */
+.footer { background: var(--surface); padding-block: 1.4rem; }
+.footer .wrap {
+  display: flex; justify-content: space-between; gap: 12px;
+  flex-wrap: wrap; font-size: 0.85rem; color: var(--muted);
+}
+/* ── responsive topbar ── */
+@media (max-width: 640px) {
+  .topbar .file { display: none; }
+}
+</style>
+</head>
+<body>
+
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 16.2</span>
+    <span class="name">Stateful Char-RNN</span>
+    <span class="file mono">02_char_rnn_stateful.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 16 · NLP with RNNs and Attention phần 2</span>
+    <h1>Stateful Char-RNN — GRU giữ trạng thái giữa các batch</h1>
+    <p class="lead">
+      Bài 16.1 train GRU char-level theo kiểu <strong>stateless</strong>: cửa sổ
+      chồng lấn, shuffle lung tung, hidden state bị vứt mỗi batch. Bài này làm
+      ngược lại — <strong>cửa sổ không chồng lấn</strong>, state được
+      <em>giữ nguyên</em> từ batch này sang batch kia, và
+      <strong>callback reset</strong> đúng lúc để stream không bị lẫn.
+      Batch size = 1 để demo đơn giản mà vẫn đúng.
+    </p>
+    <ul class="chips">
+      <li>Non-overlapping windows</li>
+      <li>stateful=True GRU</li>
+      <li>ResetAtEpochStart</li>
+      <li>batch_shape (1, None)</li>
+      <li>Shakespeare char LM</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao phải "giữ trạng thái" khi train RNN?</h2>
+    <p class="intro prose">
+      Học theo Chapter 16 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần character-level RNN language model —
+      stateless vs stateful training.
+    </p>
+
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> đọc một cuốn sách — nếu cứ nhảy hết trang này sang trang khác, bạn quên mất mạch truyện. Stateful RNN giống như đọc <em>liên tục</em>: trang trước vẫn nằm trong đầu khi mở trang sau.</p>
+<p><strong>Bài này học gì:</strong> Stateful character GRU — cửa sổ không chồng lấn, giữ hidden state giữa các batch, callback reset khi bắt đầu epoch mới.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được stateless vs stateful, tự chạy <code>02_char_rnn_stateful.py</code>, và biết khi nào cần (hoặc không cần) stateful training.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+stateful = có trạng thái (nhớ context) ·
+hidden state = trạng thái ẩn (bộ nhớ ngắn hạn của RNN) ·
+window = cửa sổ (một đoạn text cố định) ·
+callback = hàm gọi lại (chạy tự động theo sự kiện training).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Char-RNN stateless (16.1) shuffle cửa sổ chồng lấn — mỗi batch là một đoạn text ngẫu nhiên, hidden state reset vô tội vạ. Model không bao giờ học được mạch truyện dài: nhân vật xuất hiện ở cửa sổ trước "quên mất" ở cửa sổ sau.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Hiểu stateful training → biết cách train RNN trên sequence liên tục (speech, music, long text), cách cắt cửa sổ đúng, cách reset state đúng lúc — và tại sao Keras yêu cầu <code>stateful=True</code> phải đi kèm <code>batch_size</code> cố định.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Train stateless rồi hy vọng model tự học context từ overlap — hoặc tự viết loop thủ công, giữ state bằng tay, dễ quên reset khi chuyển epoch / validation. Không có chuẩn hóa, khó tái lập.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Stateless + shuffle</em> phá vỡ tính liên tục của sequence — loss thấp nhưng sample text rời rạc. <em>Giữ state thủ công</em> dễ bug: quên reset → state "nhiễm" từ epoch trước sang epoch sau, validation leak. Cần: cửa sổ không chồng lấn + <code>ResetAtEpochStart</code> callback.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Stateless vs Stateful — 2 cách cắt sequence</h3>
+    <div class="fx">
+      <span class="lbl">Stateless (16.1): window chồng lấn + shuffle</span>
+      window(seq+1, shift=<strong>1</strong>) → flat_map → <strong>shuffle(100_000)</strong> → batch(64)
+      &nbsp;·&nbsp; state reset mỗi batch
+    </div>
+    <div class="fx">
+      <span class="lbl">Stateful (16.2): window không chồng lấn + giữ state</span>
+      window(seq+1, shift=<strong>length</strong>, drop_remainder=True) → flat_map → batch(<strong>1</strong>)
+      &nbsp;·&nbsp; state giữ giữa các batch, reset ở epoch begin
+    </div>
+    <ul class="vars">
+      <li><strong>Cửa sổ không chồng lấn</strong>: <code>shift = length</code> — cửa sổ i kết thúc đúng nơi cửa sổ i+1 bắt đầu, không char nào bị đếm 2 lần</li>
+      <li><strong>batch_size = 1</strong>: mỗi batch là đúng 1 stream liên tục — GRU stateful chỉ an toàn khi mỗi sample trong batch là một stream riêng (đơn giản nhất: 1 stream)</li>
+      <li><strong>drop_remainder=True</strong>: bỏ cửa sổ cuối chưa đủ length — mọi batch cùng shape</li>
+      <li><strong>ResetAtEpochStart</strong>: <code>on_epoch_begin</code> + <code>on_test_begin</code> gọi <code>model.reset_states()</code> — không để state epoch cũ rò rỉ sang epoch mới / validation</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Model architecture — GRU stateful</h3>
+    <div class="fx">
+      <span class="lbl">Input → Embedding → GRU(stateful) → Dense</span>
+      Input(batch_shape=(1, None), int32) → Embedding(n_tokens, 32) → GRU(128, return_sequences=True, stateful=True) → Dense(n_tokens)
+    </div>
+    <ul class="vars">
+      <li><code>batch_shape=(1, None)</code> — batch cố định = 1, sequence length linh hoạt; Keras yêu cầu thế này cho <code>stateful=True</code></li>
+      <li><code>return_sequences=True</code> — output mỗi timestep (language model: dự đoán char tiếp theo tại mỗi vị trí)</li>
+      <li>Loss: <code>SparseCategoricalCrossentropy(from_logits=True)</code>, optimizer <code>nadam</code></li>
+      <li>Bài dùng Shakespeare corpus (tải qua <code>common.shakespeare_text()</code>), seed = 42, limit 180000 chars, 90/10 train/valid</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> muốn reproduce chính xác — chạy
+      <code>python 02_char_rnn_stateful.py --epochs 2 --limit-chars 150000</code>
+      (đúng command trong README). Muốn train dài hơn: tăng
+      <code>--epochs</code>, giữ <code>--seq-length 100</code> và
+      <code>--units 128</code>trừ khi muốn đổi kiến trúc. Nhớ:
+      <code>set_seeds()</code> (seed=42) trước khi build model.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — script dùng
+      TensorFlow/Keras, lần đầu sẽ tải Shakespeare corpus qua
+      <code>common.shakespeare_text()</code>. Số liệu trong trang này lấy từ
+      source code và README (không chạy training trong browser).
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter16_nlp_rnns_attention_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 02_char_rnn_stateful.py --epochs 2 --limit-chars 150000</pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_16_2.html</code><span>Trang bạn đang đọc — lab stateful window explorer</span></li>
+      <li><code>02_char_rnn_stateful.py</code><span>Script chính: stateful dataset + ResetAtEpochStart + GRU</span></li>
+      <li><code>01_char_rnn_stateless.py</code><span>Lesson 16.1 — đối chứng stateless (overlap + shuffle)</span></li>
+      <li><code>00_character_tokenization_and_windows.py</code><span>Lesson 16.0 — character tokenization, cửa sổ chồng lấn</span></li>
+      <li><code>common.py</code><span><code>shakespeare_text()</code> + <code>set_seeds()</code> (seed=42)</span></li>
+      <li><code>outputs/char_rnn_stateful.keras</code><span>Model được save sau training (tạo tự động)</span></li>
+      <li><code>requirements.txt</code><span>tensorflow&gt;=2.15,&lt;2.19 + tensorflow-datasets</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">stateful_dataset — cửa sổ không chồng lấn</h3>
+    <div class="snippet">
+      <header>02_char_rnn_stateful.py · stateful_dataset() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">stateful_dataset</span>(ids, length):
+    ds = tf.data.Dataset.from_tensor_slices(ids)
+    ds = ds.window(length + <span class="tok-n">1</span>, shift=length, drop_remainder=<span class="tok-k">True</span>)
+    ds = ds.flat_map(<span class="tok-k">lambda</span> w: w.batch(length + <span class="tok-n">1</span>))
+    ds = ds.batch(<span class="tok-n">1</span>)                          <span class="tok-c"># batch size 1 — mỗi batch 1 stream</span>
+    <span class="tok-k">return</span> ds.map(<span class="tok-k">lambda</span> w: (w[:, :-<span class="tok-n">1</span>], w[:, <span class="tok-n">1</span>:])).prefetch(tf.data.AUTOTUNE)</pre>
+    <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+      Khác 16.1: <code>shift=length</code> (không chồng lấn) thay vì
+      <code>shift=1</code>; không <code>shuffle</code>; <code>batch(1)</code>
+      thay vì <code>batch(64)</code>. X và y vẫn là window lệch 1 char
+      (next-character prediction).
+    </p>
+    </div>
+
+    <h3 style="margin-top:26px">ResetAtEpochStart — callback reset state</h3>
+    <div class="snippet">
+      <header>02_char_rnn_stateful.py · ResetAtEpochStart (trích)</header>
+<pre><span class="tok-k">class</span> <span class="tok-n">ResetAtEpochStart</span>(tf.keras.callbacks.Callback):
+    <span class="tok-k">def</span> <span class="tok-n">on_epoch_begin</span>(self, epoch, logs=<span class="tok-k">None</span>):
+        self.model.reset_states()          <span class="tok-c"># epoch mới → state sạch</span>
+    <span class="tok-k">def</span> <span class="tok-n">on_test_begin</span>(self, logs=<span class="tok-k">None</span>):
+        self.model.reset_states()          <span class="tok-c"># validation → state sạch</span></pre>
+    </div>
+
+    <h3 style="margin-top:26px">Model — GRU stateful</h3>
+    <div class="snippet">
+      <header>02_char_rnn_stateful.py · main() model build (trích)</header>
+<pre>model = tf.keras.Sequential([
+    tf.keras.layers.Input(batch_shape=(<span class="tok-n">1</span>, <span class="tok-k">None</span>), dtype=tf.int32),
+    tf.keras.layers.Embedding(n_tokens, <span class="tok-n">32</span>),
+    tf.keras.layers.GRU(args.units, return_sequences=<span class="tok-k">True</span>, stateful=<span class="tok-k">True</span>),
+    tf.keras.layers.Dense(n_tokens)
+])
+model.compile(optimizer=<span class="tok-s">"nadam"</span>,
+              loss=tf.keras.losses.SparseCategoricalCrossentropy(from_logits=<span class="tok-k">True</span>),
+              metrics=[<span class="tok-s">"sparse_categorical_accuracy"</span>])
+model.fit(train_ds, validation_data=valid_ds, epochs=args.epochs,
+          callbacks=[ResetAtEpochStart()])
+model.reset_states()
+model.save(<span class="tok-s">"outputs/char_rnn_stateful.keras"</span>)</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> expected output (from script docs)</header>
+<pre><span class="dim"># Script docstring:</span>
+<span class="dim"># Stateful character GRU. Consecutive, non-overlapping windows; batch size 1.</span>
+
+<span class="dim"># Keras model.fit in progress từng epoch — giá trị loss/val_loss</span>
+<span class="dim"># tùy run (seed=42 cố định nhưng TF có thể nondeterministic):</span>
+Epoch 1/2  ...
+Epoch 2/2  ...
+
+<span class="dim"># Dòng cuối script (luôn in):</span>
+Saved outputs/char_rnn_stateful.keras</pre>
+    </div>
+    <p class="muted" style="font-size:0.85rem">
+      Lưu ý: trang này <strong>không chạy training TensorFlow</strong> trong
+      browser — terminal trên là expected output theo script docs (docstring +
+      <code>print("Saved outputs/char_rnn_stateful.keras")</code>). Muốn số
+      loss thật: tự chạy command ở setup với venv local.
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Stateful window explorer — cửa sổ &amp; hidden state flow</h2>
+    <p class="intro prose">
+      Lab mô phỏng cách <code>stateful_dataset</code> cắt sequence so với
+      stateless. Chọn mode, kéo slider <code>seq_length</code> và
+      <code>batch_index</code> để thấy: cửa sổ chồng lấn hay không, state
+      giữ hay reset tại từng bước. Readout tính theo đúng logic trong source
+      (<code>window(len+1, shift=len)</code>, <code>batch(1)</code>).
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="winCanvas" width="900" height="320" aria-label="Visualize stateful vs stateless windows trên text strip"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-line" style="background:var(--c0)"></i>Window input (X)</span>
+        <span><i class="sw-line" style="background:var(--c1)"></i>Target shift 1 (Y)</span>
+        <span><i class="sw-dot" style="background:var(--success)"></i>Hidden state giữ</span>
+        <span><i class="sw-dot" style="background:var(--danger)"></i>State reset</span>
+        <span class="mono" id="canvasNote">mode=stateful</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="modeSelect">Window mode</label>
+            <span class="c-value" id="modeLabel">stateful (non-overlap)</span>
+          </div>
+          <select id="modeSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="stateful" selected>stateful — non-overlapping, shift=length, batch=1, giữ state</option>
+            <option value="stateless">stateless (16.1) — overlapping, shift=1, shuffle, reset mỗi batch</option>
+          </select>
+          <div class="slider-row">
+            <label for="seqSlider">seq_length (window length = seq+1) — <span id="seqVal">100</span></label>
+            <input type="range" id="seqSlider" min="20" max="200" step="10" value="100">
+          </div>
+          <div class="slider-row">
+            <label for="batchSlider">batch_index đang xem — <span id="batchVal">0</span> / <span id="batchMax">7</span></label>
+            <input type="range" id="batchSlider" min="0" max="7" step="1" value="0">
+          </div>
+          <p class="ctrl-note">
+            Thử <strong>stateful</strong> (seq=100): cửa sổ 101 char, shift=100,
+            không chồng lấn — state xanh lá nối liền các batch, chỉ đỏ reset
+            ở epoch begin / test begin. Chuyển <strong>stateless</strong>:
+            shift=1 (chồng lấn 100 char), shuffle — state đỏ reset mỗi batch.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Readout tại cấu hình hiện tại</h3>
+          <dl>
+            <dt>Window length</dt><dd id="valWinLen">—</dd>
+            <dt>Shift</dt><dd id="valShift">—</dd>
+            <dt>Overlap chars</dt><dd id="valOverlap">—</dd>
+            <dt>Batch size</dt><dd id="valBatch">—</dd>
+            <dt>State giữa batch</dt><dd id="valState">—</dd>
+            <dt>Reset khi</dt><dd id="valReset">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · So sánh stateless (16.1) vs stateful (16.2)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Khía cạnh</th><th>Stateless 16.1</th><th>Stateful 16.2</th></tr>
+        </thead>
+        <tbody id="cmp-tbody">
+          <tr><td>Window shift</td><td class="num">1 (chồng lấn)</td><td class="num">length (không chồng)</td></tr>
+          <tr><td>Shuffle</td><td class="num">shuffle(100_000)</td><td class="num">không shuffle</td></tr>
+          <tr><td>Batch size</td><td class="num">64</td><td class="num">1</td></tr>
+          <tr><td>Hidden state</td><td class="num">reset mỗi batch</td><td class="num">giữ giữa các batch</td></tr>
+          <tr><td>Reset callback</td><td class="num">không cần</td><td class="num">ResetAtEpochStart</td></tr>
+          <tr><td>drop_remainder</td><td class="num">True</td><td class="num">True</td></tr>
+          <tr><td>Model save</td><td class="mono">outputs/char_rnn_stateless.keras*</td><td class="mono">outputs/char_rnn_stateful.keras</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted" style="font-size:0.82rem">* 16.1 lưu model theo pattern tương tự — chi tiết xem <code>01_char_rnn_stateless.py</code>.</p>
+
+    <h3 style="margin-top:26px">Bảng 2 · Tham số default trong source</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Tham số</th><th>Default</th><th>Nguồn</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>--epochs</td><td class="num">3</td><td class="mono">argparse</td></tr>
+          <tr><td>--seq-length</td><td class="num">100</td><td class="mono">argparse</td></tr>
+          <tr><td>--limit-chars</td><td class="num">180000</td><td class="mono">argparse</td></tr>
+          <tr><td>--units (GRU)</td><td class="num">128</td><td class="mono">argparse</td></tr>
+          <tr><td>Embedding dim</td><td class="num">32</td><td class="mono">hardcoded</td></tr>
+          <tr><td>batch_shape</td><td class="num">(1, None)</td><td class="mono">Input layer</td></tr>
+          <tr><td>seed</td><td class="num">42</td><td class="mono">set_seeds()</td></tr>
+          <tr><td>train/valid split</td><td class="num">90 / 10</td><td class="mono">int(len*0.9)</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc lab:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Stateful + seq=100</strong>: mỗi cửa sổ dài 101 char, shift=100 → overlap = 0. Batch N bắt đầu đúng nơi batch N-1 kết thúc → stream liên tục, GRU state "kéo dài" memory qua nhiều cửa sổ.</li>
+      <li><strong>Stateless + shift=1</strong>: overlap = seq_length (100 char bị đếm lại) — giúp model thấy mọi vị trí, nhưng shuffle phá liên tục, state reset mỗi batch.</li>
+      <li><strong>batch=1</strong>: Keras stateful yêu cầu mỗi sample trong batch là một stream độc lập. Batch nhiều sample mà không reset đúng → state stream A "nhiễm" vào stream B. Demo đơn giản nhất: 1 batch = 1 stream.</li>
+      <li><strong>ResetAtEpochStart</strong>: epoch mới bắt đầu → state phải về 0. Nếu không: loss validation "ảo" vì state mang thông tin từ cuối epoch train trước.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Stateful RNN trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Stateful training cần cẩn thận hơn stateless — đổi windowing, batch size
+      hoặc reset policy là sai hết. Dùng khi sequence thật sự liên tục.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng stateful</div>
+        <p>Sequence liên tục thật sự: music generation, speech, sensor streams, novel-level text LM. Muốn model "nhớ" context vượt ra ngoài 1 window. Cần batch_size cố định + mỗi sample = 1 stream. Kết hợp với reset callback để epoch/validation sạch.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
+        <p>Classification (IMDb sentiment — 16.3): mỗi sample độc lập, shuffle thoải mái, không cần state. Data đã cắt thành examples riêng biệt. Batch lớn + đa stream khó quản lý state → ưu tiên stateless (đơn giản, an toàn, dễ debug).</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) <code>drop_remainder=True</code> để mọi batch cùng shape; (2) batch_size cố định, không đổi giữa train/valid; (3) luôn có callback reset ở epoch begin + test begin; (4) <code>model.reset_states()</code> trước khi save/predict stream mới; (5) start với batch=1 như bài này, tăng dần khi đã hiểu rõ stream mapping.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên reset state</strong> → state epoch cũ rò rỉ, validation leak;
+          (2) <strong>Shuffle khi stateful</strong> → stream đứt đoạn, state "đi lạc";
+          (3) <strong>Đổi batch_size giữa train/inference</strong> → Keras lỗi shape;
+          (4) <strong>Multi-stream batch không tách state</strong> → trộn ngữ cảnh;
+          (5) <strong>Không drop_remainder</strong> → cửa sổ cuối ngắn hơn, shape lệch.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>16.0</strong> (tokenization): chỉ cắt window, chưa train — shift=1 chồng lấn.
+          <strong>16.1</strong> (stateless): GRU + shuffle, sample text nhưng context ngắn.
+          <strong>16.2</strong> (bài này): stateful, context dài nhưng cẩn thận reset.
+          <strong>16.3</strong> (IMDb): back to stateless + mask_zero — classification không cần state.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và cài requirements (venv + pip install -r requirements.txt)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy 02_char_rnn_stateful.py --epochs 2 --limit-chars 150000 — verify Saved outputs/char_rnn_stateful.keras</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Đọc stateful_dataset() — tự giải thích vì sao shift=length và batch(1)</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Mở Interactive HTML — đổi mode stateful/stateless, kéo seq_length + batch_index, đọc readout</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">So sánh 2 bảng — stateless vs stateful + tham số default trong source</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Stateful dataset trong bài dùng shift bằng bao nhiêu? Vì sao khác shift=1 của stateless?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>shift = length</strong> (= seq_length, cửa sổ window dùng length+1). Stateless dùng shift=1 để mọi vị trí char đều xuất hiện trong nhiều cửa sổ (chồng lấn giúp augmentation). Stateful cần <strong>cửa sổ liên tục, không chồng lấn</strong> — cửa sổ i kết thúc đúng nơi i+1 bắt đầu — để hidden state "kéo" mạch truyện xuyên qua các batch mà không bị trùng lặp hay nhảy cóc.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Vì sao stateful training trong bài lại set batch_size = 1?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        Keras <code>stateful=True</code> giữ state <em>per sample trong batch</em>. Nếu batch có nhiều sample mà mỗi sample là một cửa sổ khác nhau, state của stream A sẽ "nhiễm" sang stream B ở timestep kế tiếp (vì GRU state là tensor shape (batch, units)). <strong>Batch=1 = mỗi batch đúng 1 stream</strong> — đơn giản nhất, không lo trộn ngữ cảnh. Đây là cách demo "đơn giản, đúng" theo README (note 1). Thực tế có thể dùng batch&gt;1 nếu mỗi sample là 1 stream độc lập xuyên suốt training và reset đúng lúc.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> ResetAtEpochStart callback làm gì? Nếu thiếu callback này thì chuyện gì xảy ra?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <code>on_epoch_begin</code> + <code>on_test_begin</code> gọi <code>model.reset_states()</code> — reset hidden state về 0 trước mỗi epoch train mới và trước mỗi lần validation. Nếu thiếu: state mang theo thông tin từ cuối epoch trước (hoặc từ train) vào epoch mới / validation → <strong>validation leak</strong>, loss "ảo" thấp, và model học được cách "che" state cũ thay vì học from scratch mỗi epoch.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> <code>drop_remainder=True</code> trong window() có ý nghĩa gì với stateful training?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Bỏ cửa sổ cuối cùng nếu không đủ <code>length+1</code> char. Với stateful, mọi batch phải cùng shape (batch=1, seq_len=length) để Keras không lỗi khi giữ state giữa các step. Cửa sổ "hụt" cuối sẽ làm shape lệch → bug khó debug. Source 16.1 cũng đặt <code>drop_remainder=True</code>, nhưng stateful càng nghiêm ngặt hơn vì shape phải ổn định tuyệt đối để giữ state giữa các batch.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> So sánh nhanh: 16.1 stateless vs 16.2 stateful — mỗi bên mạnh/weak ở đâu?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <strong>Stateless (16.1)</strong>: nhanh, an toàn, batch lớn, không lo reset — nhưng context chỉ trong 1 window, state reset liên tục → text sample "mắc cạn". <strong>Stateful (16.2)</strong>: context dài, mạch truyện liền — nhưng phức tạp hơn: cần cửa sổ đúng, batch cố định, callback reset, drop_remainder. Chọn stateless làm mặc định; thêm stateful khi task thật sự cần long-range continuity.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Nếu muốn tăng context length thêm 2×, bạn sửa tham số nào? Có đổi gì khác không?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        Tăng <code>--seq-length</code> (ví dụ 100 → 200) — window length = seq+1 tự tăng theo, shift cũng = length mới. Không cần đổi batch_size (vẫn 1), không cần đổi ResetAtEpochStart. Nhưng: memory tăng (GRU phải carry state qua sequence dài hơn), training chậm hơn mỗi step, và <code>--limit-chars</code> cần đủ lớn để còn nhiều cửa sổ (180000 / 200 ≈ 900 cửa sổ — vẫn OK). Đổi <code>--units</code> nếu muốn model to hơn song song.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao stateful RNN lại "hiểu" context dài hơn stateless?</summary>
+      <div class="soc-a">Hidden state là bộ nhớ ngắn hạn duy nhất của RNN. Stateless: state về 0 mỗi batch → model chỉ "thấy" trong 1 window. Stateful: state mang theo từ cửa sổ trước → tại timestep đầu của cửa sổ N, state đã tích lũy thông tin từ cửa sổ 1..N-1. <strong>Tự kiểm chứng:</strong> in <code>model.states</code> giữa các batch khi stateful — thấy tensor khác 0; với stateless — luôn 0.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của non-overlapping window là gì?</summary>
+      <div class="soc-a">Phân hoạch sequence thành các đoạn <strong>liên tiếp, không giao nhau</strong>: [0..L], [L..2L], [2L..3L]... (L = length). Mỗi char thuộc đúng 1 window. Khác overlap (shift=1): [0..L], [1..L+1]... char bị lặp L lần. Non-overlap phù hợp stateful vì stream "chảy" liền mạch — không char nào bị "nhảy" giữa các window.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify stateful đang chạy đúng (không leak)?</summary>
+      <div class="soc-a">(1) Log <code>model.states[0].numpy()</code> trước/sau <code>reset_states()</code> — phải thấy khác 0 trước reset, 0 sau; (2) So loss epoch 1 vs epoch 2 nếu thiếu reset — epoch 2 start "ấm" bất thường (leak); (3) Chạy với/without ResetAtEpochStart, so val_loss; (4) Đặt <code>verbose=2</code> và inspect output text cuối mỗi epoch — stateful thường ra text mạch lạc hơn stateless cùng budget.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu shift=1 nhưng vẫn stateful=True thì sao?</summary>
+      <div class="soc-a">Cửa sổ chồng lấn gần như 100% — cửa sổ i và i+1 gần như cùng nội dung, chỉ lệch 1 char. Stateful sẽ "học" rất chậm vì mỗi batch gần như lặp lại context đã thấy, và drop_remainder=True vẫn cắt cửa sổ cuối. Kết quả: gần như không cải thiện so với stateless, còn tốn compute giữ state. <strong>Non-overlap + stateful mới là cặp đúng.</strong></div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Stateful batch=1 vs batch=64 — đánh đổi gì?</summary>
+      <div class="soc-a">Batch=1: đơn giản, không trộn stream, nhưng <strong>ít parallelism</strong> — mỗi step chỉ 1 sample, GPU không khai thác hết. Batch=64 stateful: nhanh hơn, nhưng mỗi sample phải là stream độc lập xuyên suốt, khó quản lý khi data bị shuffle/epoch đổi. Trade-off: <strong>đơn giản &amp; đúng</strong> (bài này) vs <strong>throughput</strong> (production, cần data pipeline tinh vi hơn).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Stateful RNN có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) <strong>Quên reset</strong> → leak, validation ảo; (2) <strong>Shuffle</strong> → stream đứt; (3) <strong>Batch size đổi</strong> khi resume training → shape mismatch; (4) <strong>Multi-stream không tách</strong> → trộn ngữ cảnh; (5) <strong>Không drop_remainder</strong> → cửa sổ cuối ngắn; (6) <strong>Limit chars quá nhỏ</strong> → quá ít cửa sổ, model không học được gì; (7) State "bẩn" khi generate text mới — luôn reset trước khi sample.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết model stateful đã "nhớ" context?</summary>
+      <div class="soc-a">Thử generate text dài (500+ char) — stateful thường ra đoạn có cấu trúc hơn (nhân vật, chủ đề liền mạch). Kiểm tra perplexity/accuracy trên valid: stateful thường thấp hơn stateless cùng budget nếu sequence thật sự liên tục. Unit test: set state thủ công bằng vector khác 0, feed 1 timestep, check output phụ thuộc state đó (stateless: output không đổi dù state).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ stateful với các bài còn lại của chương 16?</summary>
+      <div class="soc-a">16.0 (tokenization) dạy cắt window chồng lấn — nền cho cả stateless và stateful. 16.1 (stateless GRU) là baseline đối chứng. 16.2 (bài này) thêm state + reset. 16.3 (IMDb) quay lại stateless + mask_zero — classification không cần state. 16.5-16.6 (encoder-decoder, attention) xây trên RNN nhưng thường stateless per-sequence. 16.8+ (Transformer) bỏ hẳn recurrent state — attention thay thế bộ nhớ dài hạn. Stateful là kỹ thuật RNN-specific, không cần trong Transformer era.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng stateful vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Music generation</strong> (Magenta): stateful GRU/LSTM generate melody liên tục; (2) <strong>Speech synthesis</strong> (WaveRNN-style): state carry qua audio chunks; (3) <strong>Time-series forecasting</strong> (sensor IoT): stateful trên window tuần tự; (4) <strong>Game AI</strong> (text adventures): stateful LM nhớ lịch sử hội thoại. <strong>Production checklist:</strong> batch cố định, reset đúng epoch, drop_remainder, monitor state magnitude (gradient explosion → state blow up), version model kèm state init strategy.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng <code>02_char_rnn_stateful.py</code>
+        — trong Notebook/local: (1) sửa script in <code>model.states</code>
+        trước/sau <code>reset_states()</code> ở epoch begin, verify state ≠ 0
+        trước reset; (2) tăng <code>--seq-length</code> lên 200, chạy 2
+        epochs, so text sample với seq=100 — context dài hơn có mạch hơn
+        không?; (3) viết lại ResetAtEpochStart để also reset ở
+        <code>on_train_batch_end</code> mỗi N batch, so loss curve với
+        version gốc; (4) (khám phá) bỏ <code>drop_remainder=True</code>,
+        chạy — có lỗi shape không? giải thích.
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Non-overlapping windows</strong> — shift=length, không chồng lấn, drop_remainder=True: cửa sổ liên tiếp liền mạch cho stateful.</li>
+      <li><strong>Giữ hidden state giữa các batch</strong> — <code>stateful=True</code> + <code>batch_shape=(1, None)</code>, batch=1 demo đơn giản đúng.</li>
+      <li><strong>ResetAtEpochStart callback</strong> — reset ở epoch begin + test begin, chống validation leak.</li>
+      <li><strong>Stateless vs stateful</strong> — stateless: shuffle + overlap + batch 64, nhanh an toàn; stateful: context dài nhưng phức tạp hơn.</li>
+      <li><strong>Chọn đúng tool</strong> — sequence liên tục (music/speech/long text) → stateful; classification độc lập → stateless (như 16.3).</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>stateful</dt><dd>RNN giữ hidden state giữa các timestep/batch khác nhau — không reset mỗi step. Cần batch cố định + mỗi sample = 1 stream.</dd></div>
+      <div><dt>hidden state</dt><dd>Vector trạng thái ẩn (shape (batch, units)) — bộ nhớ ngắn hạn, mang context từ timestep trước sang timestep sau.</dd></div>
+      <div><dt>non-overlapping window</dt><dd>Cửa sổ liên tiếp, không giao nhau: shift = window length. Mỗi char thuộc đúng 1 window. Phù hợp stateful stream.</dd></div>
+      <div><dt>ResetAtEpochStart</dt><dd>Custom Keras callback: <code>on_epoch_begin</code> + <code>on_test_begin</code> gọi <code>model.reset_states()</code> — reset state trước epoch/validation mới.</dd></div>
+      <div><dt>batch_shape</dt><dd>Shape cố định của batch cho Input layer — stateful cần <code>(1, None)</code>: batch=1, seq_len linh hoạt. Khác <code>input_shape</code> (batch có thể đổi).</dd></div>
+      <div><dt>drop_remainder</dt><dd>Flag trong <code>window()</code>/<code>batch()</code>: bỏ sample cuối không đủ size. Stateful cần True để mọi batch cùng shape.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 16 · Lesson 16.2 — Stateful Char-RNN</span>
+    <span class="mono">seed=42 · seq=100 · units=128 · batch=1 · limit=180k</span>
+  </div>
+</footer>
+
+<script type="application/json" id="lesson-data">{"meta":{"lesson":"16.2","title":"Stateful Char-RNN","source":"02_char_rnn_stateful.py","defaults":{"epochs":3,"seq_length":100,"limit_chars":180000,"units":128,"embedding_dim":32,"batch_shape":[1,"null"],"seed":42,"split":0.9},"sibling":{"16.0":"00_character_tokenization_and_windows.py","16.1":"01_char_rnn_stateless.py","16.3":"03_imdb_sentiment_gru_masking.py"}}}</script>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab stateful window explorer: canvas + sliders ══ */
+(() => {
+  const DATA = JSON.parse(document.getElementById("lesson-data").textContent);
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  /* schematic char strip (illustrative text — không phải corpus thật) */
+  const STRIP = "to be or not to be that is the question whether tis nobler in the mind to suffer the slings and arrows of outrageous fortune";
+
+  function computeParams(mode, seqLen) {
+    const winLen = seqLen + 1;
+    if (mode === "stateful") {
+      return {
+        winLen, shift: seqLen, overlap: 0, batchSize: 1,
+        state: "giữ giữa batch", reset: "epoch begin + test begin",
+        nWindows: Math.floor(STRIP.length / winLen) || 1
+      };
+    }
+    return {
+      winLen, shift: 1, overlap: seqLen, batchSize: 64,
+      state: "reset mỗi batch", reset: "không cần",
+      nWindows: Math.max(STRIP.length - winLen + 1, 1)
+    };
+  }
+
+  function draw(mode, seqLen, batchIdx) {
+    const c = $("winCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height;
+    ctx.clearRect(0, 0, W, H);
+    const params = computeParams(mode, seqLen);
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const c1 = cssVar("--c1") || "#ff7f0e";
+    const success = cssVar("--success") || "#24734d";
+    const danger = cssVar("--danger") || "#c0392b";
+    const surface = cssVar("--surface") || "#fff";
+
+    /* header text */
+    ctx.fillStyle = mutedCol; ctx.font = "bold 13px system-ui"; ctx.textAlign = "left";
+    ctx.fillText(`${mode === "stateful" ? "Stateful (16.2)" : "Stateless (16.1)"} · seq=${seqLen} · win=${params.winLen} · shift=${params.shift} · overlap=${params.overlap}`, 16, 22);
+
+    /* text strip background */
+    const stripY = 50, stripH = 36, stripX = 16, stripW = W - 32;
+    ctx.fillStyle = surface; ctx.strokeStyle = lineCol; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.roundRect(stripX, stripY, stripW, stripH, 6); ctx.fill(); ctx.stroke();
+
+    /* char positions */
+    const n = STRIP.length;
+    const charW = stripW / n;
+    ctx.font = "11px JetBrains Mono, monospace"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (let i = 0; i < n; i++) {
+      const x = stripX + i * charW + charW / 2;
+      /* highlight active batch window */
+      let inWin = false;
+      if (mode === "stateful") {
+        const start = batchIdx * params.shift;
+        inWin = i >= start && i < start + params.winLen;
+      } else {
+        /* stateless: show a few overlapping windows, active = batchIdx */
+        const start = batchIdx; /* shift=1 */
+        inWin = i >= start && i < start + params.winLen;
+      }
+      if (inWin) {
+        ctx.fillStyle = c0; ctx.globalAlpha = 0.25;
+        ctx.fillRect(stripX + i * charW, stripY, charW, stripH);
+        ctx.globalAlpha = 1.0;
+      }
+      ctx.fillStyle = inWin ? "#151922" : mutedCol;
+      ctx.fillText(STRIP[i], x, stripY + stripH / 2);
+    }
+
+    /* window rectangles below */
+    const winY = stripY + stripH + 30, winH = 28;
+    ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+    ctx.font = "bold 11px system-ui"; ctx.fillStyle = mutedCol;
+    ctx.fillText("Windows:", stripX, winY - 6);
+
+    const maxDraw = 8;
+    if (mode === "stateful") {
+      for (let b = 0; b < maxDraw; b++) {
+        const start = b * params.shift;
+        if (start >= n) break;
+        const w = Math.min(params.winLen, n - start);
+        const x = stripX + start * charW;
+        const ww = w * charW;
+        const active = b === batchIdx;
+        ctx.fillStyle = active ? c0 : surface;
+        ctx.strokeStyle = active ? c0 : lineCol;
+        ctx.lineWidth = active ? 2 : 1;
+        ctx.beginPath(); ctx.roundRect(x, winY, ww, winH, 4); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = active ? surface : mutedCol;
+        ctx.font = "10px JetBrains Mono, monospace"; ctx.textAlign = "center";
+        if (ww > 36) ctx.fillText(`W${b}`, x + ww / 2, winY + 17);
+        /* state arrow between windows */
+        if (b > 0 && b <= maxDraw - 1) {
+          const ax = x - 6;
+          ctx.strokeStyle = success; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.moveTo(ax - 8, winY + winH / 2); ctx.lineTo(ax, winY + winH / 2); ctx.stroke();
+          ctx.fillStyle = success; ctx.beginPath(); ctx.arc(ax, winY + winH / 2, 3, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      /* reset marker at epoch begin (left edge) */
+      ctx.strokeStyle = danger; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(stripX, winY - 4); ctx.lineTo(stripX, winY + winH + 4); ctx.stroke();
+      ctx.fillStyle = danger; ctx.font = "10px system-ui"; ctx.textAlign = "left";
+      ctx.fillText("reset", stripX, winY + winH + 16);
+    } else {
+      /* stateless: overlapping windows stacked */
+      for (let b = 0; b < Math.min(maxDraw, 5); b++) {
+        const start = b; /* shift=1 sample */
+        const w = Math.min(params.winLen, n - start);
+        const x = stripX + start * charW;
+        const ww = w * charW;
+        const yy = winY + b * 10;
+        const active = b === batchIdx % 5;
+        ctx.fillStyle = active ? c1 : "transparent";
+        ctx.globalAlpha = active ? 0.35 : 1;
+        ctx.strokeStyle = active ? c1 : lineCol;
+        ctx.lineWidth = active ? 2 : 1;
+        ctx.beginPath(); ctx.roundRect(x, yy, ww, winH * 0.55, 3); ctx.fill(); ctx.stroke();
+        ctx.globalAlpha = 1.0;
+      }
+      ctx.fillStyle = danger; ctx.font = "10px system-ui"; ctx.textAlign = "left";
+      ctx.fillText("state reset mỗi batch (shuffle)", stripX, winY + 70);
+      ctx.fillStyle = mutedCol;
+      ctx.fillText("5 windows đầu với shift=1 — chồng lấn gần như toàn bộ", stripX, winY + 86);
+    }
+
+    /* legend note */
+    $("canvasNote").textContent = `mode=${mode} · win=${params.winLen} · shift=${params.shift} · overlap=${params.overlap}`;
+  }
+
+  function update() {
+    const mode = $("modeSelect").value;
+    const seqLen = parseInt($("seqSlider").value, 10);
+    const batchIdx = parseInt($("batchSlider").value, 10);
+    const params = computeParams(mode, seqLen);
+
+    $("modeLabel").textContent = mode === "stateful" ? "stateful (non-overlap)" : "stateless (16.1) overlap";
+    $("seqVal").textContent = String(seqLen);
+    $("batchVal").textContent = String(batchIdx);
+    $("batchMax").textContent = String(Math.max(params.nWindows - 1, 0));
+    /* clamp batch slider max */
+    const bs = $("batchSlider");
+    bs.max = String(Math.max(params.nWindows - 1, 0));
+    if (batchIdx > parseInt(bs.max, 10)) bs.value = bs.max;
+
+    $("valWinLen").textContent = String(params.winLen);
+    $("valShift").textContent = String(params.shift);
+    $("valOverlap").textContent = String(params.overlap);
+    $("valBatch").textContent = String(params.batchSize);
+    $("valState").textContent = params.state;
+    $("valReset").textContent = params.reset;
+
+    let msg;
+    if (mode === "stateful") {
+      msg = `Stateful: cửa sổ ${params.winLen} char, shift=${params.shift}, overlap=0. Batch ${batchIdx} tiếp nối batch trước — hidden state (xanh lá) giữ mạch truyện. Reset (đỏ) chỉ ở epoch begin / test begin.`;
+    } else {
+      msg = `Stateless (16.1): shift=1 → overlap=${params.overlap} char, batch=64 + shuffle. Mỗi batch độc lập — state reset, context chỉ trong 1 window.`;
+    }
+    $("interpret").textContent = msg;
+
+    draw(mode, seqLen, parseInt($("batchSlider").value, 10));
+  }
+
+  $("modeSelect").addEventListener("change", update);
+  $("seqSlider").addEventListener("input", update);
+  $("batchSlider").addEventListener("input", update);
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l162-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l162-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+</body>
+</html>

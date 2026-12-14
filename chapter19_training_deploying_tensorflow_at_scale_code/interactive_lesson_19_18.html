@@ -1,0 +1,1934 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Quantization-aware Training (Optional)</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='5' cy='5' r='2' fill='%231f77b4'/><circle cx='11' cy='6' r='2' fill='%23ff7f0e'/><circle cx='7' cy='11' r='2' fill='%232ca02c'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 19.18 về Quantization-aware training (QAT) với tensorflow-model-optimization: quantize_model, fake quantization, straight-through estimator, post-training quantization vs QAT, dynamic-range và full INT8 calibration, requirements-qat.txt, compatibility TensorFlow/Keras 2, MNIST 12000 mẫu, 2 epochs, batch 128, seed 42, artifacts/mnist_qat.keras, TFLite conversion lab 08/09. Hay còn gọi là bài huấn luyện nhận thức lượng tử hóa, bài QAT optional, lesson 19.18.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/8.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Quantization trade-off explorer": select
+   scheme {fp32, dynamic_range, full_int8, qat_int8} + slider
+   hidden_units (64-256) + slider QAT epochs → readout params/
+   size/calibration/steps, varbars FP32 vs INT8, bảng so sánh
+   4 scheme, bảng metrics với toggle ẩn dòng chưa xác minh;
+   frame First Principles + Socratic 9 tầng (protocol) từ lúc
+   tạo. Số suy ra từ source constants (12000 mẫu, batch 128,
+   validation_split 0.1, seed 42), không bịa benchmark. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+/* ── Protocol V2 additions ── */
+.v2-box{border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-top:14px;background:var(--surface-2)}
+.v2-box h4{margin:0 0 8px;font-size:0.95rem;color:var(--c1-ink)}
+.v2-box ul,.v2-box ol{margin:6px 0;padding-left:20px}
+.v2-box li{font-size:0.92rem;line-height:1.65;margin-bottom:4px}
+.v2-lvl{display:block;font-weight:600;color:var(--c0);font-size:0.9rem;margin-top:8px}
+.v2-diagram{background:var(--surface);border:1px dashed var(--line);border-radius:8px;padding:12px 14px;margin-top:12px;overflow-x:auto;font:12px/1.5 "JetBrains Mono",monospace;color:var(--fg);white-space:pre}
+.v2-mastery label{display:flex;gap:8px;align-items:flex-start;font-size:0.9rem;line-height:1.5;margin:5px 0;cursor:pointer}
+</style>
+</head>
+<body>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 19.18</span>
+    <span class="name">Quantization-aware Training (Optional)</span>
+    <span class="file mono">18_quantization_aware_training_optional.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 19 · Training and Deploying TensorFlow at Scale</span>
+    <h1>Quantization-aware Training</h1>
+    <p class="lead">
+      Lab <strong>optional</strong> cuối chương: dùng
+      <code>tensorflow-model-optimization</code> để <strong>huấn luyện có nhận thức
+      lượng tử hóa</strong> (QAT) model MNIST — <code>quantize_model()</code> chèn
+      fake-quant nodes, train <strong>2 epochs</strong> trên
+      <strong>12,000 mẫu</strong> (batch 128, seed 42), rồi lưu
+      <code>artifacts/mnist_qat.keras</code>. Khác với lab 08/09 quantize
+      <em>sau</em> training, ở đây model học được weights chịu được rounding
+      ngay trong lúc train.
+    </p>
+    <ul class="chips">
+      <li>tensorflow-model-optimization</li>
+      <li>quantize_model()</li>
+      <li>fake quantization</li>
+      <li>INT8 weights</li>
+      <li>post-training vs QAT</li>
+      <li>optional · Keras 2 compatibility</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao cần huấn luyện có nhận thức lượng tử hóa?</h2>
+    <p class="intro prose">
+      Học theo Chapter 19 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần model optimization cho edge deployment —
+      QAT bổ sung cho 3 kiểu chuyển đổi TFLite của lab 08–09
+      (FP32, dynamic-range, full INT8).
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> bạn viết bằng bút chì đẹp (train FP32), rồi photocopy sang bản sao y hệt (quantize sau training) — chữ có thể mờ một chút. QAT giống như tập viết từ đầu bằng đúng loại giấy/mực mà bạn sẽ photocopy sau, nên chữ gốc đã “đẹp cả ở bản sao”.</p>
+<p><strong>Bài này học gì:</strong> cách gọi <code>tfmot.quantization.keras.quantize_model()</code>, quy trình 2 giai đoạn (train base → wrap → train QAT), và khi nào lab này cần thiết so với post-training quantization.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được trade-off QAT vs PTQ, chạy được script 18 trong môi trường tương thích, và nối QAT model sang bước convert TFLite INT8 ở lab 08.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+quantization = lượng tử hóa (ép số thập phân 32-bit xuống 8-bit) ·
+QAT = huấn luyện có nhận thức lượng tử hóa (train trong môi trường đã lượng tử) ·
+fake quantization = giả lập làm tròn trong lúc train, weights vẫn FP32 khi lưu ·
+calibration = đo ngưỡng min/max activation trên dữ liệu mẫu (cần cho PTQ INT8) ·
+tfmot = tensorflow-model-optimization, gói optional cài bằng requirements-qat.txt.</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Model MNIST của common.py có <strong>101,770 weights</strong> (784→128→10, tính từ <code>build_mnist_model()</code> default). Deploy lên edge device thì FP32 tốn ~4 byte/weight; convert INT8 sau training (lab 08/09) có thể làm accuracy rơi vì weights bị làm tròn mà model chưa từng “thấy” điều đó.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v"><strong>QAT</strong> chèn fake-quant nodes vào graph: trong forward pass weights bị làm tròn giả lập, backward pass dùng STE (straight-through estimator) để gradient vẫn đi qua. Model học weights mà vẫn đúng sau khi làm tròn → INT8 accuracy gần FP32 hơn post-training.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Post-training quantization (lab 08–09): train FP32 xong rồi mới quantize. <em>Dynamic-range</em> chỉ quantize weights (không cần dữ liệu). <em>Full INT8</em> cần representative dataset để calibration activation, rồi ép operator + IO INT8.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>PTQ</em>: accuracy có thể giảm rõ trên model nhạy cảm, và luôn cần một calibration set cho full INT8. <em>QAT</em>: tốn thêm một vòng train (lab này: 2 epochs base + 2 epochs QAT trên 12,000 mẫu) và <strong>phụ thuộc compatibility</strong> giữa tensorflow-model-optimization với TensorFlow/Keras đang cài — đó là lý do script được đánh dấu <code>optional</code>.</span></div>
+    </div>
+
+    <div class="v2-box v2-goals">
+      <h4>🎓 Mục tiêu bài học (§16.2)</h4>
+      <ul>
+        <li><strong>Hiểu</strong> tại sao script 18 phải train <em>hai</em> vòng (base 2 epochs rồi QAT 2 epochs) dù cùng một <code>build_mnist_model()</code> 784→128→10 với 101,770 params, và QAT khác gì 3 đường đi PTQ của lab 08/09.</li>
+        <li><strong>Giải thích được</strong> cơ chế fake quantization (<code>q = clamp(round(w/s), -127, 127)</code>, <code>s = max(|w|)/127</code>) và straight-through estimator — vì sao forward làm tròn mà gradient vẫn truyền ngược qua layer Dense.</li>
+        <li><strong>Tự chạy/code được</strong> script <code>18_quantization_aware_training_optional.py</code> với <code>requirements-qat.txt</code> (tfmot ≥0.8.1), tự tính 10,800 train / 1,200 val, 85 batches × 4 epochs = 340 fit steps, và tự suy dung lượng 397.5 KiB → 99.4 KiB.</li>
+        <li><strong>Vận dụng vào</strong> tình huống chọn scheme: chạy PTQ (lab 08/09) trước, chỉ mở QAT khi accuracy INT8 rơi rõ, rồi nối <code>artifacts/mnist_qat.keras</code> sang bước convert TFLite INT8 thay vì deploy trực tiếp file .keras.</li>
+      </ul>
+    </div>
+
+    <div class="v2-box v2-levels">
+      <h4>🧠 Ba cấp độ hiểu (§1.2)</h4>
+      <span class="v2-lvl">Level 1 — ELI5:</span>
+      <p style="font-size:0.92rem; line-height:1.65; margin:4px 0 0;">Bạn viết nháp bằng bút chì thật đẹp rồi mới photocopy (PTQ) — bản photocopy có thể mờ vì giấy và mực không giống nhau. QAT là tập viết <em>ngay bằng loại giấy và mực bạn sẽ photocopy</em>, nên chữ đã “sống sót” từ đầu; đây cũng giống thi thử trên đúng định dạng bài thi thật thay vì học thuộc đáp án.</p>
+      <span class="v2-lvl">Level 2 — Kỹ thuật:</span>
+      <p style="font-size:0.92rem; line-height:1.65; margin:4px 0 0;">QAT = Quantization-aware Training: <code>tfmot.quantization.keras.quantize_model(base_model)</code> chèn các <strong>fake-quant node</strong> (round + clamp ±127 với scale <code>s = max(|w|)/127</code>, symmetric INT8) vào graph của từng layer Dense tương thích. Forward pass trả về <code>ŵ = round(w/s)·s</code> như thể weights đã là INT8, nhưng variables vẫn FP32; backward pass dùng <strong>straight-through estimator</strong> để gradient của phép round bị coi như identity. Thành phần: base_model (2 epochs) → quantize_model → compile lại (adam, sparse_categorical_crossentropy) → qat_model.fit (2 epochs) → save.</p>
+      <span class="v2-lvl">Level 3 — Engineering:</span>
+      <p style="font-size:0.92rem; line-height:1.65; margin:4px 0 0;">Đánh đổi của QAT: trả thêm 170 training steps (2 epochs × 85 batches) để mua accuracy INT8, đổi lại <strong>không cần calibration set</strong> như full INT8 PTQ và dung lượng sau convert vẫn là 99.4 KiB (25% FP32). Rủi ro production: tfmot ≥0.8.1 phụ thuộc TensorFlow/Keras 2 — fail-fast bằng <code>SystemExit</code> thay vì âm thầm sai; luôn so sánh QAT vs PTQ cùng seed 42, cùng sample_size 12,000, cùng test set, và đo accuracy trên <em>bản đã convert</em> trên thiết bị mục tiêu (README §5).</p>
+    </div>
+
+    <div class="v2-box v2-math">
+      <h4>🔢 Ví dụ số nhỏ — Math Intuition (§4)</h4>
+      <p style="font-size:0.92rem; line-height:1.65; margin:4px 0 6px;">Tính <strong>tổng số fit steps</strong> mà script 18 phải chạy — chỉ dùng constants đọc được từ source:</p>
+      <ul>
+        <li><strong>Bước 1 — tách train/val:</strong> <code>load_mnist(sample_size=12000)</code> với <code>validation_split=0.1</code> → train = 12,000 × 0,9 = <strong>10,800</strong> mẫu, val = 1,200 mẫu.</li>
+        <li><strong>Bước 2 — batches mỗi epoch:</strong> batch_size = 128 → 10,800 ÷ 128 = 84,375 → làm tròn lên = <strong>85</strong> batches/epoch.</li>
+        <li><strong>Bước 3 — tổng steps:</strong> 2 epochs base + 2 epochs QAT = 4 epochs → 4 × 85 = <strong>340</strong> fit steps.</li>
+      </ul>
+      <p style="font-size:0.92rem; line-height:1.65; margin:6px 0 0;">Kết quả <strong>340</strong> trùng khớp readout “Tổng fit steps: 340” trong lab Quantization trade-off explorer (và dòng <code>steps = (2 base + 2 QAT) × 85</code> trong phần suy luận).</p>
+    </div>
+
+    <pre class="v2-diagram">MNIST (12,000 mẫu, seed 42)
+  └─ load_mnist → 10,800 train / 1,200 val (validation_split=0.1)
+       └─ batch 128 → 85 batches/epoch
+base_model = build_mnist_model()   [784→128→10 = 101,770 params, FP32]
+  └─ base_model.fit(epochs=2) ──► 170 steps ──► baseline để so sánh
+quantize_model(base_model) ── chèn fake-quant (round + STE, ±127, s=max|w|/127)
+  └─ qat_model.fit(epochs=2) ──► 170 steps ──► weights chịu được rounding
+       └─ evaluate(x_test) → QAT test accuracy → save artifacts/mnist_qat.keras
+            └─ lab 08/09: convert TFLite INT8 ──► 99.4 KiB (25% FP32, không calibration)</pre>
+
+    <h3 style="margin-top:26px">Toán học đằng sau fake quantization</h3>
+    <div class="fx">
+      <span class="lbl">Quantize rồi dequantize (giả lập inference INT8)</span>
+      q = clamp(round(w / s), -127, 127) &nbsp;→&nbsp; w&#770; = q · s,
+      &nbsp;&nbsp; s = max(|w|) / 127
+    </div>
+    <ul class="vars">
+      <li><strong>Round là phi khả vi</strong> → QAT dùng <em>straight-through estimator</em>: forward làm tròn, backward cho gradient đi thẳng qua phép round như thể nó là identity</li>
+      <li><strong>Scale s</strong> cho weights thường tính theo max|w| của layer (symmetric quantization 8-bit signed: -127…127)</li>
+      <li><strong>Activation</strong> dùng scale min/max (hoặc calibration) — PTQ lấy từ dữ liệu mẫu, QAT học được trong lúc train</li>
+      <li><strong>Kết quả cùng dung lượng</strong>: weights INT8 = 1 byte/weight, nhỏ hơn FP32 4×; điểm khác biệt duy nhất là <em>accuracy</em> được “bảo vệ” từ đầu</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Quy trình 2 giai đoạn trong script 18</h3>
+    <div class="fx">
+      <span class="lbl">base_model → quantize_model → qat_model → save</span>
+      base_model.fit(2 epochs) &nbsp;→&nbsp;
+      <b>tfmot.quantization.keras.quantize_model(base_model)</b> &nbsp;→&nbsp;
+      qat_model.fit(2 epochs) &nbsp;→&nbsp;
+      qat_model.save(<b>artifacts/mnist_qat.keras</b>)
+    </div>
+    <ul class="vars">
+      <li><code>seed_everything(42)</code> chạy trước mọi bước — kết quả tái lập được trên cùng môi trường</li>
+      <li><code>load_mnist(sample_size=12000)</code> → 10,800 train + 1,200 validation (validation_split=0.1), test set đầy đủ dùng để <code>evaluate</code></li>
+      <li><code>quantize_model()</code> nhận <em>model đã build</em> (chưa cần weights tốt) — nhưng script vẫn train base 2 epochs trước để có điểm so sánh hợp lý</li>
+      <li>Sau QAT, model vẫn là Keras model FP32; bước convert sang TFLite INT8 nằm ở lab 08, không nằm trong script này</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> Lab này là <em>optional</em> theo README — cài bằng
+      <code>pip install -r requirements-qat.txt</code> (<code>tensorflow-model-optimization&gt;=0.8.1</code>).
+      Nếu API không tương thích với TensorFlow/Keras đang cài, script tự thoát với
+      thông báo rõ ràng thay vì chạy sai âm thầm. Giữ môi trường chính không đổi;
+      tạo venv riêng nếu cần bộ phiên bản khác.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo, cài dependency optional rồi chạy
+      script — TensorFlow/Keras và TF-MOT <strong>không có sẵn trong môi trường
+      build của bộ code này</strong>, nên terminal dưới đây là
+      <em>expected output (from script docs)</em>, không phải log chạy thật.
+      Browser chỉ render kết quả precomputed.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter19_training_deploying_tensorflow_at_scale_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt             <span class="dim"># numpy, requests, tensorflow&gt;=2.15</span>
+pip install -r requirements-qat.txt         <span class="dim"># + tensorflow-model-optimization&gt;=0.8.1</span>
+python scripts/18_quantization_aware_training_optional.py</pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_19_18.html</code><span>Trang bạn đang đọc — lab quantization trade-off explorer</span></li>
+      <li><code>scripts/18_quantization_aware_training_optional.py</code><span>Script QAT: base fit → quantize_model → QAT fit → save</span></li>
+      <li><code>scripts/common.py</code><span><code>build_mnist_model()</code>, <code>load_mnist()</code>, <code>seed_everything()</code> dùng chung</span></li>
+      <li><code>requirements-qat.txt</code><span>Optional deps cho QAT — compatibility phụ thuộc TF/Keras</span></li>
+      <li><code>scripts/08_convert_to_tflite.py</code><span>Bước kế tiếp: convert QAT model sang TFLite INT8</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Code walkthrough</h3>
+    <div class="snippet">
+      <header>18_quantization_aware_training_optional.py — QAT pipeline</header>
+<pre><span class="tok-k">try</span>:
+    <span class="tok-k">import</span> tensorflow_model_optimization <span class="tok-k">as</span> tfmot
+<span class="tok-k">except</span> ImportError <span class="tok-k">as</span> exc:
+    <span class="tok-k">raise</span> SystemExit(<span class="tok-s">"Install optional dependency: pip install -r requirements-qat.txt"</span>) <span class="tok-k">from</span> exc
+tf = require_tensorflow()
+seed_everything(<span class="tok-n">42</span>)
+(x_train, y_train), (x_test, y_test) = load_mnist(sample_size=<span class="tok-n">12000</span>)
+base_model = build_mnist_model()
+base_model.fit(x_train, y_train, epochs=<span class="tok-n">2</span>, batch_size=<span class="tok-n">128</span>,
+               validation_split=<span class="tok-n">0.1</span>, verbose=<span class="tok-n">2</span>)
+
+<span class="tok-c"># Wrap toàn bộ model bằng fake-quant nodes</span>
+qat_model = tfmot.quantization.keras.quantize_model(base_model)
+qat_model.compile(optimizer=<span class="tok-s">"adam"</span>,
+                  loss=<span class="tok-s">"sparse_categorical_crossentropy"</span>,
+                  metrics=[<span class="tok-s">"accuracy"</span>])
+qat_model.fit(x_train, y_train, epochs=<span class="tok-n">2</span>, batch_size=<span class="tok-n">128</span>,
+              validation_split=<span class="tok-n">0.1</span>, verbose=<span class="tok-n">2</span>)
+loss, accuracy = qat_model.evaluate(x_test, y_test, verbose=<span class="tok-n">0</span>)
+qat_model.save(ARTIFACTS / <span class="tok-s">"mnist_qat.keras"</span>)
+print(<span class="tok-s">f"QAT test accuracy: {accuracy:.4f}; saved: {out}"</span>)</pre>
+    </div>
+
+    <div class="snippet">
+      <header>requirements-qat.txt — optional dependency</header>
+<pre><span class="tok-c"># Optional; compatibility depends on the TensorFlow/Keras version in use.</span>
+-r requirements.txt
+tensorflow-model-optimization&gt;=<span class="tok-n">0.8.1</span></pre>
+    </div>
+
+    <div class="terminal">
+      <header>expected output (from script docs)</header>
+<pre><span class="dim"># verbose=2 — log Keras cho 2 epochs base model, rồi 2 epochs QAT</span>
+<span class="dim"># (loss / val_loss / accuracy / val_accuracy theo từng epoch — script docs không in số cụ thể)</span>
+QAT test accuracy: <span class="tok-n">&lt;accuracy từ qat_model.evaluate()&gt;</span>; saved: artifacts/mnist_qat.keras
+<span class="dim"># Giá trị accuracy thật phụ thuộc môi trường (TF/Keras/tfmot, seed 42).</span>
+<span class="dim"># Trang này không bịa số — hãy chạy script để lấy số của bạn.</span></pre>
+    </div>
+
+    <div class="terminal">
+      <header>error paths (exact messages from source)</header>
+<pre><span class="dim"># 1) Chưa cài requirements-qat.txt</span>
+Install optional dependency: pip install -r requirements-qat.txt
+
+<span class="dim"># 2) TensorFlow/Keras và tfmot không tương thích</span>
+The installed TensorFlow/Keras and tensorflow-model-optimization versions
+are not compatible. Use a mutually supported TensorFlow/Keras 2 environment.
+Details: &lt;ExceptionType&gt;: &lt;message&gt;
+
+<span class="dim"># 3) Chưa cài TensorFlow</span>
+TensorFlow is not installed. Activate your environment and run:
+python -m pip install -r requirements.txt</pre>
+    </div>
+
+    <div class="defn" style="border-left-color:var(--danger)">
+      <strong>Compatibility warning:</strong> README ghi rõ TF-MOT
+      <em>có thể không tương thích với mọi phiên bản Keras 3</em>. Nếu gặp
+      lỗi ở nhánh 2, tạo môi trường riêng với bộ TensorFlow/Keras 2 được hỗ trợ
+      (đừng nâng cấp môi trường chính chỉ vì lab optional này) rồi chạy lại
+      nguyên script với cùng seed 42.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Lab</span>
+    </div>
+    <h2>Quantization trade-off explorer</h2>
+    <p class="intro prose">
+      Chọn <code>quantization scheme</code> và kéo <code>hidden_units</code>
+      để xem số weights, dung lượng weights FP32/INT8 và yêu cầu calibration
+      của từng đường đi. Mọi con số là <strong>phép tính suy ra từ constants
+      trong source</strong> (12,000 mẫu, batch 128, validation_split 0.1,
+      <code>build_mnist_model()</code>), không phải đo benchmark —
+      <code>outputs/</code> của lesson này trống nên không có figure nào để nhúng.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot" style="padding:18px 20px">
+        <div class="varbars" id="sizeBars" aria-label="So sánh dung lượng weights theo scheme">
+          <div class="varrow"><b>FP32</b><div class="track"><i id="barFp32" style="width:100%"></i></div><span id="szFp32">397.5 KiB</span></div>
+          <div class="varrow dim"><b>Dynamic</b><div class="track dim"><i id="barDr" style="width:25%"></i></div><span id="szDr">99.4 KiB</span></div>
+          <div class="varrow dim"><b>INT8</b><div class="track dim"><i id="barInt8" style="width:25%"></i></div><span id="szInt8">99.4 KiB</span></div>
+          <div class="varrow dim"><b>QAT</b><div class="track dim"><i id="barQat" style="width:25%"></i></div><span id="szQat">99.4 KiB</span></div>
+        </div>
+        <div id="jsError" class="js-error" hidden></div>
+      </div>
+      <div class="legend">
+        <span><i class="sw-dot b"></i> FP32 baseline (4 byte/weight)</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i> INT8 variants (1 byte/weight) — cùng dung lượng, khác accuracy policy</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="quantScheme">quantization scheme</label>
+            <span class="c-value" id="valScheme">qat_int8</span>
+          </div>
+          <div class="slider-row">
+            <select id="quantScheme" style="flex:1; min-width:0; padding:7px 10px; border:1px solid var(--line); border-radius:8px; background:var(--surface-2); color:var(--fg); font-family:inherit;">
+              <option value="fp32">FP32 — baseline TFLite (lab 08)</option>
+              <option value="dynamic_range">Dynamic-range — quantize weights sau training (lab 08/09)</option>
+              <option value="full_int8">Full INT8 — calibration trên representative dataset (lab 09)</option>
+              <option value="qat_int8" selected>QAT INT8 — train có nhận thức lượng tử (lab 18)</option>
+            </select>
+          </div>
+          <p class="ctrl-note" id="schemeNote">
+            QAT INT8: fake-quant nodes chạy trong lúc train 2+2 epochs trên 12,000 mẫu
+            (seed 42), nên weights đã “sống sót” qua làm tròn. Dung lượng bằng full INT8
+            nhưng không cần calibration; đổi sang PTQ để thấy khác biệt.
+          </p>
+
+          <div class="ctrl-head" style="margin-top:18px">
+            <label for="hiddenUnits">hidden_units (build_mnist_model)</label>
+            <span class="c-value" id="valHidden">128</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="hiddenUnits" min="64" max="256" step="32" value="128">
+          </div>
+          <p class="ctrl-note">
+            Mặc định của <code>common.py</code> là 128 (784→128→10 =
+            <strong>101,770 params</strong>). Kéo slider để thấy dung lượng
+            weights thay đổi tuyến tính: params = 795 × hidden_units + 10
+            (Flatten 784 + bias). Lab 16 dùng range 64–256 cho hyperparameter
+            search — cùng thang đo để so sánh.
+          </p>
+
+          <div class="ctrl-head" style="margin-top:18px">
+            <label for="qatEpochs">QAT epochs (mặc định script = 2)</label>
+            <span class="c-value" id="valQatEpochs">2</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="qatEpochs" min="1" max="6" step="1" value="2">
+          </div>
+          <p class="ctrl-note">
+            Script cố định <code>epochs=2</code> cho cả base lẫn QAT.
+            Tăng epochs → tổng training steps tăng tuyến tính (mỗi epoch
+            85 batches: 10,800 train / 128). Đây là công cụ quy hoạch,
+            không phải số liệu đo được.
+          </p>
+
+          <label style="display:flex; gap:8px; align-items:flex-start; margin-top:16px; font-size:0.84rem; color:var(--muted);">
+            <input type="checkbox" id="showDeriv" style="margin-top:3px;">
+            <span>Hiện phần suy luận (công thức + bước tính) — bật để tự kiểm chứng số trong readout</span>
+          </label>
+        </div>
+        <div class="readout">
+          <h3>Readout — từ source constants</h3>
+          <dl>
+            <dt>Params</dt>
+            <dd id="valParams">101,770</dd>
+            <dt>Weights FP32</dt>
+            <dd id="valFp32">397.5 KiB</dd>
+            <dt>Weights INT8</dt>
+            <dd id="valInt8">99.4 KiB</dd>
+            <dt>Tỷ lệ INT8/FP32</dt>
+            <dd id="valRatio" class="good">25%</dd>
+            <dt>Calibration?</dt>
+            <dd id="valCalib" class="warn">Không (QAT)</dd>
+            <dt>Train lại?</dt>
+            <dd id="valRetrain">Có — 2 epochs QAT</dd>
+            <dt>Tổng fit steps</dt>
+            <dd id="valSteps">340</dd>
+          </dl>
+          <p class="desc" id="interpret">
+            hidden_units=128 → 101,770 params. FP32 397.5 KiB, INT8 99.4 KiB (4×).
+            QAT INT8: 2 epochs base + 2 epochs QAT × 85 batches = 340 steps,
+            seed 42, lưu artifacts/mnist_qat.keras.
+          </p>
+          <div id="derivBox" hidden style="border-top:1px dashed var(--line); padding-top:10px; font-size:0.78rem; color:var(--muted); line-height:1.6;">
+            <strong>Suy luận:</strong><br>
+            params = 784·h + h + h·10 + 10 = 795h + 10<br>
+            FP32 = params × 4 byte; INT8 = params × 1 byte<br>
+            train = 12000 × (1 − 0.1) = 10800; val = 1200<br>
+            batches/epoch = ⌈10800 / 128⌉ = 85<br>
+            steps = (2 base + <span id="derivQat">2</span> QAT) × 85
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">So sánh 4 đường đi — cùng weights, khác chính sách accuracy</h3>
+    <div class="tbl-wrap">
+      <table class="preds" id="schemeTable">
+        <thead>
+          <tr>
+            <th>Scheme</th>
+            <th>Weights</th>
+            <th>Activations</th>
+            <th>Calibration</th>
+            <th>Train lại?</th>
+            <th>Nguồn (trong chương)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr data-scheme="fp32">
+            <td><code>FP32</code></td>
+            <td class="mono">32-bit</td>
+            <td class="mono">32-bit</td>
+            <td>Không</td>
+            <td>Không</td>
+            <td>Lab 08 — baseline TFLite</td>
+          </tr>
+          <tr data-scheme="dynamic_range">
+            <td><code>dynamic_range</code></td>
+            <td class="mono">8-bit</td>
+            <td class="mono">32-bit</td>
+            <td>Không</td>
+            <td>Không</td>
+            <td>Lab 08/09 — giảm kích thước, chưa chắc giảm RAM/latency</td>
+          </tr>
+          <tr data-scheme="full_int8">
+            <td><code>full_int8</code></td>
+            <td class="mono">8-bit</td>
+            <td class="mono">8-bit</td>
+            <td>Có — representative dataset</td>
+            <td>Không</td>
+            <td>Lab 09 — ép operator + IO INT8</td>
+          </tr>
+          <tr data-scheme="qat_int8">
+            <td><code>qat_int8</code></td>
+            <td class="mono">8-bit</td>
+            <td class="mono">8-bit</td>
+            <td>Không — fake-quant trong train</td>
+            <td>Có — 2 epochs (script 18)</td>
+            <td>Lab 18 — bài này, optional</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:26px">Metrics mà script in ra — và những gì source thực sự cho biết</h3>
+    <label style="display:flex; gap:8px; align-items:center; font-size:0.86rem; color:var(--muted); margin-bottom:6px;">
+      <input type="checkbox" id="metricsToggle" checked>
+      <span>Ẩn các dòng chưa được xác minh bằng số (chỉ giữ giá trị đọc trực tiếp từ source)</span>
+    </label>
+    <div class="tbl-wrap">
+      <table class="preds" id="metricsTable">
+        <thead>
+          <tr><th>Metric</th><th>Giá trị</th><th>Nguồn</th></tr>
+        </thead>
+        <tbody>
+          <tr id="rowAccuracy">
+            <td>QAT test accuracy</td>
+            <td class="mono warn">chưa xác minh — chạy script để lấy</td>
+            <td><code>print(f"QAT test accuracy: {accuracy:.4f}...")</code> — script docs không nêu số</td>
+          </tr>
+          <tr>
+            <td>Sample size (train)</td>
+            <td class="mono good">12,000</td>
+            <td><code>load_mnist(sample_size=12000)</code></td>
+          </tr>
+          <tr>
+            <td>Epochs base + QAT</td>
+            <td class="mono good">2 + 2</td>
+            <td><code>fit(..., epochs=2)</code> × 2 lần</td>
+          </tr>
+          <tr>
+            <td>Batch size</td>
+            <td class="mono good">128</td>
+            <td><code>fit(..., batch_size=128)</code></td>
+          </tr>
+          <tr>
+            <td>Validation split</td>
+            <td class="mono good">0.1</td>
+            <td><code>fit(..., validation_split=0.1)</code> → 10,800 / 1,200</td>
+          </tr>
+          <tr>
+            <td>Seed</td>
+            <td class="mono good">42</td>
+            <td><code>seed_everything(42)</code></td>
+          </tr>
+          <tr>
+            <td>Artifact</td>
+            <td class="mono good">artifacts/mnist_qat.keras</td>
+            <td><code>qat_model.save(out)</code></td>
+          </tr>
+          <tr>
+            <td>TF-MOT tối thiểu</td>
+            <td class="mono good">&gt;=0.8.1</td>
+            <td><code>requirements-qat.txt</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="defn" style="margin-top:18px; border-left-color:var(--success)">
+      <strong>Insight:</strong> Bốn scheme cho <em>cùng một model</em> — khác nhau ở
+      <em>lúc nào</em> quantize và <em>ai chịu trách nhiệm về accuracy</em>. PTQ
+      (dynamic-range, full INT8) nhanh nhưng accuracy “tự nhiên” sau khi làm tròn;
+      QAT trả bằng 2 epochs train để mua lại accuracy đó. Dung lượng INT8 giống
+      hệt nhau (1 byte/weight) — chỉ accuracy policy và calibration là khác.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Production Practices</span>
+    </div>
+    <h2>Best practices và pitfalls</h2>
+    <p class="intro prose">
+      QAT là optional dependency và cần môi trường tương thích. Hiểu best
+      practices để không phá môi trường chính, và biết nối QAT model với
+      pipeline deploy của chương (lab 04–09, 20).
+    </p>
+
+    <ul class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span> Tách môi trường QAT</div>
+        <p>Cài bằng <code>pip install -r requirements-qat.txt</code> (bao gồm
+        <code>requirements.txt</code> qua <code>-r</code>). Nếu tfmot không
+        tương thích, tạo <strong>venv riêng</strong> với TensorFlow/Keras 2
+        được hỗ trợ thay vì nâng cấp môi trường chính — README yêu cầu giữ
+        môi trường chính không thay đổi.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span> Chọn QAT hay PTQ bằng dữ liệu</div>
+        <p>Nhanh: chạy lab 08/09 trước (FP32 → dynamic-range → full INT8) và so
+        accuracy. Nếu accuracy INT8 giữ tốt → PTQ đủ. Nếu rơi rõ → mới trả
+        thêm 2 epochs cho QAT (script 18). Đánh đổi accuracy/latency/kích
+        thước <em>phải đo trên thiết bị mục tiêu</em> (README §5).</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span> Seed &amp; reproduce</div>
+        <p>Script cố định <code>seed_everything(42)</code> cho random, numpy và
+        <code>tf.keras.utils.set_random_seed</code>. Giữ nguyên seed khi so
+        QAT vs PTQ — nếu không, khác biệt accuracy có thể chỉ là nhiễu seed.
+        Ghi lại cả phiên bản TF/Keras/tfmot khi báo kết quả.</p>
+      </li>
+    </ul>
+
+    <h3 style="margin-top:26px">Pitfalls thường gặp</h3>
+    <ul class="cards two">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--danger)"></span> Chạy trên Keras 3 không tương thích</div>
+        <p><code>quantize_model()</code> ném exception → script raise
+        <code>SystemExit</code> với thông báo “mutually supported
+        TensorFlow/Keras 2 environment”. Đây là lỗi môi trường, không phải lỗi
+        code của bạn — đọc message, không “fix” bằng cách tắt kiểm tra.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--danger)"></span> Quên cài requirements-qat.txt</div>
+        <p><code>import tensorflow_model_optimization</code> fail ngay dòng đầu →
+        <code>Install optional dependency: pip install -r requirements-qat.txt</code>.
+        Lỗi này xảy ra trước cả khi TensorFlow load, nên rất dễ đọc nhầm thành
+        lỗi TF.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--danger)"></span> So sánh apples-to-oranges</div>
+        <p>QAT dùng 12,000 mẫu + 2 epochs; PTQ dùng model đã train ở lab 01
+        (có thể 3 epochs, sample khác). Muốn công bằng: cùng seed, cùng
+        <code>sample_size</code>, cùng số epochs, cùng test set — rồi mới chốt
+        scheme nào thắng.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--danger)"></span> Lưu .keras rồi quên bước convert</div>
+        <p><code>mnist_qat.keras</code> vẫn là FP32 graph có fake-quant nodes —
+        chưa phải file INT8 deploy được. Bước convert TFLite nằm ở
+        <code>08_convert_to_tflite.py</code> / <code>09_compare_tflite_inference.py</code>;
+        TF Serving (lab 04–07) cũng phục vụ SavedModel, không phải .keras.</p>
+      </li>
+    </ul>
+
+    <div class="defn" style="margin-top:18px; border-left-color:var(--accent)">
+      <strong>Production tip:</strong> Sau khi QAT cho accuracy mục tiêu, export
+      sang TFLite INT8 (lab 08–09) hoặc SavedModel (lab 01–03) tuỳ target
+      runtime. Đo lại accuracy trên bản đã convert — số trong
+      <code>.keras</code> không phải số trên thiết bị. Với model lớn hơn MNIST,
+      QAT thường đáng giá hơn; với model nhỏ/ổn định, PTQ thường đủ.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Checklist &amp; Quiz</span>
+    </div>
+    <h2>Tự kiểm tra</h2>
+    <p class="intro prose">
+      6 tasks để xác nhận bạn đã hiểu bài, 6 câu quiz với đáp án reveal,
+      9 tầng Socratic questions để đào sâu, và mini project để áp dụng.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <div class="pbar"><i id="pFill"></i></div>
+    </div>
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Giải thích được khác biệt giữa QAT và post-training quantization (lab 08/09)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Nêu được quy trình 2 giai đoạn của script 18: base fit 2 epochs → quantize_model → QAT fit 2 epochs → save</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Chỉ ra được các constants trong source: 12,000 mẫu, batch 128, validation_split 0.1, seed 42, hidden_units 128</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Giải thích fake quantization + straight-through estimator vì sao làm tròn nhưng gradient vẫn đi được</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Biết cách xử lý 2 error path: chưa cài requirements-qat.txt và TensorFlow/Keras không tương thích tfmot</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Biết nối <code>mnist_qat.keras</code> sang convert TFLite INT8 (lab 08/09) thay vì deploy trực tiếp file .keras</label></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Quiz — 6 câu hỏi</h3>
+
+    <div class="qbox">
+      <div class="q"><strong>Q1:</strong> QAT khác post-training quantization ở điểm nào then chốt?</div>
+      <button class="reveal-btn" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>Thời điểm quantize:</strong> PTQ (lab 08/09) quantize <em>sau</em> khi
+        train xong — model chưa từng thấy weights đã làm tròn. QAT (lab 18) mô phỏng
+        làm tròn <em>ngay trong lúc train</em> bằng fake-quant nodes, nên weights
+        được tối ưu cho chính xác bối cảnh INT8 mà nó sẽ sống.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <div class="q"><strong>Q2:</strong> <code>tfmot.quantization.keras.quantize_model(base_model)</code> nhận và trả về gì?</div>
+      <button class="reveal-btn" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <strong>Nhận một Keras model, trả về bản QAT của cùng model đó</strong> với
+        fake-quant nodes được chèn vào các layer tương thích. Trong script 18,
+        <code>qat_model</code> được compile lại (adam, sparse_categorical_crossentropy)
+        rồi fit tiếp 2 epochs — weight count không đổi, chỉ graph đổi.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <div class="q"><strong>Q3:</strong> Vì sao script này được đánh dấu “optional” trong README?</div>
+      <button class="reveal-btn" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>Phụ thuộc compatibility của <code>tensorflow-model-optimization</code>
+        với TensorFlow/Keras đang cài.</strong> README ghi rõ TF-MOT “có thể không
+        tương thích với mọi phiên bản Keras 3”. Lab chính của chương (train, serving,
+        TFLite, Vertex) không cần tfmot; QAT chỉ là đường đi thêm nên được tách
+        thành <code>requirements-qat.txt</code> và đánh dấu optional.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <div class="q"><strong>Q4:</strong> Script in gì ra console ở dòng cuối cùng?</div>
+      <button class="reveal-btn" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <strong><code>QAT test accuracy: {accuracy:.4f}; saved: {out}</code></strong>
+        với <code>out = artifacts/mnist_qat.keras</code>. Giá trị accuracy đến từ
+        <code>qat_model.evaluate(x_test, y_test)</code> — script docs không nêu số
+        cụ thể, nên trang này chỉ hiển thị placeholder thay vì bịa một con số.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <div class="q"><strong>Q5:</strong> Khi <code>quantize_model()</code> ném exception vì version không tương thích thì sao?</div>
+      <button class="reveal-btn" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <strong>Script tự thoát với <code>SystemExit</code> và message đầy đủ:</strong>
+        “The installed TensorFlow/Keras and tensorflow-model-optimization versions
+        are not compatible. Use a mutually supported TensorFlow/Keras 2 environment.”
+        Hành động đúng: tạo môi trường TensorFlow/Keras 2 riêng (venv khác), giữ
+        môi trường chính nguyên vẹn, rồi chạy lại — không sửa code để nuốt exception.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <div class="q"><strong>Q6:</strong> Sau khi có <code>artifacts/mnist_qat.keras</code>, bước tiếp theo để ra INT8 deploy được?</div>
+      <button class="reveal-btn" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>Convert bằng TFLite (lab 08/09)</strong>: <code>08_convert_to_tflite.py</code>
+        cho FP32/dynamic-range/full INT8, <code>09_compare_tflite_inference.py</code>
+        để so accuracy/latency. File <code>.keras</code> là checkpoint Keras FP32
+        (kèm fake-quant), không phải artifact INT8 cuối; TF Serving (lab 04–07)
+        cần SavedModel nếu deploy lên server.
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Socratic questions — 9 tầng đào sâu</h3>
+    <div class="socratic">
+      <details class="soc">
+        <summary><span class="soc-tier">T1</span> Quantization là gì, và vì sao 32-bit → 8-bit lại giúp deployment?</summary>
+        <div class="soc-a">
+          <strong>Quantization = biểu diễn lại số bằng ít bit hơn.</strong> FP32 dùng
+          4 byte/weight, INT8 dùng 1 byte → model nhỏ 4× (101,770 params:
+          397.5 KiB → 99.4 KiB), memory bandwidth giảm, thường nhanh hơn trên
+          hardware có đơn vị INT8. Đổi lại: độ chính xác biểu diễn số giảm — đó
+          là cái giá phải quản lý.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T2</span> QAT và PTQ khác nhau ở “thời điểm” nào?</summary>
+        <div class="soc-a">
+          <strong>PTQ quantize sau khi train</strong> (lab 08/09): nhanh, không tốn
+          train thêm, nhưng weights chưa từng chịu rounding. <strong>QAT quantize
+          trong lúc train</strong> (lab 18): model thấy fake-quant mỗi forward pass
+          → weights được tối ưu cho INT8. Thời điểm quyết định ai “chịu trách nhiệm”
+          về accuracy: PTQ đổ cho phép làm tròn, QAT trả bằng compute để tránh nó.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T3</span> Vì sao round() không khác biệt được, và STE giải quyết thế nào?</summary>
+        <div class="soc-a">
+          <strong>Gradient của round gần như everywhere = 0</strong> (bậc thang) →
+          backprop không học được gì. STE (straight-through estimator) giả vờ
+          round là identity khi truyền gradient ngược: forward vẫn làm tròn
+          (mô phỏng INT8), backward cho gradient đi thẳng qua. Đây là “mẹo” làm
+          QAT khả thi, không phải định lý toán — nó hoạt động tốt thực tế trên
+          hầu hết layer convolution/dense.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T4</span> <code>quantize_model()</code> thay đổi số lượng parameter của model không?</summary>
+        <div class="soc-a">
+          <strong>Không.</strong> Nó chèn fake-quant ops (min/max/scale/round) vào
+          graph, còn weights vẫn là variables FP32 với cùng shape: 784×128+128 +
+          128×10+10 = <strong>101,770 params</strong> (hidden_units=128). Dung lượng
+          INT8 thật chỉ xuất hiện sau bước convert TFLite. QAT mua accuracy, không
+          mua dung lượng — dung lượng đến từ PTQ-convert.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T5</span> Full INT8 PTQ cần calibration, còn QAT thì không — vì sao?</summary>
+        <div class="soc-a">
+          <strong>PTQ không “biết” activation range trước.</strong> Nó phải chạy
+          representative dataset để đo min/max activation rồi mới ấn scale
+          (lab 09). QAT mô phỏng quantization ngay trong training, nên các ngưỡng
+          này được xác định và “đối mặt” trong suốt 2 epochs QAT — không cần
+          bộ dữ liệu calibration riêng. Đây là lý do QAT thường robust hơn với
+          dữ liệu lệch distribution.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T6</span> Script cố định những hyperparameters nào, và vì sao cố định?</summary>
+        <div class="soc-a">
+          <strong>seed=42, sample_size=12000, epochs=2 (×2 giai đoạn), batch_size=128,
+          validation_split=0.1, hidden_units=128 (default của common.py), optimizer=adam.</strong>
+          Cố định để lab tái lập được và để QAT-vs-PTQ so sánh công bằng — cùng
+          dữ liệu, cùng seed, chỉ khác “có fake-quant hay không”. Muốn experiment
+          riêng: thay các giá trị này nhưng giữ nguyên seed giữa các nhánh so sánh.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T7</span> Nếu chạy gặp “versions are not compatible”, bạn làm gì — và không làm gì?</summary>
+        <div class="soc-a">
+          <strong>Làm:</strong> đọc message, tạo venv riêng với TensorFlow/Keras 2
+          tương thích tfmot (≥0.8.1), cài lại <code>requirements-qat.txt</code>,
+          chạy lại script. <strong>Không làm:</strong> nâng cấp TensorFlow trong
+          môi trường chính chỉ vì lab optional (có thể phá lab 01–17 đang chạy
+          tốt), cũng không comment đoạn try/except để “cho qua” — script chủ
+          đích fail-fast để bạn biết mình đang ở nhánh nào.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T8</span> Vì sao lưu <code>.keras</code> mà script không convert TFLite luôn?</summary>
+        <div class="soc-a">
+          <strong>Phân tách trách nhiệm.</strong> Script 18 chứng minh <em>QAT train
+          được</em> và artifact Keras là đầu ra trung gian để kiểm chứng accuracy
+          trong Python. Việc convert (FP32/dynamic-range/full INT8) thuộc lab 08–09,
+          nơi có bộ so sánh inference cố định. Gộp lại sẽ trộn hai câu hỏi:
+          “QAT học tốt không?” và “TFLite convert đúng không?” — tách ra thì
+          lỗi dễ khoanh vùng hơn.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T9</span> Khi nào QAT đáng trả giá so với PTQ trong production?</summary>
+        <div class="soc-a">
+          <strong>Chạy PTQ trước (lab 08/09).</strong> Nếu accuracy INT8 giữ đủ
+          ngân sách của bạn → PTQ (0 extra train). Nếu rơi dưới ngưỡng → QAT
+          trả 2 epochs (hoặc nhiều hơn với model lớn) để lấy lại. QAT càng đáng
+          khi: model nhạy cảm với rounding, không có dữ liệu calibration representative,
+          hoặc phải deploy INT8 lặp đi lặp lại (train once, convert nhiều lần).
+          Luôn đo trên thiết bị mục tiêu — README §5 nhấn mạnh đánh đổi
+          accuracy/latency/kích thước chỉ có ý nghĩa khi đo thật.
+        </div>
+      </details>
+    </div>
+
+    <h3 style="margin-top:26px">Mini project</h3>
+    <div class="card" style="background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:18px; box-shadow:var(--shadow);">
+      <p style="font-size:0.95rem; margin-bottom:10px;">
+        <strong>A/B/C showdown: PTQ vs QAT trên cùng một seed.</strong>
+      </p>
+      <ul style="font-size:0.9rem; color:var(--muted); padding-left:1.2rem; margin:0;">
+        <li>Nhánh A: train FP32 (lab 01, <code>--seed 42 --sample-size 12000 --epochs 2</code>) → convert dynamic-range (lab 08)</li>
+        <li>Nhánh B: cùng model FP32 đó → convert full INT8 với representative dataset (lab 09)</li>
+        <li>Nhánh C: chạy script 18 (QAT) → convert TFLite INT8 từ <code>mnist_qat.keras</code></li>
+        <li>Bảng so sánh 3 nhánh: test accuracy FP32 vs INT8, kích thước file, số bước train (0 / 0 / 340)</li>
+        <li>Kết luận bằng 1 câu: nhánh nào thắng cho target device của bạn, và vì sao</li>
+        <li>Bonus: lặp lại với <code>sample_size</code> khác (6000) để xem QAT có cần data nhiều hơn PTQ không</li>
+      </ul>
+    </div>
+
+    <div class="v2-box v2-exercises">
+      <h4>📝 Bài tập vận dụng (§12 C–G)</h4>
+      <ul>
+        <li><strong>C. Numerical:</strong> Với <code>hidden_units=128</code>, tự tính: (a) số params = 795×128+10; (b) dung lượng weights FP32 và INT8 theo byte; (c) nếu đổi QAT epochs từ 2 lên 4 thì tổng fit steps mới là bao nhiêu (base vẫn 2 epochs, 85 batches/epoch)? Đối chiếu với readout 101,770 / 397.5 KiB / 99.4 KiB / 340 steps.</li>
+        <li><strong>D. Coding:</strong> Viết script mini dùng <code>numpy</code> (không cần TensorFlow) nhận <code>hidden_units</code> và in bảng 4 scheme {fp32, dynamic_range, full_int8, qat_int8} với các cột: params, weights FP32 (KiB), weights INT8 (KiB), calibration (Yes/No), số epochs train thêm — tái hiện đúng bảng <code>schemeTable</code> của trang này.</li>
+        <li><strong>E. Debugging:</strong> Một đồng nghiệp chạy script 18 trên môi trường Keras 3, gặp <code>SystemExit: ...mutually supported TensorFlow/Keras 2 environment</code>, bèn “fix” bằng cách xoá khối <code>try/except ImportError</code> và nâng cấp TensorFlow trong môi trường chính. Chỉ ra 2 lỗi sai trong cách xử lý đó và viết đúng quy trình: venv riêng → <code>pip install -r requirements-qat.txt</code> → giữ seed 42 → chạy lại → so kết quả với nhánh PTQ cùng sample_size.</li>
+        <li><strong>F. Real-world:</strong> Thiết bị edge của bạn chỉ còn 120 KiB RAM cho weights (model 101,770 params). Bạn phải chọn 1 trong 4 scheme; FP32 (397.5 KiB) loại ngay. Vậy còn dynamic-range, full INT8, QAT INT8 (đều ~99.4 KiB weights) — bạn chọn gì, vì sao “cùng dung lượng vẫn phải đo accuracy”, và bước nào (lab 08 hay lab 09 hay script 18) bạn chạy trước để ra quyết định?</li>
+        <li><strong>G. Teach-back:</strong> Giải thích lại cho một bạn chưa biết ML trong 3 phút, đúng 3 điểm: (1) QAT khác PTQ ở <em>thời điểm</em> quantize, (2) fake-quant + STE cho phép gradient đi qua round như thế nào, (3) vì sao <code>artifacts/mnist_qat.keras</code> chưa phải file deploy được. Mỗi điểm cần 1 hình ảnh đời thường hoặc 1 con số từ bài này.</li>
+      </ul>
+    </div>
+
+    <div class="v2-box v2-mastery">
+      <h4>🎯 Mức độ thành thạo L0–L4 (§17)</h4>
+      <label><input type="checkbox"> <span><strong>L0 Unfamiliar</strong> — Chưa phân biệt được QAT và post-training quantization, chưa gọi đúng <code>quantize_model()</code>.</span></label>
+      <label><input type="checkbox"> <span><strong>L1 Recognition</strong> — Nhận diện được fake-quant node, STE, và 4 scheme trong bảng so sánh (fp32 / dynamic_range / full_int8 / qat_int8).</span></label>
+      <label><input type="checkbox"> <span><strong>L2 Understanding</strong> — Giải thích được tại sao QAT không cần calibration set và vì sao dung lượng INT8 giống hệt nhau nhưng accuracy policy khác.</span></label>
+      <label><input type="checkbox"> <span><strong>L3 Application</strong> — Tự chạy script 18, tự tính được 101,770 params → 397.5/99.4 KiB và 340 fit steps, xử lý được cả 2 error path.</span></label>
+      <label><input type="checkbox"> <span><strong>L4 Transfer</strong> — Ra quyết định QAT-vs-PTQ cho một model mới bằng dữ liệu đo được (cùng seed, cùng test set), và debug được lỗi compatibility mà không phá môi trường chính.</span></label>
+    </div>
+
+    <div class="v2-box v2-reflect">
+      <h4>🪞 Tự phản tư (§16.10)</h4>
+      <ol>
+        <li>Điều nào trong bài này bạn hiểu rõ nhất — fake-quant + STE, quy trình 2 giai đoạn, hay trade-off 4 scheme — và bạn dùng con số nào để chứng minh điều đó?</li>
+        <li>Điều nào còn mơ hồ hoặc bạn chỉ nhớ tên (ví dụ: calibration hoạt động ra sao, hay tại sao gradient của round = 0) nhưng chưa thực sự giải thích được?</li>
+        <li>Sai lầm nào bạn vừa mắc khi làm bài tập C–F, và lần sau gặp bài toán “chọn QAT hay PTQ” bạn sẽ tiếp cận theo trình tự khác thế nào?</li>
+      </ol>
+    </div>
+
+    <h3 style="margin-top:26px">5 takeaways</h3>
+    <ul class="takeaways">
+      <li><strong>QAT = quantize trong lúc train</strong> (fake-quant + STE), PTQ = quantize sau train — cùng dung lượng INT8, khác cách bảo vệ accuracy</li>
+      <li><strong>Script 18 quy trình 2 giai đoạn:</strong> base fit 2 epochs → <code>tfmot.quantization.keras.quantize_model()</code> → QAT fit 2 epochs → <code>artifacts/mnist_qat.keras</code>, seed 42, 12,000 mẫu, batch 128</li>
+      <li><strong>Lab optional có lý do:</strong> <code>requirements-qat.txt</code> (tfmot ≥0.8.1) phụ thuộc compatibility TensorFlow/Keras 2 — fail-fast bằng SystemExit, giữ môi trường chính nguyên vẹn</li>
+      <li><strong>QAT không tự ra file INT8:</strong> <code>.keras</code> là trung gian FP32; convert TFLite thuộc lab 08/09, và accuracy phải đo lại trên bản đã convert</li>
+      <li><strong>Quyết định bằng đo lường:</strong> PTQ trước (nhanh, 0 train thêm) → nếu accuracy rơi mới mở QAT; so sánh phải cùng seed, cùng sample, cùng test set</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Glossary</h3>
+    <dl class="glossary">
+      <div>
+        <dt>Quantization</dt>
+        <dd>Ép số từ precision cao xuống thấp hơn (FP32 4 byte → INT8 1 byte) để model nhỏ hơn, nhanh hơn trên hardware có đơn vị INT8 — đổi lại mất một phần độ chính xác biểu diễn</dd>
+      </div>
+      <div>
+        <dt>Quantization-aware training (QAT)</dt>
+        <dd>Huấn luyện trong bối cảnh đã lượng tử: fake-quant nodes mô phỏng làm tròn mỗi forward pass, nên weights học được cách sống sót với INT8. Đây là nội dung lab 18 (optional)</dd>
+      </div>
+      <div>
+        <dt>Fake quantization</dt>
+        <dd>Thao tác round + clamp trong graph lúc train: forward cho kết quả như INT8, nhưng weights vẫn là variables FP32; gradient đi qua bằng straight-through estimator</dd>
+      </div>
+      <div>
+        <dt>Post-training quantization (PTQ)</dt>
+        <dd>Quantize sau khi train xong — 3 biến thể trong chương: FP32 baseline, dynamic-range (chỉ weights), full INT8 (cần calibration). Nhanh, 0 epoch train thêm, nhưng accuracy có thể rơi</dd>
+      </div>
+      <div>
+        <dt>Calibration</dt>
+        <dd>Chạy representative dataset qua model để đo min/max activation, từ đó tính scale lượng tử cho full INT8 (lab 09). QAT không cần bước này vì ngưỡng được “học” trong lúc train</dd>
+      </div>
+      <div>
+        <dt>tensorflow-model-optimization (tfmot)</dt>
+        <dd>Gói optional cài bằng <code>requirements-qat.txt</code> (≥0.8.1), cung cấp <code>quantize_model()</code>; compatibility phụ thuộc phiên bản TensorFlow/Keras — đó là toàn bộ lý do lab này “optional”</dd>
+      </div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 19 · Lesson 19.18 · Quantization-aware Training (Optional)</span>
+    <span>Sources: 18_quantization_aware_training_optional.py, common.py, requirements-qat.txt, README.md</span>
+  </div>
+</footer>
+
+<script>
+/* ── Error handler ── */
+window.addEventListener("error", (e) => {
+  const el = document.getElementById("jsError");
+  if (el) {
+    el.hidden = false;
+    el.textContent = "JS error: " + (e.message || "unknown") + " — lab interactive không hoạt động, nhưng nội dung tĩnh vẫn đọc được.";
+  }
+});
+
+/* ── Quantization trade-off explorer ── */
+(function() {
+  const schemeSel = document.getElementById("quantScheme");
+  const hiddenInput = document.getElementById("hiddenUnits");
+  const epochInput = document.getElementById("qatEpochs");
+  const showDeriv = document.getElementById("showDeriv");
+  if (!schemeSel || !hiddenInput || !epochInput) return;
+
+  const valScheme = document.getElementById("valScheme");
+  const valHidden = document.getElementById("valHidden");
+  const valQatEpochs = document.getElementById("valQatEpochs");
+  const valParams = document.getElementById("valParams");
+  const valFp32 = document.getElementById("valFp32");
+  const valInt8 = document.getElementById("valInt8");
+  const valRatio = document.getElementById("valRatio");
+  const valCalib = document.getElementById("valCalib");
+  const valRetrain = document.getElementById("valRetrain");
+  const valSteps = document.getElementById("valSteps");
+  const interpret = document.getElementById("interpret");
+  const derivBox = document.getElementById("derivBox");
+  const derivQat = document.getElementById("derivQat");
+  const schemeNote = document.getElementById("schemeNote");
+  const schemeTable = document.getElementById("schemeTable");
+
+  /* Derived from source constants (NOT measured benchmarks):
+     build_mnist_model: 784 -> h -> 10  => params = 795*h + 10
+     load_mnist(sample_size=12000), validation_split=0.1 => 10800 train / 1200 val
+     batch_size=128 => 85 batches per epoch (ceil), epochs base=2 + QAT (script=2) */
+  function paramsOf(h) { return 795 * h + 10; }
+  function kib(bytes) { return (bytes / 1024).toFixed(1) + " KiB"; }
+
+  const SCHEMES = {
+    fp32: {
+      calib: "Không",
+      retrain: "Không",
+      note: "FP32 baseline TFLite (lab 08): không quantize, accuracy = tham chiếu. Dùng làm mốc để đo accuracy loss của 3 scheme còn lại.",
+      calibClass: "",
+      retrainClass: ""
+    },
+    dynamic_range: {
+      calib: "Không",
+      retrain: "Không",
+      note: "Dynamic-range (lab 08/09): quantize weights 8-bit sau training, activations vẫn FP32. Không cần calibration; README ghi rõ giảm kích thước nhưng không nhất thiết cải thiện RAM/latency như full integer inference.",
+      calibClass: "good",
+      retrainClass: "good"
+    },
+    full_int8: {
+      calib: "Có — representative dataset",
+      retrain: "Không",
+      note: "Full INT8 (lab 09): calibration activation trên representative dataset, ép operator + IO INT8. Không train lại, nhưng accuracy phụ thuộc chất lượng calibration set.",
+      calibClass: "warn",
+      retrainClass: "good"
+    },
+    qat_int8: {
+      calib: "Không (QAT)",
+      retrain: "Có — 2 epochs QAT",
+      note: "QAT INT8 (lab 18): fake-quant nodes chạy trong lúc train 2+2 epochs trên 12,000 mẫu (seed 42), nên weights đã “sống sót” qua làm tròn. Dung lượng bằng full INT8 nhưng không cần calibration; đổi sang PTQ để thấy khác biệt.",
+      calibClass: "good",
+      retrainClass: "warn"
+    }
+  };
+
+  function update() {
+    const scheme = schemeSel.value;
+    const h = parseInt(hiddenInput.value, 10);
+    const qatEp = parseInt(epochInput.value, 10);
+    const s = SCHEMES[scheme] || SCHEMES.qat_int8;
+    const p = paramsOf(h);
+    const fp32Bytes = p * 4;
+    const int8Bytes = p * 1;
+    const batches = 85; /* ceil(10800 / 128) */
+    const steps = (2 + qatEp) * batches;
+
+    valScheme.textContent = scheme;
+    valHidden.textContent = String(h);
+    valQatEpochs.textContent = String(qatEp);
+    valParams.textContent = p.toLocaleString("en-US");
+    valFp32.textContent = kib(fp32Bytes);
+    valInt8.textContent = kib(int8Bytes);
+    valRatio.textContent = "25%";
+    valCalib.textContent = s.calib;
+    valCalib.className = s.calibClass;
+    valRetrain.textContent = s.retrain;
+    valRetrain.className = s.retrainClass;
+    valSteps.textContent = String(steps);
+    if (derivQat) derivQat.textContent = String(qatEp);
+    if (schemeNote) schemeNote.textContent = s.note;
+
+    /* Size bars: FP32 = 100%, INT8 variants = 25% (1/4 bytes per weight).
+       Dynamic-range has FP32 activations so total is higher — bar shows weights only. */
+    const szFp32 = document.getElementById("szFp32");
+    const szDr = document.getElementById("szDr");
+    const szInt8 = document.getElementById("szInt8");
+    const szQat = document.getElementById("szQat");
+    if (szFp32) szFp32.textContent = kib(fp32Bytes);
+    if (szDr) szDr.textContent = kib(int8Bytes) + " w";
+    if (szInt8) szInt8.textContent = kib(int8Bytes);
+    if (szQat) szQat.textContent = kib(int8Bytes);
+
+    /* Highlight the active scheme row in the comparison table */
+    if (schemeTable) {
+      schemeTable.querySelectorAll("tbody tr").forEach(tr => {
+        const on = tr.getAttribute("data-scheme") === scheme;
+        tr.style.background = on ? "var(--surface-2)" : "";
+        tr.style.fontWeight = on ? "600" : "";
+      });
+    }
+
+    if (interpret) {
+      interpret.textContent =
+        "hidden_units=" + h + " → " + p.toLocaleString("en-US") + " params. " +
+        "FP32 " + kib(fp32Bytes) + ", INT8 " + kib(int8Bytes) + " (4× nhỏ hơn). " +
+        "Scheme " + scheme + ": calibration = " + s.calib + ", train lại = " + s.retrain + ". " +
+        "Tổng fit steps = (2 base + " + qatEp + " QAT) × 85 batches = " + steps +
+        " (10,800 train / batch 128, seed 42).";
+    }
+  }
+
+  if (showDeriv && derivBox) {
+    showDeriv.addEventListener("change", () => {
+      derivBox.hidden = !showDeriv.checked;
+    });
+  }
+
+  schemeSel.addEventListener("change", update);
+  hiddenInput.addEventListener("input", update);
+  epochInput.addEventListener("input", update);
+  update();
+
+  /* ── Metrics table toggle: hide unverified rows ── */
+  const metricsToggle = document.getElementById("metricsToggle");
+  const rowAccuracy = document.getElementById("rowAccuracy");
+  if (metricsToggle && rowAccuracy) {
+    const applyToggle = () => {
+      rowAccuracy.hidden = !metricsToggle.checked;
+    };
+    metricsToggle.addEventListener("change", applyToggle);
+    applyToggle();
+  }
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l1918-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l1918-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+</body>
+</html>

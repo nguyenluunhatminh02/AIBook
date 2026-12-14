@@ -1,0 +1,1673 @@
+<meta charset="utf-8">
+<title>Feature Importance</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='3' width='3' height='10' fill='%231f77b4'/><rect x='7' y='6' width='3' height='7' fill='%23ff7f0e'/><rect x='12' y='9' width='3' height='4' fill='%232ca02c'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 7.6 về Feature Importance: impurity-based importance MDI bias high-cardinality, permutation importance, feature importance so sánh tree và random forest, nhiễu chiếm credit, bài ensemble chương 7. Hay còn gọi là bài quan trọng feature, lesson 7.6.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Rebuild sau corruption. Kế thừa token + protocol CSS + easybox.
+   Lab: select method {tree_impurity, rf_impurity, tree_permutation,
+   rf_permutation} + slider top-N → bar chart 30 features; readout
+   bias demo (noise tree=0.0327 vs RF=0.0027); bảng top-10. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+/* ── Protocol V2 additions ── */
+.v2-box{border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-top:14px;background:var(--surface-2)}
+.v2-box h4{margin:0 0 8px;font-size:0.95rem;color:var(--c1-ink)}
+.v2-box ul,.v2-box ol{margin:6px 0;padding-left:20px}
+.v2-box li{font-size:0.92rem;line-height:1.65;margin-bottom:4px}
+.v2-box p{font-size:0.92rem;line-height:1.65;margin:6px 0}
+.v2-lvl{display:block;font-weight:600;color:var(--c0);font-size:0.9rem;margin-top:8px}
+.v2-diagram{background:var(--surface);border:1px dashed var(--line);border-radius:8px;padding:12px 14px;margin-top:12px;overflow-x:auto;font:12px/1.5 "JetBrains Mono",monospace;color:var(--fg);white-space:pre}
+.v2-mastery label{display:flex;gap:8px;align-items:flex-start;font-size:0.9rem;line-height:1.5;margin:5px 0;cursor:pointer}
+</style>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 7.6</span>
+    <span class="name">Feature Importance — MDI vs Permutation</span>
+    <span class="file mono">generate_solutions.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 7 · Ensemble Learning phần 6</span>
+    <h1>Feature Importance — feature nào thực sự quan trọng?</h1>
+    <p class="lead">
+      "Worst radius" chiếm <strong>69.6%</strong> impurity importance của một
+      cây đơn — nhưng khi thêm 1 feature nhiễu thuần (pure noise), cây chộp
+      <strong>0.0327</strong> điểm importance cho nó (RF chỉ 0.0027).
+      Bài này so 4 phương pháp đo importance trên dataset ung thư vú
+      569×30, và chỉ ra vì sao <strong>permutation importance đáng tin
+      hơn impurity-based</strong>.
+    </p>
+    <ul class="chips">
+      <li>MDI impurity-based</li>
+      <li>High-cardinality bias</li>
+      <li>Permutation importance</li>
+      <li>Noise feature: tree 0.0327 vs RF 0.0027</li>
+      <li>breast_cancer 569×30</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Feature importance — nhìn bằng mắt thường vs đo đúng</h2>
+    <p class="intro prose">
+      Học theo Chapter 7 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần Random Forest — feature importance.
+    </p>
+
+    <div class="easybox">
+      <div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+      <p><strong>Ví dụ đời thường:</strong> Bạn muốn biết tiêu chí nào
+      quyết định điểm thi cuối kỳ. Cách nhanh: hỏi "nếu được chọn 1 môn
+      để bỏ, môn nào làm điểm tổng hạ nhiều nhất?" — đó là
+      <em>permutation importance</em>. Cách nhanh hơn nhưng dễ sai: xem
+      giáo viên chấm bài hay "khoanh tròn" ở câu nào nhiều nhất — đó là
+      <em>impurity importance</em>, và nó thiên vị những câu nhiều lựa
+      chọn (mục nhiều đáp án luôn "trông" quan trọng hơn).</p>
+      <p><strong>Bài này học gì:</strong> Hai cách đo importance khác
+      nhau — impurity-based (MDI) và permutation — tại sao cây quyết định
+      "chộp" importance của feature nhiễu, và cách tin cậy hơn để chọn
+      feature cho model.</p>
+      <p><strong>Sau bài này bạn sẽ:</strong> đọc được bảng importance,
+      tự chạy permutation importance, và giải thích được vì sao không
+      nên tin 100% vào <code>feature_importances_</code> mặc định.</p>
+      <div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+      feature importance = mức quan trọng của từng đặc điểm ·
+      impurity = mức "lẫn lộn" của nhóm sau khi chia ·
+      permutation = xáo trộn (đổi chỗ ngẫu nhiên một cột) ·
+      high-cardinality = cột có nhiều giá trị khác nhau (vd: mã zip
+      1000 giá trị vs giới tính 2 giá trị).</div>
+    </div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">30 feature trong dữ liệu y tế — xử lý cái nào trước, bỏ cái nào? Chọn sai = model chậm, overfit, và bác sĩ không tin giải thích.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Feature selection, debug model ("tại sao model prediction vậy?"), và giải thích cho stakeholder — đều cần một con số tin cậy về mức quan trọng.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Nhìn correlation matrix hoặc dùng domain knowledge chọn tay. Correlation chỉ bắt quan hệ tuyến tính; chọn tay chậm và thiên kiến.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>MDI (impurity)</em> nhanh nhưng bias với feature nhiều giá trị — cây luôn thích chia theo cột có nhiều ngưỡng; <em>feature nhiễu</em> vẫn nhận importance 0.0327. Cần phương pháp đo lại bằng cách xáo trộn.</span></div>
+    </div>
+
+    <div class="v2-box v2-goals">
+      <h4>🎓 Mục tiêu bài học (§16.2)</h4>
+      <ul>
+        <li><strong>Hiểu</strong> vì sao <em>impurity-based importance (MDI)</em> nhanh nhưng thiên kiến với feature nhiều giá trị (high-cardinality), trong khi <em>permutation importance</em> đo bằng cách xáo trộn và tin cậy hơn.</li>
+        <li><strong>Giải thích được</strong> bằng số liệu thật của bài: cây đơn dồn <strong>0.696</strong> vào "worst radius", feature nhiễu thuần vẫn nhận <strong>0.0327</strong> (RF chỉ 0.0027), và vì sao permutation của nhiều feature chỉ ≈ 0.000.</li>
+        <li><strong>Tự chạy/code được</strong> 4 bộ importance (tree/RF × impurity/permutation) bằng <code>generate_solutions.py</code> với seed 42, và tự tính <code>permutation_importance(..., n_repeats=10)</code> trên breast_cancer 569×30.</li>
+        <li><strong>Vận dụng vào</strong> pipeline thật: quyết định giữ/bỏ feature trước khi drop, chạy permutation trên validation set, và giải thích importance cho stakeholder bằng bảng ranking thay vì con số khô.</li>
+      </ul>
+    </div>
+
+    <div class="v2-box v2-levels">
+      <h4>🧠 Ba cấp độ hiểu (§1.2)</h4>
+      <span class="v2-lvl">Level 1 — ELI5:</span> Giống khi cần biết môn nào quyết định điểm tổng: cách nhanh là xem thầy cô chấm "khoanh tròn" ở câu nào nhiều nhất (impurity — dễ thiên vị câu nhiều đáp án), cách chắc là bỏ thử từng môn rồi xem điểm hạ bao nhiêu (xáo trộn — permutation).
+      <span class="v2-lvl">Level 2 — Kỹ thuật:</span> MDI(f) = Σ<sub>node split by f</sub> (n<sub>node</sub>/n<sub>total</sub>)·(impurity<sub>parent</sub> − impurity<sub>children</sub>), có sẵn sau <code>fit()</code> nhưng bias với feature liên tục nhiều ngưỡng split; PI(f) = score(X, y) − score(X<sub>shuffle(f)</sub>, y), đo accuracy drop khi đổi chỗ ngẫu nhiên 1 cột — model-agnostic, tính trên held-out data với <code>n_repeats=10</code>.
+      <span class="v2-lvl">Level 3 — Engineering:</span> Đánh đổi: MDI miễn phí nhưng chỉ ranking thô (bias cao — noise tree=0.0327 &gt; nhiều feature thật); permutation tốn n_repeats × predict và cũng phải coi chừng correlated features (mỗi cái PI≈0 vì signal chia sẻ) — production luôn cross-check MDI vs permutation trước khi drop, và log top-10 importance mỗi lần retrain để bắt data drift.
+    </div>
+
+    <div class="v2-box v2-math">
+      <h4>🔢 Ví dụ số nhỏ — Math Intuition (§4)</h4>
+      <p class="muted" style="font-size:0.92rem;margin:2px 0 4px">Chỉ số: <strong>MDI chuẩn hóa</strong> — tổng importance của mọi feature = 1.0. Tính nhanh mức tập trung của cây đơn (số lấy từ bảng top-10 trong output <code>generate_solutions.py</code>):</p>
+      <ol>
+        <li><strong>Bước 1 — Đọc giá trị:</strong> "worst radius" có tree_impurity = <strong>0.6955</strong> (bài hiển thị 0.696); feature lớn nhì là "worst concave points" = <strong>0.1168</strong>.</li>
+        <li><strong>Bước 2 — Cộng dồn:</strong> 0.6955 + 0.1168 = <strong>0.8123</strong> → chỉ 2 feature đầu bảng đã nuốt ≈ 81% tổng impurity importance của cả cây.</li>
+        <li><strong>Bước 3 — Đối chiếu với bias:</strong> feature nhiễu thuần còn nhận 0.0327 — lớn hơn cả "mean radius" (0.0075) trên cùng bảng tree MDI, nghĩa là ranking cây đơn vừa tập trung một feature vừa bị nhiễu chiếm chỗ. <em>Kết quả khớp số liệu bài: 0.696 và 0.0327 ở Bias demo / footer trang.</em></li>
+      </ol>
+    </div>
+
+    <pre class="v2-diagram">breast_cancer X (569×30) ── split 75/25 stratify, seed 42
+   │
+   ├─ DecisionTree.fit ──► MDI: Σ n_node·Δimpurity ──► worst radius = 0.696
+   ├─ RandomForest(100).fit ──► MDI average 100 cây ──► worst area = 0.150
+   │
+   └─ permutation_importance(n_repeats=10, X_test, y_test)
+        shuffle cột f → predict lại → Δscore = PI(f)  (≈0 nếu vô dụng)
+        ▼
+   4 bộ ranking → bar chart top-N + bảng top-10 + bias readout
+   noise: tree 0.0327 | RF 0.0027 | perm ≈ 0</pre>
+
+    <h3 style="margin-top:26px">MDI — impurity-based importance</h3>
+    <div class="fx">
+      <span class="lbl">Mỗi node, importance += (số mẫu node) × Δimpurity khi split theo feature đó; tổng theo cây rồi chuẩn hóa</span>
+      MDI(f) = Σ<sub>node split by f</sub> (n<sub>node</sub>/n<sub>total</sub>) · (impurity<sub>parent</sub> − impurity<sub>children</sub>)
+    </div>
+    <ul class="vars">
+      <li><strong>Nhanh</strong> — có sẵn trong <code>fit()</code>, không cần train lại</li>
+      <li><strong>Bias:</strong> feature liên tục (30 giá trị) có nhiều "cửa split" hơn feature nhị phân → cây chia theo nó nhiều lần → importance bị thổi phồng</li>
+      <li>Bài này: cây đơn dồn <strong>0.696</strong> vào "worst radius" — gần như 1 feature quyết định tudo</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Permutation importance — đo bằng cách xáo trộn</h3>
+    <div class="fx">
+      <span class="lbl">Xáo trộn ngẫu nhiên 1 cột → predict lại → điểm accuracy giảm bao nhiêu = importance</span>
+      PI(f) = score(X, y) − score(X<sub>shuffle(f)</sub>, y)
+    </div>
+    <ul class="vars">
+      <li><strong>Ý tưởng:</strong> nếu feature thật sự quan trọng, phá vỡ nó (đổi chỗ ngẫu nhiên) sẽ làm model sai đi</li>
+      <li><strong>Model-agnostic</strong> — hoạt động với mọi model, không chỉ cây</li>
+      <li>Feature nhiễu: shuffle không đổi gì → PI ≈ 0 (thậm chí âm)</li>
+      <li>Bài này: hầu hết rf_perm ≈ 0.000–0.004, "worst radius" permutation = −0.004 — tiếng ồn, không phải tín hiệu</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>High-cardinality bias — demo trong bài:</strong> thêm 1 cột
+      nhiễu thuần (random liên tục, không liên hệ target) vào pipeline.
+      Cây đơn chộp <code>0.0327</code> importance cho nó (chiếm ~3% — lớn
+      hơn nhiều feature thật!); RF chỉ <code>0.0027</code> (12.1× nhỏ hơn,
+      vì averaging làm nhiễu triệt tiêu). Permutation ≈ 0.
+    </div>
+  </div>
+</section>
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — mọi số
+      trong trang này được <code>generate_solutions.py</code> sinh ra
+      (seed 42, offline, không tải gì). Browser chỉ render kết quả
+      precomputed.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter7_6
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python generate_solutions.py        <span class="dim"># sinh JSON + 2 figures + CSV</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_7_6.html</code><span>Trang bạn đang đọc — lab 4 phương pháp importance</span></li>
+      <li><code>generate_solutions.py</code><span>Script sinh toàn bộ dữ liệu (MDI + permutation + bias demo)</span></li>
+      <li><code>lesson_7_6_solutions.json</code><span>Payload cho HTML lab (30 features × 4 arrays)</span></li>
+      <li><code>lesson_7_6_feature_importance.ipynb</code><span>Notebook tái hiện experiment</span></li>
+      <li><code>outputs/lesson_7_6_metrics.csv</code><span>Bảng importance đầy đủ</span></li>
+      <li><code>outputs/01_importance_comparison.png</code><span>So sánh 4 phương pháp</span></li>
+      <li><code>outputs/02_high_cardinality_bias.png</code><span>Bias demo với feature nhiễu</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Train 4 bộ importance trên cùng data</h3>
+    <div class="snippet">
+      <header>generate_solutions.py · main() (trích)</header>
+<pre><span class="tok-k">from</span> sklearn.datasets <span class="tok-k">import</span> load_breast_cancer
+<span class="tok-k">from</span> sklearn.ensemble <span class="tok-k">import</span> RandomForestClassifier
+<span class="tok-k">from</span> sklearn.inspection <span class="tok-k">import</span> permutation_importance
+
+X, y = load_breast_cancer(return_X_y=<span class="tok-n">True</span>)   <span class="tok-c"># 569 × 30</span>
+tree  = DecisionTreeClassifier(random_state=<span class="tok-n">42</span>).fit(X_train, y_train)
+rf    = RandomForestClassifier(n_estimators=<span class="tok-n">100</span>, random_state=<span class="tok-n">42</span>).fit(X_train, y_train)
+
+mdi_tree = tree.feature_importances_          <span class="tok-c"># impurity-based</span>
+mdi_rf   = rf.feature_importances_
+perm_tree = permutation_importance(tree, X_test, y_test, n_repeats=<span class="tok-n">10</span>, random_state=<span class="tok-n">42</span>)
+perm_rf   = permutation_importance(rf,   X_test, y_test, n_repeats=<span class="tok-n">10</span>, random_state=<span class="tok-n">42</span>)
+
+<span class="tok-c"># Bias demo: thêm 1 cột nhiễu thuần</span>
+X_noise = np.column_stack([X_train, rng.random(len(X_train))])   <span class="tok-c"># pure noise</span></pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python generate_solutions.py · output thật</header>
+<pre>=== DATASET ===
+X=(569, 30), n_features=30
+
+Top 10 by RF impurity importance:
+  worst area                   tree=0.009 rf=0.150 rf_perm=-0.001
+  worst concave points         tree=0.117 rf=0.127 rf_perm=-0.001
+  mean concave points          tree=0.013 rf=0.105 rf_perm=0.002
+  worst radius                 tree=0.696 rf=0.087 rf_perm=-0.004
+  worst perimeter              tree=0.000 rf=0.080 rf_perm=-0.004
+  mean perimeter               tree=0.000 rf=0.080 rf_perm=0.000
+  mean concavity               tree=0.007 rf=0.055 rf_perm=0.000
+  mean radius                  tree=0.007 rf=0.054 rf_perm=0.000
+  mean area                    tree=0.000 rf=0.044 rf_perm=0.001
+  area error                   tree=0.012 rf=0.025 rf_perm=0.000
+
+High-cardinality bias demo (pure noise feature):
+  tree importance of noise: 0.0327
+  RF importance of noise:   0.0027
+
+Saved: lesson_7_6_solutions.json (2365 bytes)
+Saved: outputs/lesson_7_6_metrics.csv
+Saved 2 plots to outputs/</pre>
+    </div>
+
+    <div class="grid2">
+      <figure class="figure" style="margin-top:14px">
+        <img src="outputs/01_importance_comparison.png" alt="So sánh 4 phương pháp importance" width="900" height="520">
+        <figcaption>Output thật — 4 phương pháp trên cùng 30 feature.</figcaption>
+      </figure>
+      <figure class="figure" style="margin-top:14px">
+        <img src="outputs/02_high_cardinality_bias.png" alt="Bias demo feature nhiễu" width="900" height="520">
+        <figcaption>Feature nhiễu: tree 0.0327 vs RF 0.0027 — bias MDI.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Lab — đổi phương pháp, xem importance thay đổi ra sao</h2>
+    <p class="intro prose">
+      Lab dùng data precomputed (30 features breast cancer, nhúng từ
+      <code>lesson_7_6_solutions.json</code>). Chọn 1 trong 4 phương pháp
+      để vẽ bar chart top-N feature; đọc bias demo (feature nhiễu được
+      cây "chộp" bao nhiêu).
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="impCanvas" width="900" height="520" aria-label="Bar chart feature importance"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Importance (≥0)</span>
+        <span><i class="sw-dot" style="background:var(--danger)"></i>Âm (≈ nhiễu)</span>
+        <span class="mono" id="canvasNote">—</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="methodSelect">Phương pháp đo</label>
+            <span class="c-value" id="methodLabel">RF impurity (MDI)</span>
+          </div>
+          <select id="methodSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="tree_impurity">Tree impurity (MDI) — cây đơn</option>
+            <option value="rf_impurity" selected>RF impurity (MDI) — random forest</option>
+            <option value="tree_permutation">Tree permutation — xáo trộn</option>
+            <option value="rf_permutation">RF permutation — xáo trộn</option>
+          </select>
+          <div class="ctrl-head" style="margin-top:14px">
+            <label for="topSlider">Số feature hiển thị</label>
+            <span class="c-value" id="topLabel">10</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="topSlider" min="5" max="30" step="1" value="10" aria-label="Số feature top-N">
+          </div>
+          <p class="ctrl-note">
+            <strong>Quan sát:</strong> Tree MDI dồn 0.696 vào "worst radius"
+            (1 feature quyết định tudo). RF MDI trải đều hơn (0.150 max).
+            Permutation ≈ 0 cho hầu hết — kể cả feature "cao điểm" theo MDI
+            đều là tín hiệu yếu khi xáo trộn.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Bias demo — feature nhiễu thuần</h3>
+          <dl>
+            <dt>Tree importance (noise)</dt><dd class="warn" id="valTreeNoise">—</dd>
+            <dt>RF importance (noise)</dt><dd class="good" id="valRfNoise">—</dd>
+            <dt>Tỷ lệ tree/RF</dt><dd id="valRatio">—</dd>
+            <dt>Feature đầu bảng</dt><dd id="valTop">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng top-10 theo phương pháp hiện tại</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>#</th><th>Feature</th><th>Tree MDI</th><th>RF MDI</th><th>Tree perm</th><th>RF perm</th></tr>
+        </thead>
+        <tbody id="imp-tbody">
+          <tr><td colspan="6" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Tree MDI</strong>: "worst radius" = <span class="mono">0.696</span> —
+      gần 70% tổng importance. Cây đơn quá tập trung (overfit vào 1 split).</li>
+      <li><strong>RF MDI</strong>: max = <span class="mono">0.150</span> ("worst area") —
+      averaging 100 cây trải đều importance, ổn định hơn.</li>
+      <li><strong>Permutation (cả 2)</strong>: giá trị quanh <span class="mono">0.000</span>,
+      nhiều cái âm (−0.004) — shuffle không làm model sai đi → feature gần như
+      không có tín hiệu thật. Âm = nhiễu thống kê (xáo trộn vô tình giúp).</li>
+      <li><strong>Bias demo</strong>: feature nhiễu tree = <span class="mono good">0.0327</span>
+      (lớn hơn nhiều feature thật!), RF = <span class="mono good">0.0027</span> —
+      12.1× nhỏ hơn nhờ averaging.</li>
+    </ul>
+  </div>
+</section>
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Feature importance trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Importance không chỉ để "xem cho biết" — nó quyết định feature
+      selection, debug model, và giải thích cho stakeholder.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng MDI</div>
+        <p>Nhanh (có sẵn sau <code>fit()</code>), đủ khi cần ranking thô.
+        Dùng cho exploration nhanh trên feature cùng loại (đều là liên
+        tục hoặc đều là nhị phân) — bias nhỏ khi cardinality tương đương.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào dùng permutation</div>
+        <p>Chính xác hơn cho quyết định giữ/bỏ feature. Chậm hơn (predict
+        lại N lần), model-agnostic. Trong production: chạy trên
+        <strong>validation set</strong>, không phải train set (tránh
+        overestimate). n_repeats ≥ 10 để ổn định.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Khi nào tin importance</div>
+        <p>Chỉ khi: (1) model đã tune xong (importance của model yếu =
+        vô nghĩa); (2) features đã scale/cardinality tương đương;
+        (3) cross-validate nhiều lần. Luôn so MDI với permutation trước
+        khi drop feature.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+        (1) <strong>Tin <code>feature_importances_</code> mặc định</strong> —
+        MDI bias, tree đơn especially; (2) <strong>Drop feature có perm ≈ 0
+        trên train</strong> — permutation phải tính trên held-out data;
+        (3) <strong>So sánh importance giữa 2 model khác nhau</strong> —
+        absolute value không so được, chỉ ranking trong cùng model;
+        (4) <strong>Quên feature engineered</strong> — importance chỉ nói
+        về input hiện có, không phải "không còn signal nào khác";
+        (5) <strong>Correlated features</strong> — signal chia đều cho
+        nhóm tương quan, mỗi cái trông yếu (nhưng nhóm together mạnh).
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Production checklist</h3>
+        <p class="muted" style="font-size:0.9rem">
+        (1) Log top-10 importance mỗi lần retrain (detect drift — feature
+        quan trọng đột nhiên đổi thứ tự = data distribution đổi);
+        (2) Permutation trên validation, giữ n_repeats cố định để so
+        được giữa các phiên bản; (3) Alert khi tổng importance của nhóm
+        feature chính giảm &gt; 30%; (4) Lưu feature list + importance
+        version cùng model artifact; (5) Giải thích importance cho
+        stakeholder = bảng ranking + ví dụ case cụ thể, không ném con số
+        khô.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và chạy imports (venv + pip install)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy script generate_solutions.py — verify 4 phương pháp importance</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở Interactive HTML — đổi method, kéo top-N, đọc bias demo</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Xem bảng top-10 — so Tree MDI vs RF MDI vs permutation</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Xem 2 biểu đồ — comparison + high-cardinality bias</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao cây đơn "chộp" 0.696 importance vào "worst radius"?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        Cây đơn (deep, không regularize) split gần như tối ưu theo 1-2
+        feature tốt nhất — mọi impurity reduction dồn vào node split theo
+        "worst radius" → MDI ≈ 0.696. Đây là <strong>overfitting của
+        importance</strong>: ranking đúng (feature đó thật sự quan trọng)
+        nhưng absolute value phóng đại. RF average 100 cây với bootstrap
+        + random feature subset → mỗi cây split khác nhau → importance
+        trải đều (max 0.150).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Feature nhiễu thuần nhận importance 0.0327 (tree) — giải thích.</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        Feature nhiễu liên tục = high-cardinality — có ~569 giá trị
+        khác nhau → rất nhiều "cửa split" (ngưỡng) để chọn. Trong vài
+        chục split, ngẫu nhiên có split theo cột nhiễu làm impurity giảm
+        tạm thời (overfit noise) → được ghi credit. Đây là
+        <strong>high-cardinality bias</strong> của MDI. RF chỉ 0.0027 vì
+        averaging 100 cây triệt tiêu tín hiệu nhiễu ngẫu nhiên. Permutation
+        ≈ 0 vì shuffle cột nhiễu không đổi gì model (nó vốn không dùng).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Permutation importance = 0.000 cho feature "worst area" (đứng #1 MDI) — nên bỏ feature này?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>Chưa vội.</strong> Permutation ≈ 0 có thể nghĩa là:
+        (a) feature thật sự vô dụng, HOẶC (b) feature correlated với
+        feature khác — model dùng bản sao của nó, shuffle 1 trong 2 không
+        đổi prediction (signal vẫn đi qua bản sao). Kiểm tra: shuffle
+        CẢ NHÓM correlated cùng lúc — nếu accuracy drop → nhóm quan
+        trọng, giữ nhóm. Bài này: "worst area" MDI cao nhưng perm ≈ 0 →
+        nhiều khả năng redundancy với "worst radius"/"worst perimeter".
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> MDI khác permutation ở 3 điểm cốt lõi nào?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        (1) <strong>Nguồn đo:</strong> MDI = impurity reduction khi split
+        (trong lúc train); permutation = accuracy drop khi shuffle (sau
+        train). (2) <strong>Bias:</strong> MDI biased với high-cardinality;
+        permutation không (shuffle mọi feature như nhau). (3) <strong>Cost:</strong>
+        MDI miễn phí (có sẵn); permutation tốn n_repeats × predict.
+        Bổ sung: permutation model-agnostic (dùng cho linear, SVM...);
+        MDI chỉ có ở tree-based.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Vì sao phải tính permutation trên validation set chứ không train set?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        Trên train set, model đã <strong>overfit</strong> — kể cả feature
+        nhiễu, model có thể memorize mapping ngẫu nhiên → shuffle làm
+        train accuracy drop → importance bị <strong>overestimate</strong>.
+        Validation set là data model chưa thấy → permutation đo đúng
+        "feature này có giúp generalize không". Công thức dùng đúng:
+        PI = score(X_val, y_val) − score(X_val_shuffle, y_val).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> 2 feature correlated cùng quan trọng — mỗi feature permutation riêng lẻ ≈ 0. Vậy mất signal?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>Không mất — signal vẫn ở đó, chỉ bị chia sẻ.</strong> Model
+        dùng cả 2 (hoặc 1 trong 2 tùy split). Shuffle 1 cái → model vẫn
+        đọc được từ cái còn lại → accuracy không đổi → PI ≈ 0 cho từng
+        cái. Đây là <strong>grouped permutation</strong>: shuffle cùng lúc
+        cả nhóm correlated → accuracy drop thật. Trong sklearn:
+        <code>permutation_importance</code> hỗ trợ column subsets qua
+        custom scoring loop. Takeaway: PI ≈ 0 ≠ feature vô dụng — kiểm
+        tra correlation trước khi kết luận.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao cần đo importance bằng nhiều phương pháp thay vì 1?</summary>
+        <div class="soc-a">Mỗi phương pháp có bias riêng: MDI biased với cardinality, permutation biased với correlation structure, và cả hai phụ thuộc chất lượng model base. <strong>Chỉ khi 2 phương pháp đồng ý</strong> (ranking khớp) mới tin chắc. Đây là nguyên tắc "triangulation" trong measurement — giống bác sĩ dùng 2 xét nghiệm khác nhau để chẩn đoán cùng 1 bệnh. <strong>Tự kiểm chứng:</strong> trong lab, so top-5 theo tree MDI vs rf permutation — thấy bao nhiêu feature overlap?</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của permutation importance là gì?</summary>
+        <div class="soc-a">Nó là <strong>ablation study tự động</strong>: "nếu phá vỡ feature này thì model mất gì?". Đo bằng counterfactual — so sánh world với/without tín hiệu feature. Kết quả trả lời đúng câu hỏi thực tế: "feature này có đóng góp cho prediction trên data mới không?" — thứ mà MDI (hỏi về internal split) không trả lời được.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify permutation importance đúng trong bài này?</summary>
+        <div class="soc-a">(1) Feature nhiễu phải cho PI ≈ 0 — nó vô dụng nên shuffle không đổi gì (bias demo xác nhận: tree MDI 0.0327 nhưng PI sẽ ≈ 0); (2) Tăng n_repeats (10 → 50) → PI ổn định hơn (giảm variance); (3) Tính PI trên label shuffled ngẫu nhiên — mọi feature PI ≈ 0 (sanity check: nếu có feature PI lớn → bug); (4) So ranking PI với model khác (RF vs SVM) — feature tốt nên top ở cả hai.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu tăng số cây RF từ 100 → 1000 thì importance thay đổi?</summary>
+        <div class="soc-a">Ranking gần như không đổi (đã ổn định ở 100 cây), absolute values hội tụ nhẹ (variance giảm). <strong>Nhưng MDI vẫn biased</strong> — bias không phải do số cây, mà do cấu trúc split criterion. Ngược lại: nếu GIẢM còn 10 cây → importance variance tăng rõ, ranking có thể đảo. <strong>Lesson:</strong> thêm cây giảm variance, không sửa bias.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>MDI vs permutation — đánh đổi gì?</summary>
+        <div class="soc-a"><strong>MDI:</strong> miễn phí (sau fit), nhanh, nhưng biased + chỉ tree-based + chỉ nói "trong lúc train". <strong>Permutation:</strong> chính xác cho quyết định, model-agnostic, nhưng tốn compute (n_repeats × predict), cần held-out set, và cũng có limitation với correlated features. <strong>Chiến lược:</strong> MDI cho exploration nhanh → permutation để confirm trước khi drop → grouped permutation cho correlated clusters.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Feature importance có thể dẫn sai thế nào?</summary>
+        <div class="soc-a">(1) <strong>Correlated features chia signal</strong> — mỗi cái PI ≈ 0, drop cả 2 = mất signal; (2) <strong>Data drift</strong> — importance tính hôm qua, data hôm nay đổi → ranking sai; (3) <strong>Model yếu</strong> — importance của model accuracy 60% vô nghĩa; (4) <strong>Leakage feature</strong> — PI cao vì feature chứa target gián tiếp (vd: ID) — drop nhưng model vẫn 100% do bug elsewhere; (5) <strong>Non-linear interaction</strong> — feature chỉ quan trọng khi kết hợp với feature khác, PI đơn lẻ thấp.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao chứng minh feature X thực sự quan trọng?</summary>
+        <div class="soc-a">Chain of evidence: (1) <strong>PI cao trên validation</strong> với CI không overlap 0 (chạy nhiều repeats, xem std); (2) <strong>Drop-test</strong>: remove feature, retrain, evaluate — accuracy drop đúng bằng PI dự đoán; (3) <strong>Stable across seeds/models</strong> — RF, SVM, logistic cùng ranking; (4) <strong>Domain sanity</strong> — feature có ý nghĩa y tế/kinh doanh không? (5) <strong>SHAP</strong> cross-check — giá trị trung bình |SHAP| nên tương qu với PI. Chỉ khi 4/5 đồng ý → kết luận "quan trọng".</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ feature importance với các bài còn lại của chương 7?</summary>
+        <div class="soc-a">7.1-7.5 (voting, bagging, RF) xây model ensemble — importance là <strong>công cụ giải thích</strong> model đó. 7.7-7.8 (AdaBoost, Gradient Boosting) có <code>feature_importances_</code> riêng — boosting importance biased khác (feature dùng sớm được credit nhiều hơn). 7.9 (tuning) dùng importance để giới hạn search space (chỉ tune feature quan trọng). Nối sang chương 8: PCA projection dùng variance (giống MDI ở chỗ "phân tán = quan trọng") — cả hai đều là proxy, không phải ground truth.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng vào sản phẩm thực tế?</summary>
+        <div class="soc-a">(1) <strong>Feature selection pipeline:</strong> MDI filter nhanh → permutation confirm → retrain trên subset; (2) <strong>Model monitoring:</strong> log top-10 importance mỗi retrain — alert khi ranking đổi (data drift signal); (3) <strong>Explainability:</strong> bảng importance + SHAP cho stakeholder — "bệnh nhân nào quyết định model phán ung thư"; (4) <strong>Cost reduction:</strong> drop feature tốn thu thập (vd: sensor đắt tiền) nếu PI ≈ 0 ổn định; (5) <strong>Compliance:</strong> chứng minh model không dùng feature bị cấm (GDPR) — PI = 0 + drop-test.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng <code>lesson_7_6_solutions.json</code>
+        — trong Notebook: (1) vẽ lại bar chart 4 phương pháp từ JSON, so với
+        figures 01-02; (2) tính correlation matrix 30 feature, tìm nhóm
+        correlated (|r| &gt; 0.9) — giải thích vì sao permutation của từng
+        thành viên ≈ 0; (3) thêm 5 feature nhiễu (không phải 1) chạy lại
+        script — tree importance của nhóm nhiễu tăng theo hằng số nào?;
+        (4) (khám phá) dùng permutation_importance với n_repeats=50 —
+        ranking có ổn định so với n_repeats=10 không?
+      </p>
+    </div>
+
+    <div class="v2-box v2-exercises">
+      <h4>📝 Bài tập vận dụng (§12 C–G)</h4>
+      <ul>
+        <li><strong>C. Numerical:</strong> Với bảng tree_impurity trong bài: tính tổng importance của "worst radius" (0.6955) + "worst concave points" (0.1168) + "texture error" (0.0463), rồi so với importance của feature nhiễu thuần (0.0327) — kết luận feature nhiễu "vượt" feature thật nào trong top.</li>
+        <li><strong>D. Coding:</strong> Viết script riêng chạy <code>permutation_importance(rf, X_test, y_test, n_repeats=50, random_state=42)</code> rồi so ranking top-10 với bản n_repeats=10 trong <code>lesson_7_6_solutions.json</code> — bao nhiêu feature đổi thứ tự?</li>
+        <li><strong>E. Debugging:</strong> Người khác báo: "feature nhiễu của tôi có permutation importance = 0.035 (cao như MDI)". Kiểm tra đoạn code: <code>permutation_importance(model, X_train, y_train, ...)</code> — tìm lỗi sai (tính trên train set đã overfit) và sửa lại đúng cách.</li>
+        <li><strong>F. Real-world:</strong> Bệnh viện muốn drop 5 feature "không quan trọng" để giảm chi phí đo. Dựa vào bảng permutation của bài (hầu hết ≈ 0.000, nhiều cái âm), bạn giải thích vì sao không được drop theo từng cột riêng lẻ, và đề xuất quy trình grouped permutation cho nhóm correlated (|r| &gt; 0.9) như thế nào.</li>
+        <li><strong>G. Teach-back:</strong> Giải thích lại cho bạn bè đúng 3 điểm: (1) vì sao cây đơn chộp 0.696 vào "worst radius" mà RF chỉ 0.150, (2) vì sao feature nhiễu nhận 0.0327 theo MDI nhưng ≈ 0 theo permutation, (3) vì sao PI ≈ 0 không đồng nghĩa feature vô dụng — kèm ví dụ correlated features.</li>
+      </ul>
+    </div>
+
+    <div class="v2-box v2-mastery">
+      <h4>🎯 Mức độ thành thạo L0–L4 (§17)</h4>
+      <label><input type="checkbox"> <span><strong>L0 Unfamiliar</strong> — chưa phân biệt được impurity importance và permutation importance là hai phép đo khác nhau.</span></label>
+      <label><input type="checkbox"> <span><strong>L1 Recognition</strong> — nhận diện được high-cardinality bias khi thấy feature nhiễu thuần nhận 0.0327 theo tree MDI.</span></label>
+      <label><input type="checkbox"> <span><strong>L2 Understanding</strong> — giải thích được bằng lời vì sao "worst radius" = 0.696 ở cây đơn nhưng RF max chỉ 0.150, và vì sao permutation ≈ 0.</span></label>
+      <label><input type="checkbox"> <span><strong>L3 Application</strong> — tự chạy generate_solutions.py, đọc bảng top-10 theo cả 4 phương pháp, và tính được permutation importance trên validation set.</span></label>
+      <label><input type="checkbox"> <span><strong>L4 Transfer</strong> — áp dụng vào bài toán mới: chọn đúng phương pháp đo, bắt được bias của MDI, đề xuất grouped permutation và drop-test trước khi bỏ feature.</span></label>
+    </div>
+
+    <div class="v2-box v2-reflect">
+      <h4>🪞 Tự phản tư (§16.10)</h4>
+      <ol>
+        <li>Điều gì trong bài (MDI, permutation, bias demo, correlated features) bạn hiểu rõ nhất — giải thích lại được ngay mà không cần mở bài?</li>
+        <li>Điều gì vẫn còn mơ hồ hoặc bạn chỉ nhớ tên chứ chưa hiểu cơ chế — ví dụ vì sao permutation phải tính trên validation set?</li>
+        <li>Sai lầm nào bạn vừa mắc trong 6 câu hỏi hoặc bài tập, và lần sau bạn sẽ tiếp cận vấn đề đó khác đi thế nào?</li>
+      </ol>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>MDI nhanh nhưng biased</strong> — high-cardinality feature được credit oan (noise tree=0.0327); tree đơn especialmente phóng đại (worst radius 0.696).</li>
+      <li><strong>Permutation = ablation tự động</strong> — đo accuracy drop khi shuffle; model-agnostic; tính trên validation set.</li>
+      <li><strong>PI ≈ 0 không đồng nghĩa vô dụng</strong> — correlated features chia signal; dùng grouped permutation.</li>
+      <li><strong>RF averaging giảm variance importance</strong> — từ 0.696 (tree) xuống 0.150 (RF max), nhưng không sửa bias MDI.</li>
+      <li><strong>Chain of evidence</strong> — PI + drop-test + stability + domain sanity trước khi drop feature.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>MDI</dt><dd>Mean Decrease Impurity — tổng impurity reduction khi split theo feature, chuẩn hóa; có sẵn trong <code>feature_importances_</code>.</dd></div>
+      <div><dt>Permutation importance</dt><dd>PI = score(X) − score(X_shuffle feature); ablation tự động, model-agnostic.</dd></div>
+      <div><dt>High-cardinality bias</dt><dd>Feature nhiều giá trị khác nhau được MDI credit oan vì có nhiều ngưỡng split.</dd></div>
+      <div><dt>Grouped permutation</dt><dd>Xáo trộn cùng lúc nhóm correlated — giải quyết PI≈0 cho từng thành viên.</dd></div>
+      <div><dt>Drop-test</dt><dd>Retrain không feature X — accuracy drop phải khớp PI dự đoán.</dd></div>
+      <div><dt>Stability</dt><dd>Importance ranking ổn định qua seeds, repeats, model types — điều kiện để tin.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 7 · Lesson 7.6 — Feature Importance (MDI vs Permutation)</span>
+    <span class="mono">breast_cancer 569×30 · noise: tree 0.0327 / RF 0.0027</span>
+  </div>
+</footer>
+<script type="application/json" id="lesson-data">{"meta": {"dataset": "breast_cancer", "n_samples": 569, "n_features": 30, "features": ["mean radius", "mean texture", "mean perimeter", "mean area", "mean smoothness", "mean compactness", "mean concavity", "mean concave points", "mean symmetry", "mean fractal dimension", "radius error", "texture error", "perimeter error", "area error", "smoothness error", "compactness error", "concavity error", "concave points error", "symmetry error", "fractal dimension error", "worst radius", "worst texture", "worst perimeter", "worst area", "worst smoothness", "worst compactness", "worst concavity", "worst concave points", "worst symmetry", "worst fractal dimension"], "split": "75/25 stratify, random_state=42", "noise_feature_tree_imp": 0.0327, "noise_feature_rf_imp": 0.0027}, "importance": {"features": ["mean radius", "mean texture", "mean perimeter", "mean area", "mean smoothness", "mean compactness", "mean concavity", "mean concave points", "mean symmetry", "mean fractal dimension", "radius error", "texture error", "perimeter error", "area error", "smoothness error", "compactness error", "concavity error", "concave points error", "symmetry error", "fractal dimension error", "worst radius", "worst texture", "worst perimeter", "worst area", "worst smoothness", "worst compactness", "worst concavity", "worst concave points", "worst symmetry", "worst fractal dimension"], "tree_impurity": [0.0075, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0067, 0.0135, 0.0, 0.0, 0.0, 0.0463, 0.0, 0.0121, 0.0024, 0.0, 0.0, 0.0, 0.0, 0.0, 0.6955, 0.0614, 0.0, 0.009, 0.0, 0.0, 0.0174, 0.1168, 0.0114, 0.0], "rf_impurity": [0.0537, 0.015, 0.08, 0.0441, 0.0057, 0.0112, 0.0554, 0.1046, 0.0032, 0.0031, 0.0197, 0.0054, 0.0127, 0.0246, 0.0049, 0.0044, 0.006, 0.0039, 0.0036, 0.0035, 0.087, 0.0166, 0.0803, 0.1497, 0.0104, 0.0174, 0.0239, 0.1272, 0.0151, 0.0079], "tree_permutation": [-0.0063, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.0035, 0.0, 0.0, 0.0, -0.0028, 0.0, 0.1007, 0.0014, 0.0, 0.0, 0.0, 0.0, 0.0, 0.072, 0.0336, 0.0, 0.0014, 0.0, 0.0, 0.0762, 0.0427, 0.0, 0.0], "rf_permutation": [0.0, 0.0042, 0.0, 0.0014, 0.0, 0.0, 0.0, 0.0021, 0.0, 0.0, 0.0, 0.0007, 0.0, 0.0, 0.0, 0.0007, 0.0, 0.007, 0.0, 0.0, -0.0035, 0.0063, -0.0042, -0.0014, 0.0007, 0.0007, 0.0028, -0.0014, 0.0021, 0.0]}, "bias_demo": {"noise_feature": "pure_noise_continuous", "tree_importance": 0.0327, "rf_importance": 0.0027}}</script>
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+/* ══ Lab feature importance: bar chart 4 phương pháp ══ */
+(() => {
+  const DATA = JSON.parse(document.getElementById("lesson-data").textContent);
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const METHODS = {
+    tree_impurity: { label: "Tree impurity (MDI)", arr: DATA.importance.tree_impurity },
+    rf_impurity: { label: "RF impurity (MDI)", arr: DATA.importance.rf_impurity },
+    tree_permutation: { label: "Tree permutation", arr: DATA.importance.tree_permutation },
+    rf_permutation: { label: "RF permutation", arr: DATA.importance.rf_permutation },
+  };
+  const features = DATA.importance.features;
+
+  /* ── Bar chart ngang: top-N theo |value| của method ── */
+  function draw(methodKey, topN) {
+    const c = $("impCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height, L = 210, R = 60, T = 34, B = 34;
+    ctx.clearRect(0, 0, W, H);
+    const m = METHODS[methodKey];
+    // Gộp feature + value, sort giảm dần theo value (signed — permutation âm xuống cuối)
+    const rows = features.map((f, i) => ({ f, v: m.arr[i] }))
+      .sort((a, b) => b.v - a.v)
+      .slice(0, topN);
+    const maxV = Math.max(...rows.map(r => r.v), 0.001);
+    const maxAbs = Math.max(maxV, ...rows.map(r => Math.abs(r.v)));
+    const plotW = W - L - R;
+    const rowH = (H - T - B) / rows.length;
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const danger = cssVar("--danger") || "#d62728";
+
+    // title
+    ctx.fillStyle = mutedCol;
+    ctx.font = "bold 13px system-ui";
+    ctx.textAlign = "left";
+    ctx.fillText(m.label + " · top " + topN + "/" + features.length, L, 20);
+    // zero line (nếu có giá trị âm)
+    const hasNeg = rows.some(r => r.v < 0);
+    const zeroX = hasNeg ? L + plotW * 0.15 : L;
+    const scaleW = hasNeg ? plotW * 0.85 : plotW;
+    if (hasNeg) {
+      ctx.strokeStyle = lineCol;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(zeroX, T); ctx.lineTo(zeroX, H - B); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    rows.forEach((r, i) => {
+      const y = T + i * rowH;
+      const bh = Math.max(4, rowH - 6);
+      // label feature (trái)
+      ctx.fillStyle = mutedCol;
+      ctx.font = "12px system-ui";
+      ctx.textAlign = "right";
+      const name = r.f.length > 26 ? r.f.slice(0, 25) + "…" : r.f;
+      ctx.fillText(name, L - 10, y + bh / 2 + 4);
+      // bar
+      const w = Math.abs(r.v) / maxAbs * (hasNeg ? scaleW / 2 : scaleW);
+      ctx.fillStyle = r.v < 0 ? danger : c0;
+      if (r.v < 0) {
+        ctx.fillRect(zeroX - w, y, w, bh);
+      } else {
+        ctx.fillRect(zeroX, y, w, bh);
+      }
+      // value
+      ctx.fillStyle = mutedCol;
+      ctx.textAlign = "left";
+      ctx.font = "11px JetBrains Mono, monospace";
+      const vx = r.v < 0 ? zeroX - w - 46 : zeroX + w + 6;
+      ctx.fillText(r.v.toFixed(4), vx, y + bh / 2 + 4);
+    });
+    $("canvasNote").textContent = m.label;
+  }
+
+  /* ── Bảng top-10 (luôn theo RF MDI để so sánh 4 cột) ── */
+  function renderTable() {
+    const tb = $("imp-tbody");
+    tb.innerHTML = "";
+    const order = features.map((f, i) => i)
+      .sort((a, b) => DATA.importance.rf_impurity[b] - DATA.importance.rf_impurity[a])
+      .slice(0, 10);
+    order.forEach((idx, rank) => {
+      const tr = document.createElement("tr");
+      const t = DATA.importance.tree_impurity[idx];
+      const r = DATA.importance.rf_impurity[idx];
+      const tp = DATA.importance.tree_permutation[idx];
+      const rp = DATA.importance.rf_permutation[idx];
+      const fmt = v => v < 0 ? `<span style="color:var(--danger)">${v.toFixed(4)}</span>` : v.toFixed(4);
+      tr.innerHTML =
+        `<td class="num">${rank + 1}</td>` +
+        `<td>${features[idx]}</td>` +
+        `<td class="num">${fmt(t)}</td>` +
+        `<td class="num">${fmt(r)}</td>` +
+        `<td class="num">${fmt(tp)}</td>` +
+        `<td class="num">${fmt(rp)}</td>`;
+      tb.appendChild(tr);
+    });
+  }
+
+  /* ── Update ── */
+  function update() {
+    const methodKey = $("methodSelect").value;
+    const topN = Number($("topSlider").value);
+    $("methodLabel").textContent = METHODS[methodKey].label;
+    $("topLabel").textContent = String(topN);
+    draw(methodKey, topN);
+
+    // bias readouts
+    const tn = DATA.bias_demo.tree_importance;
+    const rn = DATA.bias_demo.rf_importance;
+    $("valTreeNoise").textContent = tn.toFixed(4);
+    $("valRfNoise").textContent = rn.toFixed(4);
+    $("valRatio").textContent = (tn / rn).toFixed(1) + "×";
+    // feature đầu bảng theo method hiện tại
+    const m = METHODS[methodKey];
+    let maxI = 0;
+    m.arr.forEach((v, i) => { if (v > m.arr[maxI]) maxI = i; });
+    $("valTop").textContent = features[maxI] + " (" + m.arr[maxI].toFixed(4) + ")";
+    $("interpret").textContent =
+      "Feature nhiễu thuần: cây đơn " + tn.toFixed(4) + " (chộp " + (tn / rn).toFixed(0) +
+      "× nhiều hơn RF). MDI biased với high-cardinality — permutation đo lại bằng cách shuffle, unbiased hơn.";
+  }
+
+  $("methodSelect").addEventListener("change", update);
+  $("topSlider").addEventListener("input", update);
+  renderTable();
+  update();
+})();
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l76-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l76-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>

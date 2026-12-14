@@ -1,0 +1,1737 @@
+<meta charset="utf-8">
+<title>17.2 Convolutional &amp; Recurrent Autoencoders</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='2' width='5' height='5' fill='%231f77b4'/><rect x='9' y='2' width='5' height='5' fill='%23ff7f0e'/><rect x='2' y='9' width='5' height='5' fill='%232ca02c'/><rect x='9' y='9' width='5' height='5' fill='%23d62728'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 17.2 về Convolutional Autoencoder và Recurrent Autoencoder: Conv AE giữ cấu trúc không gian ảnh (spatial structure) bằng Conv2D/MaxPool/Conv2DTranspose trên Fashion-MNIST 28x28, Recurrent AE encode/decode chuỗi sine 50x2 bằng LSTM + RepeatVector + TimeDistributed, latent 7x7x32 vs 16, bài autoencoder chương 17. Hay còn gọi là bài AE tích chập, bài AE tuần tự, lesson 17.2.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/9.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "AE shape explorer": select model {conv,
+   recurrent} → canvas (kim tự tháp không gian 28→14→7 hoặc
+   chuỗi sine 50×2 sinh đúng range source) + readout shape;
+   3 slider freq/phase/amp + noise σ (mặc định 0.03 từ source);
+   bảng so sánh Conv vs Recurrent; frame First Principles +
+   Socratic 9 tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: canvas + sliders + readout ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; margin-top: 10px; }
+.slider-row label { font-size: 0.85rem; color: var(--muted); min-width: 5.5rem; flex: none; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* readout */
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 17.2</span>
+    <span class="name">Convolutional &amp; Recurrent Autoencoders</span>
+    <span class="file mono">lessons/lesson_17_2_conv_recurrent.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 17 · Autoencoders, GANs &amp; Diffusion phần 2</span>
+    <h1>Convolutional &amp; Recurrent Autoencoders</h1>
+    <p class="lead">
+      Dense AE (17.1) flatten mọi thứ — mất <strong>spatial structure</strong>
+      của ảnh và <strong>time order</strong> của chuỗi. Bài này nắn hai nút
+      thắt: <strong>Conv AE</strong> dùng Conv2D/MaxPool để giữ bố cục
+      28×28 của Fashion-MNIST, <strong>Recurrent AE</strong> dùng LSTM encode/
+      decode chuỗi sine 50×2 mà không phá vỡ trục thời gian.
+    </p>
+    <ul class="chips">
+      <li>Conv2D → 7×7×32 codings</li>
+      <li>Conv2DTranspose decoder</li>
+      <li>LSTM 16 + RepeatVector</li>
+      <li>sine sequences 50×2</li>
+      <li>nadam · mse</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao flatten là chưa đủ?</h2>
+    <p class="intro prose">
+      Học theo Chapter 17 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần autoencoder nâng cao — convolutional và
+      recurrent variants.
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> ảnh chụp một khuôn mặt — nếu cắt từng pixel rồi bệt thành một dòng chữ dài, máy vẫn "học" được nhưng phải tự mò lại quan hệ hàng xóm; conv giữ nguyên bảng2D nên hàng xóm vẫn là hàng xóm. Tương tự, một đoạn nhạc 50 nốt bị bệt thành chuỗi số thì LSTM vẫn đọc đúng thứ tự nốt.</p>
+<p><strong>Bài này học gì:</strong> Conv AE giữ cấu trúc không gian ảnh; recurrent AE encode/decode chuỗi bằng LSTM — tại sao cần, kiến trúc thế nào, khi nào dùng loại nào.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> đọc được shape flow 28→14→7 của Conv AE, giải thích được RepeatVector/LSTM layer, và chọn đúng AE cho ảnh vs chuỗi.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+convolution = tích chập (quét bộ lọc bắt pattern cục bộ) ·
+spatial structure = cấu trúc không gian (vị trí pixel) ·
+bottleneck = nút thắt (latent nén thông tin) ·
+timestep = bước thời gian (1 điểm trong chuỗi).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Dense AE 17.1 flatten 28×28→784 rồi học từng pixel độc lập — không có inductive bias về hàng xóm không gian; chuỗi (sine, text, sensor) nếu flatten cũng mất thứ tự thời gian. Reconstruction "được" nhưng kém hiệu quả và khó generalize.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Conv AE và Recurrent AE là hai biến thể mặc định của sách cho ảnh và chuỗi — hiểu chúng để đọc code downstream (17.3 denoising, 17.4 VAE cũng dùng cùng khối) và debug shape lỗi (padding, strides, RepeatVector).</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Mọi input đều đi qua cùng một dense stacked AE (17.1): vectorize rồi hy vọng MLP tự khám phá cấu trúc. Không có kernel, không có hidden state — chỉ ma trận nhân full-connect.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Dense flatten</em>: số tham số lớn, mất translation inductive bias, kém dữ liệu nhỏ. <em>Flatten chuỗi</em>: LSTM/MLP không còn trục thời gian để scan — mọi thứ thành vector tĩnh, không mô tả được dependency theo thời gian.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Conv AE — giữ spatial structure</h3>
+    <div class="fx">
+      <span class="lbl">Encoder Conv2D ×2 + MaxPool · Decoder Conv2DTranspose ×2 (padding="same")</span>
+      28×28×1 → conv16 → pool → <b>14×14×16</b> → conv 32 → pool → <b>7×7×32 codings</b>
+      → deconv 32 → deconv 16 → conv 1 sigmoid → 28×28×1
+    </div>
+    <ul class="vars">
+      <li><code>Conv2D(16, 3, padding="same")</code> — kernel 3×3 bắt cạnh/texture; <code>MaxPool2D(2, padding="same")</code> giảm nửa chiều không gian (28→14, 14→7)</li>
+      <li>Bottleneck tên <code>conv_codings</code>: <strong>7×7×32 = 1568</strong> phần tử (tính từ shape source) — vẫn là lưới 2D, vị trí pixel còn nguyên</li>
+      <li>Decoder dùng <code>Conv2DTranspose(strides=2)</code> — nới không gian ngược pool, thay vì Dense reshape</li>
+      <li>Output <code>sigmoid</code> khớp data đã scale về [0,1] ( Fashion-MNIST /255 trong <code>common.load_fashion_mnist</code>)</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Recurrent AE — encode/decode chuỗi bằng LSTM</h3>
+    <div class="fx">
+      <span class="lbl">Encoder LSTM → RepeatVector → Decoder LSTM → TimeDistributed Dense</span>
+      (50×2) → LSTM(16) → <b>z ∈ R¹⁶</b> → RepeatVector(50) → LSTM(16, return_sequences)
+      → TimeDistributed(Dense(2)) → 50×2
+    </div>
+    <ul class="vars">
+      <li><code>make_sine_sequences</code>: 50 timestep, 2 feature; <code>freqs ~ U(0.7, 1.8)</code>, <code>amps ~ U(0.5, 1.0)</code>, <code>phases ~ U(−π, π)</code>, noise <code>N(0, 0.03)</code></li>
+      <li>Run dùng <code>n=2500</code>, split <code>2200</code> train / <code>300</code> validation (source: <code>sequences[:split]</code>)</li>
+      <li><code>LSTM(16, name="sequence_codings")</code> nén cả chuỗi thành vector 16; <code>RepeatVector(50)</code> ghép lại thành (50, 16) để decoder có "nhịp" 50 bước</li>
+      <li><code>TimeDistributed(Dense(2))</code> — Dense áp lên từng timestep, trả về (50, 2)</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Chọn AE nào?</strong> Ảnh có lưới pixel 2D → <strong>Conv AE</strong>.
+      Chuỗi có trục thời gian (sine, log, text, audio) → <strong>Recurrent AE</strong>.
+      Dense AE (17.1) chỉ hợp data đã vectorize sẵn và nhỏ. Bài 17.3 thêm
+      noise/mask (denoising/sparse) trên cùng kiến trúc này; 17.4 nới bottleneck
+      thành phân phối (VAE).
+    </div>
+  </div>
+</section>
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục package, tạo môi trường ảo rồi chạy lesson 17.2. Script
+      cần TensorFlow — số liệu training thật chỉ có sau khi chạy (môi trường
+      build chưa cài TF, xem <code>CHAPTER17_RESULTS.md</code>). Mọi shape
+      trong trang này lấy trực tiếp từ source.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter17_complete
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python run_chapter17.py --lesson 17.2 --train-limit 10000 --epochs 4
+python run_chapter17.py --lesson 17.2 --train-limit 6000 --epochs 3   <span class="dim"># CPU nhẹ hơn</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_17_2.html</code><span>Trang bạn đang đọc — lab AE shape explorer</span></li>
+      <li><code>lessons/lesson_17_2_conv_recurrent.py</code><span>Source chính: 2 AE + sine generator</span></li>
+      <li><code>notebooks/lesson_17_2_conv_recurrent.ipynb</code><span>Notebook tương ứng</span></li>
+      <li><code>common.py</code><span>load_fashion_mnist, save_history, plot_image_grid</span></li>
+      <li><code>outputs/17_2_conv_history.json</code><span>History Conv AE (tạo khi chạy)</span></li>
+      <li><code>outputs/17_2_recurrent_history.json</code><span>History Recurrent AE (tạo khi chạy)</span></li>
+      <li><code>outputs/17_2_conv_original.png</code><span>10 ảnh gốc Fashion-MNIST (tạo khi chạy)</span></li>
+      <li><code>outputs/17_2_conv_reconstruction.png</code><span>Reconstruction Conv AE (tạo khi chạy)</span></li>
+      <li><code>outputs/17_2_recurrent_reconstruction.png</code><span>2 curve feature original vs recon (tạo khi chạy)</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Conv AE — kiến trúc đầy đủ</h3>
+    <div class="snippet">
+      <header>lessons/lesson_17_2_conv_recurrent.py · build_conv_autoencoder() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">build_conv_autoencoder</span>():
+    tf = get_tf()
+    inputs = tf.keras.layers.Input(shape=(<span class="tok-n">28</span>, <span class="tok-n">28</span>, <span class="tok-n">1</span>))
+    x = tf.keras.layers.Conv2D(<span class="tok-n">16</span>, <span class="tok-n">3</span>, padding=<span class="tok-s">"same"</span>, activation=<span class="tok-s">"relu"</span>)(inputs)
+    x = tf.keras.layers.MaxPool2D(<span class="tok-n">2</span>, padding=<span class="tok-s">"same"</span>)(x)       <span class="tok-c"># 14 x 14</span>
+    x = tf.keras.layers.Conv2D(<span class="tok-n">32</span>, <span class="tok-n">3</span>, padding=<span class="tok-s">"same"</span>, activation=<span class="tok-s">"relu"</span>)(x)
+    codings = tf.keras.layers.MaxPool2D(<span class="tok-n">2</span>, padding=<span class="tok-s">"same"</span>, name=<span class="tok-s">"conv_codings"</span>)(x)  <span class="tok-c"># 7 x 7 x 32</span>
+    x = tf.keras.layers.Conv2DTranspose(<span class="tok-n">32</span>, <span class="tok-n">3</span>, strides=<span class="tok-n">2</span>, padding=<span class="tok-s">"same"</span>, activation=<span class="tok-s">"relu"</span>)(codings)
+    x = tf.keras.layers.Conv2DTranspose(<span class="tok-n">16</span>, <span class="tok-n">3</span>, strides=<span class="tok-n">2</span>, padding=<span class="tok-s">"same"</span>, activation=<span class="tok-s">"relu"</span>)(x)
+    outputs = tf.keras.layers.Conv2D(<span class="tok-n">1</span>, <span class="tok-n">3</span>, padding=<span class="tok-s">"same"</span>, activation=<span class="tok-s">"sigmoid"</span>)(x)
+    <span class="tok-k">return</span> tf.keras.Model(inputs, outputs, name=<span class="tok-s">"convolutional_autoencoder"</span>)</pre>
+    <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+      Compile trong <code>run()</code>: <code>optimizer="nadam", loss="mse"</code>;
+      fit <code>epochs=4, batch_size=128, validation_split=0.1</code>.
+    </p>
+    </div>
+
+    <h3 style="margin-top:26px">Recurrent AE + sine generator</h3>
+    <div class="snippet">
+      <header>lessons/lesson_17_2_conv_recurrent.py · make_sine_sequences + build_recurrent_autoencoder (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">make_sine_sequences</span>(n=<span class="tok-n">3000</span>, timesteps=<span class="tok-n">50</span>, features=<span class="tok-n">2</span>, seed=<span class="tok-n">42</span>):
+    rng = np.random.default_rng(seed)
+    t = np.linspace(<span class="tok-n">0</span>, <span class="tok-n">2</span> * np.pi, timesteps, dtype=np.float32)
+    <span class="tok-k">for</span> _ <span class="tok-k">in</span> range(n):
+        phases = rng.uniform(-np.pi, np.pi, size=features)
+        freqs = rng.uniform(<span class="tok-n">0.7</span>, <span class="tok-n">1.8</span>, size=features)
+        amps = rng.uniform(<span class="tok-n">0.5</span>, <span class="tok-n">1.0</span>, size=features)
+        seq = np.stack([amps[j] * np.sin(freqs[j] * t + phases[j]) <span class="tok-k">for</span> j <span class="tok-k">in</span> range(features)], axis=-<span class="tok-n">1</span>)
+        seq += rng.normal(<span class="tok-n">0</span>, <span class="tok-n">0.03</span>, seq.shape)
+
+<span class="tok-k">def</span> <span class="tok-n">build_recurrent_autoencoder</span>(timesteps=<span class="tok-n">50</span>, features=<span class="tok-n">2</span>, latent_dim=<span class="tok-n">16</span>):
+    inputs = tf.keras.layers.Input(shape=(timesteps, features))
+    code = tf.keras.layers.LSTM(latent_dim, name=<span class="tok-s">"sequence_codings"</span>)(inputs)
+    x = tf.keras.layers.RepeatVector(timesteps)(code)
+    x = tf.keras.layers.LSTM(latent_dim, return_sequences=<span class="tok-k">True</span>)(x)
+    outputs = tf.keras.layers.TimeDistributed(tf.keras.layers.Dense(features))(x)
+    <span class="tok-k">return</span> tf.keras.Model(inputs, outputs, name=<span class="tok-s">"recurrent_autoencoder"</span>)</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> expected output (from script docs)</header>
+<pre><span class="dim"># TensorFlow chưa cài trong môi trường build — CHAPTER17_RESULTS.md xác nhận
+# training KHÔNG được chạy; không có số liệu loss/params nào được đo.
+# Script in duy nhất dòng này ở cuối run() (giá trị thật chỉ có sau khi train):</span>
+Conv AE params: &lt;conv.count_params()&gt;  RNN AE params: &lt;rnn.count_params()&gt;
+
+<span class="dim"># Fit verbose=2 sẽ log loss/val_loss mỗi epoch (mse, optimizer nadam).
+# File outputs/ ghi theo code (chưa tồn tại cho tới khi chạy thật):</span>
+outputs/17_2_conv_original.png
+outputs/17_2_conv_reconstruction.png
+outputs/17_2_conv_history.json
+outputs/17_2_recurrent_reconstruction.png
+outputs/17_2_recurrent_history.json</pre>
+    </div>
+  </div>
+</section>
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>AE shape explorer — Conv vs Recurrent</h2>
+    <p class="intro prose">
+      Lab vẽ đúng theo source: chọn <strong>Conv AE</strong> để thấy kim tự
+      tháp 28→14→7 (spatial), chọn <strong>Recurrent AE</strong> để thấy
+      pipeline LSTM và sinh chuỗi sine 50×2 với range
+      <code>freqs 0.7–1.8 · amps 0.5–1.0 · noise σ=0.03</code>. Đọc bảng
+      shape để nhớ bottleneck của từng loại.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="modelCanvas" width="800" height="500" aria-label="Sơ đồ kiến trúc AE theo model được chọn"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Encoder / feature 1</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Decoder / feature 2</span>
+        <span class="mono" id="canvasNote">Shape theo source lesson_17_2</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="modelSelect">Model</label>
+            <span class="c-value" id="modelLabel">Convolutional AE</span>
+          </div>
+          <select id="modelSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="conv" selected>Convolutional AE (Fashion-MNIST 28×28)</option>
+            <option value="recurrent">Recurrent AE (sine sequences 50×2)</option>
+          </select>
+          <div class="slider-row">
+            <label for="freqSlider">freq</label>
+            <input type="range" id="freqSlider" min="0.7" max="1.8" step="0.01" value="1.25">
+            <span class="c-value" id="freqVal">1.25</span>
+          </div>
+          <div class="slider-row">
+            <label for="phaseSlider">phase</label>
+            <input type="range" id="phaseSlider" min="-3.14" max="3.14" step="0.01" value="0">
+            <span class="c-value" id="phaseVal">0.00</span>
+          </div>
+          <div class="slider-row">
+            <label for="ampSlider">amp</label>
+            <input type="range" id="ampSlider" min="0.5" max="1.0" step="0.01" value="0.75">
+            <span class="c-value" id="ampVal">0.75</span>
+          </div>
+          <div class="slider-row">
+            <label for="noiseSlider">noise σ</label>
+            <input type="range" id="noiseSlider" min="0" max="0.1" step="0.005" value="0.03">
+            <span class="c-value" id="noiseVal">0.030</span>
+          </div>
+          <p class="ctrl-note" id="ctrlNote">
+            Chế độ <strong>Conv</strong>: canvas vẽ shape flow 28×28×1 → 7×7×32 → 28×28×1.
+            Chuyển sang <strong>Recurrent</strong> để 3 slider freq/phase/amp + noise σ
+            (mặc định 0.03 = source) vẽ chuỗi sine 50×2 trực tiếp.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Shape tại model hiện tại</h3>
+          <dl>
+            <dt>Input</dt><dd id="valInput">—</dd>
+            <dt>Bottleneck</dt><dd class="good" id="valLatent">—</dd>
+            <dt>Latent elements</dt><dd id="valElements">—</dd>
+            <dt>Data</dt><dd id="valData">—</dd>
+            <dt>Loss · optim</dt><dd id="valOptim">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng so sánh · Conv AE vs Recurrent AE (từ source)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Khía cạnh</th><th>Convolutional AE</th><th>Recurrent AE</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Input shape</td><td class="mono">(28, 28, 1)</td><td class="mono">(50, 2)</td></tr>
+          <tr><td>Bottleneck</td><td class="mono">7×7×32 (conv_codings)</td><td class="mono">16 (sequence_codings)</td></tr>
+          <tr><td>Latent elements</td><td class="num">1568</td><td class="num">16</td></tr>
+          <tr><td>Layer chính</td><td class="mono">Conv2D · MaxPool · Conv2DTranspose</td><td class="mono">LSTM · RepeatVector · TimeDistributed</td></tr>
+          <tr><td>Output</td><td class="mono">sigmoid (28, 28, 1)</td><td class="mono">linear (50, 2)</td></tr>
+          <tr><td>Dữ liệu train</td><td>Fashion-MNIST, train_limit=10000, val_split=0.1</td><td>sine n=2500, split 2200/300, seed=42</td></tr>
+          <tr><td>Loss · optimizer</td><td class="mono">mse · nadam</td><td class="mono">mse · nadam</td></tr>
+          <tr><td>Fit</td><td class="num">epochs=4, batch=128</td><td class="num">epochs=4, batch=128</td></tr>
+          <tr><td>Output files</td><td class="mono">17_2_conv_{original,reconstruction}.png · 17_2_conv_history.json</td><td class="mono">17_2_recurrent_reconstruction.png · 17_2_recurrent_history.json</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Conv</strong>: spatial shrink 28→14→7 nhưng channel nở 1→16→32 — bottleneck vẫn giữ lưới 2D. <span class="mono">padding="same"</span> + <code>strides=2</code> khiến latent (1568 phần tử) không nhỏ hơn input (784) về mặt số — "nén" ở đây là <em>abstraction</em> (feature map), không phải đếm element.</li>
+      <li><strong>Recurrent</strong>: cả chuỗi 100 phần tử (50×2) nén xuống 16 — nén thực sự theo đúng nghĩa bottleneck. <code>RepeatVector(50)</code> là cầu nối: decoder LSTM cần chuỗi 50 bước, không nhận được vector đơn.</li>
+      <li><strong>Cùng chuẩn</strong>: cả hai dùng <code>nadam + mse</code> — MSE đo reconstruction pixel/điểm, Nadam (Adam + Nesterov) hợp dữ liệu dense liên tục.</li>
+    </ul>
+
+    <div class="grid2" style="margin-top:16px">
+      <div class="card" style="margin-top:0">
+        <h3 style="margin-top:0">Figures khi chạy thật</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <code>outputs/17_2_conv_original.png</code> vs
+          <code>17_2_conv_reconstruction.png</code> — 10 ảnh Fashion-MNIST
+          trước/sau. <code>17_2_recurrent_reconstruction.png</code> — 2 panel
+          feature 1/2: curve original (màu c0) chồng reconstruction.
+          Thư mục <code>outputs/</code> hiện chưa có file 17_2 (chưa chạy TF).
+        </p>
+      </div>
+      <div class="card" style="margin-top:0">
+        <h3 style="margin-top:0">Sinh chuỗi sine đúng source</h3>
+        <p class="muted" style="font-size:0.9rem">
+          Canvas chế độ Recurrent dùng đúng công thức
+          <code>amp · sin(freq · t + phase)</code> với
+          <code>t = linspace(0, 2π, 50)</code>. Feature 2 (màu c1) giữ
+          tham số mid-range (freq 1.25, amp 0.75, phase π/2) để thấy 2 chiều
+          cùng lúc; source sinh ngẫu nhiên 2 bộ tham số riêng mỗi sequence.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Conv &amp; Recurrent AE trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Hai biến thể này là default choice cho image và sequence reconstruction —
+      trước khi nghĩ tới GAN hay diffusion (17.5–17.6).
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng Conv AE</div>
+        <p>Ảnh, feature map, bất kỳ data nào có grid 2D (Fashion-MNIST, MNIST, bản đồ nhiệt, spectrogram). Tiết kiệm tham số nhờ weight sharing, có translation inductive bias — reconstruction sắc nét hơn dense AE cùng budget.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào dùng Recurrent AE</div>
+        <p>Chuỗi có trục thời gian: tín hiệu sine, sensor log, chuỗi thời gian tài chính, text (token sequence). LSTM giữ dependency theo timestep; bottleneck vector 16 là bản tóm tắt "ý nghĩa" cả chuỗi — dùng cho anomaly detection (recon error cao = bất thường).</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Luôn scale data về [0,1] trước khi sigmoid output; (2) In shape từng layer khi build — sai padding/strides là bug phổ biến nhất; (3) Đặt tên bottleneck (<code>conv_codings</code>, <code>sequence_codings</code>) để lấy latent bằng <code>Model.get_layer(...)</code>; (4) So recon figure trước khi tin loss.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên sigmoid khi data [0,1]</strong> → output sai range, loss khó xuống;
+          (2) <strong>MaxPool không padding="same"</strong> → 28→13, shape lệch, decoder không khôi phục;
+          (3) <strong>Decoder Dense thay Conv2DTranspose</strong> → mất spatial structure, ảnh mờ;
+          (4) <strong>Thiếu RepeatVector</strong> → LSTM decoder nhận (16,) thay (50,16), lỗi shape;
+          (5) <strong>Latent elements ≠ information</strong> — 1568 conv ≠ 784 dense: đừng so bằng cách đếm.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>Dense AE (17.1)</strong>: baseline, flatten mọi thứ, nặng tham số.
+          <strong>Denoising/Sparse (17.3)</strong>: thêm noise/mask hoặc L1/KL penalty — kiến trúc y hệt bài này.
+          <strong>VAE (17.4)</strong>: nén thành μ,σ rồi sample — sinh được data mới.
+          <strong>GAN/DDPM (17.5–17.6)</strong>: không dùng reconstruction trực tiếp, học phân phối sinh dữ liệu.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và cài requirements (venv + pip install -r requirements.txt)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy python run_chapter17.py --lesson 17.2 (train_limit 10000, epochs 4)</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">So outputs/17_2_conv_original.png với 17_2_conv_reconstruction.png — đọc được mức nén</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Xem 17_2_recurrent_reconstruction.png — 2 curve feature original vs recon</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Lab: đổi Conv ↔ Recurrent, kéo 4 slider, đọc bảng shape</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao Conv AE dùng Conv2D + MaxPool thay vì flatten rồi Dense như 17.1?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>Weight sharing + translation inductive bias</strong>: kernel 3×3 quét mọi vị trí, bắt cùng pattern (cạnh, texture) ở góc nào cũng nhận ra — số tham số ít hơn nhiều so với dense 784→hidden full-connect. MaxPool giảm 28→14→7 theo trục không gian nên <em>vị trí tương đối</em> của pixel được giữ, thay vì bệt thành vector không có hàng xóm.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Conv latent là 7×7×32 = 1568 phần tử, lớn hơn input 784 — vậy "bottleneck" nằm ở đâu?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <strong>Đừng đếm phần tử — hãy đếm information.</strong> Input 784 là pixel thô; latent 1568 là <em>feature map</em> đã qua 2 lần conv+pool: mỗi vị trí 7×7 mang ngữ nghĩa cao hơn (32 kênh abstraction), còn spatial detail đã bị pool nén. Bottleneck = <strong>abstraction compression</strong>, không phải số chiều. (So sánh đúng: cùng tầng abstractions thì 7×7 grid thay 28×28 grid.) Recurrent AE thì nén thật: 100 → 16 phần tử.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> RepeatVector(50) làm gì? Vì sao decoder LSTM cần nó?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        Encoder LSTM trả về <strong>1 vector</strong> (16,) — hidden state cuối. Decoder LSTM muốn sinh chuỗi <strong>(50, 16)</strong> (50 timestep, mỗi bước 16 feature). <code>RepeatVector(50)</code> nhân bản vector z thành 50 bản sao xếp theo trục thời gian: mỗi bước decoder được "nhắc" cùng latent, rồi tự unfold ra 50 bước output. Không có nó, shape (16,) không khớp (50, 16).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Vì sao <code>make_sine_sequences</code> thêm noise σ=0.03 thay vì sinh sine "sạch"?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Sine sạch quá lý tưởng — AE học thuộc lòng đường trơn, không ai tin kết quả generalize. Noise 0.03 mô phỏng measurement error thực tế: model phải học <strong>generative factors</strong> (freq, amp, phase) thay vì ghi nhớ từng điểm. Đây cũng là cầu nối sang <strong>17.3 Denoising AE</strong> — bài đó chủ động bơm noise lớn hơn và ép reconstruction trả về tín hiệu sạch.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> <code>TimeDistributed(Dense(2))</code> cho output shape gì? Vì sao không dùng Dense thường?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        Output: <strong>(batch, 50, 2)</strong> — Dense(2) áp lên <em>từng timestep</em> độc lập (50 lần, cùng weights), mỗi bước từ vector 16 → 2 feature. <code>Dense</code> thường không có axis time sẽ reshape/collapse sai hoặc chỉ áp một lần lên cả chuỗi; <code>TimeDistributed</code> wrap để giữ nguyên trục 50 — đúng thứ tự thời gian, mỗi vị trí trả về (freq, value) của chính nó.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Cả hai AE đều <code>loss="mse", optimizer="nadam"</code> — vì sao hợp lý?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>MSE</strong>: reconstruction là bài toán regression từng điểm/pixel — trung bình bình phương khoảng cách recon vs gốc, khác với cross-entropy của classification. Data đã scale [0,1] nên MSE ổn định. <strong>Nadam</strong> (Adam + Nesterov momentum): adaptive learning rate tốt cho dữ liệu dense liên tục, hội tụ nhanh hơn SGD thường; sách dùng nadam cho hầu hết AE example. (Batch=128, epochs=4 là teaching config CPU-friendly.)
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao flatten là đủ với MLP nhưng lại "phá" cấu trúc của ảnh?</summary>
+      <div class="soc-a">MLP không có khái niệm "hàng xóm" — pixel (5,5) và (5,6) thành 2 số cách nhau hàng trăm tham số, không có bias rằng chúng liên quan. Conv kernel 3×3 ép model <strong>phải</strong> so hàng xóm. <strong>Tự kiểm chứng:</strong> so tham số dense 784→512 (≈400K) với conv lớp đầu 16 kernel 3×3 (160 tham số) — cùng budget học được nhiều pattern hơn nhờ share.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất bottleneck của Conv AE và Recurrent AE khác nhau thế nào?</summary>
+      <div class="soc-a"><strong>Conv</strong>: nén theo không gian — 28×28 grid → 7×7 grid, nhưng mỗi ô mang 32 kênh semantic (nén abstraction, không nén số phần tử). <strong>Recurrent</strong>: nén theo thời gian — 50 timestep → 1 vector 16 (nén cả sequence thành summary). Một bên giữ structure, một bên tổng hợp thành vector.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao lấy latent vector từ Keras model đã train?</summary>
+      <div class="soc-a">Đặt <code>name</code> cho tầng bottleneck (<code>conv_codings</code>, <code>sequence_codings</code> trong source), rồi <code>encoder = Model(inp, model.get_layer("conv_codings").output)</code>. Conv latent ra (None, 7, 7, 32), recurrent ra (None, 16). Dùng latent này để visualize (t-SNE), clustering, hay làm feature cho task downstream.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu tăng latent_dim từ 16 lên 64 thì điều gì xảy ra?</summary>
+      <div class="soc-a">Reconstruction MSE thường <strong>giảm</strong> (nhiều hơn "bộ nhớ"), nhưng latent kém tổng quát hơn — dễ nhớ noise (overfit), kém cho anomaly detection (recon error cả data lạ cũng thấp). Trade-off clasic: bottleneck phải đủ nén để học generalization, đủ rộng để giữ signal. Trong bài: 16 với chuỗi 50×2 là starting point hợp lý; sweep 8/16/32 để tìm knee.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Conv AE vs Dense AE — đánh đổi gì?</summary>
+      <div class="soc-a"><strong>Conv</strong>: ít tham số, inductive bias mạnh, tốt cho ảnh — nhưng phải set kernel/stride/padding đúng, không hợp data vector không có cấu trúc. <strong>Dense</strong>: linh hoạt mọi shape, code đơn giản — nhưng nặng tham số, kém generalize với ảnh. Chọn theo prior của data: có grid 2D? → conv. Không? → dense trước, thử conv nếu có cấu trúc ẩn.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Khi nào Conv/Recurrent AE cho kết quả tệ?</summary>
+      <div class="soc-a">(1) <strong>Quên normalize</strong> → sigmoid + data [0,255] = loss plateau; (2) <strong>Padding sai</strong> → shape lệch, ảnh bị crop/mirror ở biên; (3) <strong>Latent quá lớn</strong> → identity mapping, không học gì; (4) <strong>Latent quá nhỏ</strong> → reconstruction mờ (như 17.1 với bottleneck=10); (5) <strong>Vanishing gradient trên chuỗi dài</strong> → LSTM tốt hơn RNN thường nhưng vẫn khó với sequence hàng nghìn bước (xem Transformer).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết AE đã học "đúng" chứ không chỉ ghi nhớ?</summary>
+      <div class="soc-a">(1) So figure recon vs original — structure giữ được, chi tiết vừa phải; (2) So train/val loss (val_split=0.1) — gap nhỏ = không overfit; (3) <strong>Latent interpolation</strong>: encode 2 ảnh, interpolate trong latent → decode → ảnh trung gian mượt = latent có tổ chức; (4) Trên sine: recon phải theo đúng freq/phase, không lệch pha (dùng MSE theo từng timestep trong figure 17_2_recurrent_reconstruction.png).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ 17.2 với các bài còn lại của chương 17?</summary>
+      <div class="soc-a"><strong>17.1</strong> dense AE là baseline để so sánh (flatten vs structure). <strong>17.3</strong> denoising/sparse ghép noise/mask vào đúng 2 kiến trúc này. <strong>17.4</strong> VAE nới bottleneck thành phân phối (μ,σ) để sinh data. <strong>17.5–17.6</strong> GAN/DDPM bỏ reconstruction, học sinh dữ liệu. <strong>17.7</strong> exercises ôn lại toàn bộ.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng Conv/Recurrent AE vào sản phẩm?</summary>
+      <div class="soc-a">(1) <strong>Image compression</strong>: latent 7×7×32 code ảnh thay JPEG khi cần semantic feature; (2) <strong>Anomaly detection</strong>: sensor log → recurrent AE, recon error cao = bất thường (giữ threshold theo quantile); (3) <strong>Denoising ảnh y tế</strong>: denoising AE (17.3) trên X-ray; (4) <strong>Feature extraction</strong>: lấy latent làm input cho classifier thay raw pixel. <strong>Production:</strong> lưu model + preprocessing (scale [0,1]), log recon error distribution làm baseline.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng
+        <code>notebooks/lesson_17_2_conv_recurrent.ipynb</code> —
+        (1) plot <code>outputs/17_2_conv_history.json</code> và
+        <code>17_2_recurrent_history.json</code> (loss vs val_loss 2 curve);
+        (2) sửa <code>latent_dim</code> 16 → 8 và 32, chạy lại, so
+        <code>17_2_recurrent_reconstruction.png</code>;
+        (3) thay <code>MaxPool2D</code> bằng <code>Conv2D(strides=2)</code>,
+        so shape output có còn 7×7×32 không;
+        (4) (khám phá) tăng noise σ 0.03 → 0.1 trong
+        <code>make_sine_sequences</code> — recon còn theo đúng freq không?
+        (dẫn sang 17.3 Denoising AE).
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Conv AE giữ spatial structure</strong> — 28×28×1 → 14×14×16 → 7×7×32 (conv_codings) → Conv2DTranspose ngược lại; không flatten.</li>
+      <li><strong>Recurrent AE nén chuỗi</strong> — LSTM(16) encode 50×2 → vector 16, RepeatVector(50) + LSTM decoder → TimeDistributed Dense(2).</li>
+      <li><strong>Bottleneck ≠ đếm element</strong> — conv latent 1568 phần tử vẫn là abstraction nén (pool 28→7); recurrent 100→16 là nén thật.</li>
+      <li><strong>Sine data có cấu hình cố định</strong> — freqs 0.7–1.8, amps 0.5–1.0, noise σ=0.03, n=2500, split 2200/300, seed=42.</li>
+      <li><strong>Cùng chuẩn tối ưu</strong> — cả hai dùng mse + nadam, epochs=4, batch=128; output sigmoid [0,1] vs linear theo data.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>Conv AE</dt><dd>Convolutional autoencoder — encoder/decoder dùng Conv2D/MaxPool và Conv2DTranspose để giữ bố cục 2D của ảnh.</dd></div>
+      <div><dt>Conv2DTranspose</dt><dd>Tầng "nới không gian ngược" (deconvolution kỹ thuật) — strides=2 nhân đôi kích thước 7→14→28, học cách upsampling thay vì interpolation cứng.</dd></div>
+      <div><dt>LSTM AE</dt><dd>Recurrent autoencoder — encoder LSTM đọc chuỗi theo timestep, nén thành hidden state; decoder LSTM phát lại chuỗi.</dd></div>
+      <div><dt>RepeatVector</dt><dd>Tầng Keras nhân bản vector (16,) thành (50, 16) — cầu nối giữa latent đơn và decoder LSTM cần chuỗi.</dd></div>
+      <div><dt>TimeDistributed</dt><dd>Wrap Dense (hoặc tầng khác) để áp cùng weights lên từng timestep, giữ nguyên trục thời gian của output.</dd></div>
+      <div><dt>sequence_codings</dt><dd>Tên bottleneck của recurrent AE trong source — output LSTM encoder, vector 16 tóm tắt toàn bộ chuỗi 50×2.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 17 · Lesson 17.2 — Convolutional &amp; Recurrent Autoencoders</span>
+    <span class="mono">Fashion-MNIST 28×28 · sine 50×2 · LSTM 16 · seed=42</span>
+  </div>
+</footer>
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab AE shape explorer: conv pyramid / sine sequence + sliders ══ */
+(() => {
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  const MODELS = {
+    conv: {
+      label: "Convolutional AE",
+      input: "(28, 28, 1)",
+      latent: "7×7×32",
+      elements: "1568",
+      data: "Fashion-MNIST 10000",
+      optim: "mse · nadam",
+      note: "Chế độ Conv: canvas vẽ shape flow 28×28×1 → 7×7×32 → 28×28×1. Chuyển sang Recurrent để 3 slider freq/phase/amp + noise σ (mặc định 0.03 = source) vẽ chuỗi sine 50×2.",
+      interpret: "Conv AE: encoder MaxPool nén 28→14→7 theo không gian, channel 1→16→32; decoder Conv2DTranspose(strides=2) dựng lại. Bottleneck 7×7×32 giữ lưới 2D — spatial structure còn nguyên."
+    },
+    recurrent: {
+      label: "Recurrent AE",
+      input: "(50, 2)",
+      latent: "16 (LSTM)",
+      elements: "16",
+      data: "sine n=2500 (2200/300)",
+      optim: "mse · nadam",
+      note: "Chế độ Recurrent: kéo freq (0.7–1.8), phase, amp (0.5–1.0), noise σ (mặc định 0.03) để vẽ chuỗi sine 50×2 đúng range source. Feature 1 màu xanh theo slider, feature 2 màu cam mid-range.",
+      interpret: "Recurrent AE: LSTM encoder nén 50×2 → 16; RepeatVector(50) ghép chuỗi; LSTM decoder + TimeDistributed(Dense(2)) trả (50, 2). Nén 100 → 16 phần tử."
+    }
+  };
+
+  /* deterministic pseudo-noise (LCG) để canvas không nhảy lung tung */
+  function noiseAt(i, sigma) {
+    let s = (i * 1103515245 + 12345) >>> 0;
+    s = (s * 1664525 + 1013904223) >>> 0;
+    const u = (s % 10000) / 10000;
+    const s2 = ((s * 22695477 + 1) >>> 0) % 10000 / 10000;
+    const z = Math.sqrt(-2 * Math.log(Math.max(u, 1e-9))) * Math.cos(2 * Math.PI * s2);
+    return z * sigma;
+  }
+
+  function drawConv(ctx, W, H) {
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const c1 = cssVar("--c1") || "#ff7f0e";
+    const accent = cssVar("--accent") || "#1f77b4";
+    const surf = cssVar("--surface") || "#ffffff";
+
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = mutedCol;
+    ctx.font = "bold 13px system-ui";
+    ctx.textAlign = "left";
+    ctx.fillText("Conv AE — spatial flow (padding=same, pool ×2, deconv ×2)", 24, 24);
+
+    /* 8 stage boxes: spatial size → pixel size (scaled) */
+    const stages = [
+      { s: 28, ch: 1, tag: "input", col: c0, fill: false },
+      { s: 28, ch: 16, tag: "conv 16", col: c0, fill: true },
+      { s: 14, ch: 16, tag: "pool", col: c0, fill: true },
+      { s: 14, ch: 32, tag: "conv 32", col: c0, fill: true },
+      { s: 7, ch: 32, tag: "codings", col: accent, fill: true, hot: true },
+      { s: 14, ch: 32, tag: "deconv", col: c1, fill: true },
+      { s: 28, ch: 16, tag: "deconv", col: c1, fill: true },
+      { s: 28, ch: 1, tag: "sigmoid", col: c1, fill: false }
+    ];
+    const boxBase = 64;
+    const gap = (W - 60 - stages.length * boxBase) / (stages.length - 1);
+    const yMid = H * 0.46;
+    let x = 30;
+    stages.forEach((st, i) => {
+      const sz = boxBase * (st.s / 28) + 10;
+      const bx = x + (boxBase - sz) / 2;
+      const by = yMid - sz / 2;
+      ctx.strokeStyle = st.col;
+      ctx.lineWidth = st.hot ? 3 : 1.8;
+      if (st.fill) {
+        ctx.fillStyle = st.col;
+        ctx.globalAlpha = st.hot ? 0.32 : 0.16;
+        ctx.fillRect(bx, by, sz, sz);
+        ctx.globalAlpha = 1;
+      }
+      ctx.strokeRect(bx, by, sz, sz);
+      /* inner grid hint */
+      ctx.strokeStyle = lineCol;
+      ctx.lineWidth = 1;
+      if (st.s <= 14) {
+        for (let g = 1; g < 2; g++) {
+          ctx.beginPath();
+          ctx.moveTo(bx + (sz * g) / 2, by);
+          ctx.lineTo(bx + (sz * g) / 2, by + sz);
+          ctx.moveTo(bx, by + (sz * g) / 2);
+          ctx.lineTo(bx + sz, by + (sz * g) / 2);
+          ctx.stroke();
+        }
+      }
+      ctx.fillStyle = mutedCol;
+      ctx.font = "11px JetBrains Mono, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(st.s + "²×" + st.ch, x + boxBase / 2, yMid + boxBase / 2 + 16);
+      ctx.fillStyle = st.hot ? accent : mutedCol;
+      ctx.font = (st.hot ? "bold " : "") + "10px system-ui";
+      ctx.fillText(st.tag, x + boxBase / 2, yMid + boxBase / 2 + 30);
+      if (i < stages.length - 1) {
+        ctx.strokeStyle = mutedCol;
+        ctx.lineWidth = 1.5;
+        const ax = x + boxBase + 2;
+        const ay = yMid;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(ax + gap - 6, ay);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(ax + gap - 6, ay);
+        ctx.lineTo(ax + gap - 11, ay - 4);
+        ctx.lineTo(ax + gap - 11, ay + 4);
+        ctx.closePath();
+        ctx.fillStyle = mutedCol;
+        ctx.fill();
+      }
+      x += boxBase + gap;
+    });
+
+    /* caption */
+    ctx.fillStyle = mutedCol;
+    ctx.font = "12px system-ui";
+    ctx.textAlign = "center";
+    ctx.fillText("Encoder (xanh) → bottleneck conv_codings 7×7×32 → Decoder (cam) · encoder: Conv2D 16/32 + MaxPool · decoder: Conv2DTranspose strides=2", W / 2, H - 28);
+    ctx.fillStyle = accent;
+    ctx.fillText("nadam · mse · Fashion-MNIST [0,1] · epochs=4 · batch=128 · val_split=0.1", W / 2, H - 10);
+    void surf;
+  }
+
+  function drawRecurrent(ctx, W, H, params) {
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const c1 = cssVar("--c1") || "#ff7f0e";
+    const accent = cssVar("--accent") || "#1f77b4";
+
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = mutedCol;
+    ctx.font = "bold 13px system-ui";
+    ctx.textAlign = "left";
+    ctx.fillText("Recurrent AE — sine sequences 50×2 (make_sine_sequences, seed=42)", 24, 24);
+
+    /* ── sine plot ── */
+    const px0 = 60, px1 = W - 40, py0 = 50, py1 = H * 0.52;
+    ctx.strokeStyle = lineCol;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(px0, py0, px1 - px0, py1 - py0);
+    /* zero line */
+    const yZero = (py0 + py1) / 2;
+    ctx.beginPath();
+    ctx.moveTo(px0, yZero);
+    ctx.lineTo(px1, yZero);
+    ctx.stroke();
+    ctx.fillStyle = mutedCol;
+    ctx.font = "10px JetBrains Mono, monospace";
+    ctx.textAlign = "right";
+    ctx.fillText("0", px0 - 6, yZero + 3);
+    ctx.fillText("+1", px0 - 6, py0 + 8);
+    ctx.fillText("-1", px0 - 6, py1 - 2);
+
+    const N = 50;
+    const t = i => (2 * Math.PI * i) / (N - 1);
+    function series(freq, phase, amp, sigma, seedOff) {
+      const pts = [];
+      for (let i = 0; i < N; i++) {
+        let v = amp * Math.sin(freq * t(i) + phase);
+        if (sigma > 0) v += noiseAt(i + seedOff, sigma);
+        pts.push(v);
+      }
+      return pts;
+    }
+    const f1 = series(params.freq, params.phase, params.amp, params.noise, 0);
+    const f2 = series(1.25, Math.PI / 2, 0.75, params.noise, 97);
+
+    function polyline(pts, col, width) {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      pts.forEach((v, i) => {
+        const x = px0 + (i / (N - 1)) * (px1 - px0);
+        const y = yZero - v * ((py1 - py0) / 2 - 8);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    }
+    polyline(f2, c1, 2);
+    polyline(f1, c0, 2.4);
+
+    ctx.fillStyle = mutedCol;
+    ctx.font = "11px system-ui";
+    ctx.textAlign = "left";
+    ctx.fillText("feature 1 (xanh, theo slider) · feature 2 (cam, mid-range: f=1.25 amp=0.75 phase=π/2)", px0, py0 - 8);
+
+    /* ── pipeline boxes ── */
+    const stages = [
+      { tag: "Input", sub: "50×2", col: c0 },
+      { tag: "LSTM(16)", sub: "sequence_codings", col: accent, hot: true },
+      { tag: "RepeatVector", sub: "→ 50×16", col: accent },
+      { tag: "LSTM(16)", sub: "return_sequences", col: c1 },
+      { tag: "TimeDistributed", sub: "Dense(2)", col: c1 },
+      { tag: "Output", sub: "50×2", col: c1 }
+    ];
+    const bw = 118, bh = 54;
+    const gap2 = (W - 60 - stages.length * bw) / (stages.length - 1);
+    const yBox = H * 0.72;
+    let bx = 30;
+    stages.forEach((st, i) => {
+      ctx.fillStyle = st.col;
+      ctx.globalAlpha = st.hot ? 0.3 : 0.14;
+      ctx.fillRect(bx, yBox, bw, bh);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = st.col;
+      ctx.lineWidth = st.hot ? 2.5 : 1.6;
+      ctx.strokeRect(bx, yBox, bw, bh);
+      ctx.fillStyle = st.hot ? accent : (cssVar("--fg") || "#151922");
+      ctx.font = "bold 11px system-ui";
+      ctx.textAlign = "center";
+      ctx.fillText(st.tag, bx + bw / 2, yBox + 22);
+      ctx.fillStyle = mutedCol;
+      ctx.font = "10px JetBrains Mono, monospace";
+      ctx.fillText(st.sub, bx + bw / 2, yBox + 38);
+      if (i < stages.length - 1) {
+        ctx.strokeStyle = mutedCol;
+        ctx.lineWidth = 1.5;
+        const ax = bx + bw + 3;
+        const ay = yBox + bh / 2;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(ax + gap2 - 8, ay);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(ax + gap2 - 8, ay);
+        ctx.lineTo(ax + gap2 - 14, ay - 4);
+        ctx.lineTo(ax + gap2 - 14, ay + 4);
+        ctx.closePath();
+        ctx.fillStyle = mutedCol;
+        ctx.fill();
+      }
+      bx += bw + gap2;
+    });
+
+    ctx.fillStyle = mutedCol;
+    ctx.font = "12px system-ui";
+    ctx.textAlign = "center";
+    ctx.fillText("n=2500 · split 2200/300 · freqs U(0.7,1.8) · amps U(0.5,1.0) · phases U(-π,π) · noise N(0,0.03)", W / 2, H - 28);
+    ctx.fillStyle = accent;
+    ctx.fillText("nadam · mse · epochs=4 · batch=128 · latent_dim=16 · timesteps=50 · features=2", W / 2, H - 10);
+  }
+
+  function update() {
+    const key = $("modelSelect").value;
+    const m = MODELS[key];
+    $("modelLabel").textContent = m.label;
+    $("valInput").textContent = m.input;
+    $("valLatent").textContent = m.latent;
+    $("valElements").textContent = m.elements;
+    $("valData").textContent = m.data;
+    $("valOptim").textContent = m.optim;
+    $("interpret").textContent = m.interpret;
+    $("ctrlNote").textContent = m.note;
+    $("canvasNote").textContent = key === "conv"
+      ? "Shape theo source build_conv_autoencoder()"
+      : "Sine đúng make_sine_sequences() · freq/phase/amp/σ theo slider";
+
+    const c = $("modelCanvas");
+    const ctx = c.getContext("2d");
+    if (key === "conv") {
+      drawConv(ctx, c.width, c.height);
+    } else {
+      const params = {
+        freq: parseFloat($("freqSlider").value),
+        phase: parseFloat($("phaseSlider").value),
+        amp: parseFloat($("ampSlider").value),
+        noise: parseFloat($("noiseSlider").value)
+      };
+      drawRecurrent(ctx, c.width, c.height, params);
+    }
+  }
+
+  function syncSliderLabels() {
+    $("freqVal").textContent = parseFloat($("freqSlider").value).toFixed(2);
+    $("phaseVal").textContent = parseFloat($("phaseSlider").value).toFixed(2);
+    $("ampVal").textContent = parseFloat($("ampSlider").value).toFixed(2);
+    $("noiseVal").textContent = parseFloat($("noiseSlider").value).toFixed(3);
+  }
+
+  $("modelSelect").addEventListener("change", update);
+  ["freqSlider", "phaseSlider", "ampSlider", "noiseSlider"].forEach(id => {
+    $(id).addEventListener("input", () => {
+      syncSliderLabels();
+      if ($("modelSelect").value === "recurrent") update();
+    });
+  });
+  syncSliderLabels();
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l17_2-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l17_2-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>

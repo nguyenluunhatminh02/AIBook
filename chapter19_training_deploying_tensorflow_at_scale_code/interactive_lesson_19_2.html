@@ -1,0 +1,1262 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Inspect SavedModel Signatures</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='3' width='12' height='10' rx='2' fill='%231f77b4'/><circle cx='5' cy='8' r='1.3' fill='white'/><circle cx='8' cy='8' r='1.3' fill='white'/><circle cx='11' cy='8' r='1.3' fill='white'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 19.2 về Inspect SavedModel Signatures: kiểm tra signatures, inputs, outputs của SavedModel TensorFlow, serving_default signature, TensorSpec, structured_input_signature, structured_outputs, saved_model_cli, TF Serving compatibility, bài 19.2 chương Training and Deploying TensorFlow at Scale. Hay còn gọi là bài kiểm tra SavedModel, bài inspect signature, lesson 19.2.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Lesson 19.2 — Inspect SavedModel Signatures. Kế thừa token
+   bài 5.x/8.x/9.x + Tutor Protocol CSS. Layout: 5 khối
+   Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Signature explorer": select signature
+   {serving_default} → hiển thị structured inputs/outputs,
+   TensorSpec breakdown, CLI equivalent; bảng signature
+   registry; interactive signature anatomy diagram; frame
+   First Principles + Socratic 9 tầng (protocol). */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 16px/1.6 "Be Vietnam Pro", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.wrap { max-width: 980px; margin: 0 auto; padding: 0 16px; }
+.band { padding: 28px 0; }
+.section { border-top: 1px solid var(--line); }
+
+/* ── Topbar ── */
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  padding: 12px 0;
+  position: sticky; top: 0; z-index: 20;
+  backdrop-filter: saturate(1.2) blur(6px);
+}
+.topbar .wrap { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+.tag {
+  font: 600 12px/1 "Space Grotesk", sans-serif;
+  letter-spacing: .04em; text-transform: uppercase;
+  color: var(--c0-ink); background: var(--grid);
+  padding: 6px 9px; border-radius: 999px;
+}
+.name { font-weight: 600; font-size: 14px; }
+.file.mono { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12px; color: var(--muted); margin-left: auto; }
+
+/* ── Hero ── */
+.hero { background: linear-gradient(180deg, var(--surface) 0%, var(--bg) 100%); padding: 44px 0 32px; }
+.hero h1 { font: 700 34px/1.15 "Space Grotesk", sans-serif; margin: 6px 0 10px; letter-spacing: -0.01em; }
+.hero .lead { color: var(--fg); font-size: 1.05rem; max-width: 720px; margin: 0; }
+.hero .lead em { color: var(--c0-ink); font-style: normal; font-weight: 600; }
+.eyebrow { font: 600 11px/1 "Space Grotesk", sans-serif; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 16px; }
+.chips li {
+  list-style: none; font-size: 12px; padding: 5px 10px;
+  border: 1px solid var(--line); border-radius: 999px; color: var(--muted);
+  background: var(--surface);
+}
+
+/* ── Block head ── */
+.block-head { display: flex; gap: 12px; align-items: baseline; margin-bottom: 10px; }
+.block-no {
+  font: 700 12px/1 "Space Grotesk", sans-serif;
+  color: var(--c0-ink); background: var(--grid);
+  width: 28px; height: 28px; border-radius: 8px;
+  display: grid; place-items: center;
+}
+
+h2 { font: 700 24px/1.25 "Space Grotesk", sans-serif; margin: 4px 0 10px; letter-spacing: -0.005em; }
+h3 { font: 600 17px/1.3 "Space Grotesk", sans-serif; margin: 22px 0 8px; }
+.intro.prose { color: var(--fg); font-size: 1rem; max-width: 760px; margin: 0 0 14px; }
+
+/* ── Easy box ── */
+.easybox {
+  background: var(--surface-2); border: 1px solid var(--line);
+  border-radius: 12px; padding: 16px 18px; margin: 14px 0 18px;
+}
+.easybox-h {
+  font: 600 13px/1 "Space Grotesk", sans-serif;
+  color: var(--c0-ink); margin-bottom: 8px;
+}
+.easybox p { margin: 4px 0; font-size: 0.95rem; }
+.easybox .plain { font-size: 0.85rem; color: var(--muted); margin-top: 10px; line-height: 1.55; }
+
+/* ── Frame (First Principles 4 rows) ── */
+.frame {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 12px; overflow: hidden; margin: 16px 0;
+  box-shadow: var(--shadow);
+}
+.frame-row {
+  display: grid; grid-template-columns: 200px 1fr;
+  border-bottom: 1px solid var(--line);
+}
+.frame-row:last-child { border-bottom: 0; }
+.frame-k {
+  font: 600 12px/1.4 "Space Grotesk", sans-serif;
+  letter-spacing: .04em; text-transform: uppercase;
+  color: var(--c0-ink); background: var(--grid);
+  padding: 12px 14px; border-right: 1px solid var(--line);
+}
+.frame-v { padding: 12px 14px; font-size: 0.95rem; }
+@media (max-width: 640px) {
+  .frame-row { grid-template-columns: 1fr; }
+  .frame-k { border-right: 0; border-bottom: 1px solid var(--line); }
+}
+
+/* ── Formula / variable boxes ── */
+.fx {
+  background: var(--surface-2); border-left: 3px solid var(--c0);
+  padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 10px 0;
+  font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 0.9rem;
+}
+.fx .lbl {
+  display: inline-block; font-family: "Space Grotesk", sans-serif;
+  font-weight: 600; color: var(--c0-ink); margin-right: 10px;
+  font-size: 0.8rem; letter-spacing: .04em; text-transform: uppercase;
+}
+ul.vars { list-style: none; padding: 0; margin: 10px 0; }
+ul.vars li {
+  padding: 6px 0 6px 18px; position: relative; font-size: 0.95rem;
+}
+ul.vars li::before {
+  content: ""; position: absolute; left: 0; top: 14px;
+  width: 8px; height: 8px; border-radius: 2px; background: var(--c0);
+}
+.defn {
+  border-left: 3px solid var(--c1); background: var(--surface-2);
+  padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 14px 0;
+  font-size: 0.95rem;
+}
+.muted { color: var(--muted); }
+.good { color: var(--success); font-weight: 600; }
+.bad { color: var(--danger); font-weight: 600; }
+.mono { font-family: "JetBrains Mono", ui-monospace, monospace; }
+
+/* ── Terminal / Snippet ── */
+.terminal, .snippet {
+  background: var(--term-bg); color: var(--term-fg);
+  border-radius: 10px; overflow: hidden; margin: 12px 0;
+  box-shadow: var(--shadow); position: relative;
+}
+.terminal header, .snippet header {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 14px; font: 600 12px/1 "Space Grotesk", sans-serif;
+  color: var(--term-muted); border-bottom: 1px solid rgba(255,255,255,0.06);
+  letter-spacing: .04em;
+}
+.dots { display: inline-flex; gap: 5px; }
+.dots i { width: 10px; height: 10px; border-radius: 50%; background: #3a4150; display: inline-block; }
+.dots i:nth-child(1) { background: #ff5f56; }
+.dots i:nth-child(2) { background: #ffbd2e; }
+.dots i:nth-child(3) { background: #27c93f; }
+.terminal pre, .snippet pre {
+  margin: 0; padding: 14px 16px; overflow-x: auto;
+  font: 13px/1.6 "JetBrains Mono", ui-monospace, monospace;
+}
+.terminal .dim { color: var(--term-muted); }
+.snippet .tok-k { color: #ff79c2; }
+.snippet .tok-n { color: #f1fa8c; }
+.snippet .tok-s { color: #a0e868; }
+.snippet .tok-c { color: #7d8797; font-style: italic; }
+.copy-btn {
+  position: absolute; top: 6px; right: 8px;
+  font: 600 11px/1 "Space Grotesk", sans-serif;
+  background: rgba(255,255,255,0.08); color: var(--term-fg);
+  border: 1px solid rgba(255,255,255,0.12); border-radius: 6px;
+  padding: 5px 9px; cursor: pointer;
+}
+.copy-btn:hover { background: rgba(255,255,255,0.15); }
+
+/* ── File list ── */
+ul.files { list-style: none; padding: 0; margin: 12px 0; }
+ul.files li {
+  display: grid; grid-template-columns: 280px 1fr; gap: 10px;
+  padding: 8px 0; border-bottom: 1px dashed var(--line); font-size: 0.93rem;
+}
+ul.files li span { color: var(--muted); }
+ul.files code { font-family: "JetBrains Mono", monospace; font-size: 0.88rem; color: var(--c0-ink); }
+
+/* ── Figure ── */
+.figure { margin: 18px 0; }
+.figure img { width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 6px; }
+
+/* ── Lab (experiment) ── */
+.lab { display: grid; grid-template-columns: 1fr; gap: 16px; margin-top: 14px; }
+.lab-plot {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 12px; padding: 16px; box-shadow: var(--shadow);
+  min-height: 300px;
+}
+.lab-plot canvas { width: 100%; height: auto; display: block; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 0.85rem; color: var(--muted); margin-top: 8px; }
+.legend .sw-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+.lab-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 720px) { .lab-controls { grid-template-columns: 1fr; } }
+.ctrl { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+.ctrl-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
+.ctrl-head label { font-weight: 600; font-size: 0.9rem; }
+.c-value { font: 600 13px/1 "JetBrains Mono", monospace; color: var(--c0-ink); }
+.ctrl-note { font-size: 0.85rem; color: var(--muted); margin: 10px 0 0; line-height: 1.5; }
+.readout { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+.readout h3 { margin: 0 0 8px; font-size: 15px; }
+.readout dl { display: grid; grid-template-columns: 140px 1fr; gap: 4px 10px; margin: 0; font-size: 0.9rem; }
+.readout dt { color: var(--muted); font-weight: 500; }
+.readout dd { margin: 0; font-family: "JetBrains Mono", monospace; }
+.readout .desc { font-size: 0.85rem; color: var(--muted); margin: 10px 0 0; line-height: 1.5; }
+
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 720px) { .grid2 { grid-template-columns: 1fr; } }
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin: 10px 0; border-radius: 10px; border: 1px solid var(--line); }
+table.preds { width: 100%; border-collapse: collapse; font-size: 0.9rem; background: var(--surface); }
+table.preds th, table.preds td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--line); }
+table.preds th { background: var(--surface-2); font: 600 12px/1 "Space Grotesk", sans-serif; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+table.preds td.num { font-family: "JetBrains Mono", monospace; text-align: right; }
+table.preds tr:last-child td { border-bottom: 0; }
+
+/* ── Cards (engineering) ── */
+.cards { list-style: none; padding: 0; margin: 14px 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+@media (max-width: 820px) { .cards { grid-template-columns: 1fr; } }
+.cards > li {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 12px; padding: 16px; box-shadow: var(--shadow);
+}
+.cards .k { font: 600 14px/1.2 "Space Grotesk", sans-serif; margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
+.cards .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.cards p { margin: 0; font-size: 0.9rem; color: var(--fg); line-height: 1.55; }
+.card {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 12px; padding: 16px; box-shadow: var(--shadow);
+}
+.card h3 { margin: 0 0 8px; font-size: 15px; }
+.card p { margin: 0; font-size: 0.9rem; line-height: 1.55; }
+
+/* ── Assessment ── */
+.progress-head { display: flex; align-items: center; gap: 12px; margin: 14px 0 8px; font-size: 0.9rem; }
+.plabel { font-weight: 600; }
+.pcount { font-family: "JetBrains Mono", monospace; color: var(--c0-ink); }
+.pbar {
+  flex: 1; height: 8px; background: var(--surface-2);
+  border-radius: 999px; overflow: hidden; border: 1px solid var(--line);
+}
+.pbar i { display: block; height: 100%; background: var(--c0); width: 0; transition: width .25s ease; }
+
+ul.tasklist { list-style: none; padding: 0; margin: 10px 0; }
+ul.tasklist li {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 8px 0; border-bottom: 1px dashed var(--line); font-size: 0.95rem;
+}
+ul.tasklist input[type=checkbox] { margin-top: 4px; accent-color: var(--c0); }
+
+.qbox { background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--c0); border-radius: 10px; padding: 14px 16px; margin: 12px 0; }
+.qbox .q { margin: 0 0 8px; font-size: 0.98rem; }
+.reveal-btn {
+  font: 600 12px/1 "Space Grotesk", sans-serif;
+  background: var(--grid); color: var(--c0-ink);
+  border: 1px solid var(--line); border-radius: 6px;
+  padding: 7px 12px; cursor: pointer;
+}
+.reveal-btn:hover { background: var(--c0); color: white; border-color: var(--c0); }
+.answer { margin-top: 10px; padding: 10px 12px; background: var(--surface-2); border-radius: 8px; font-size: 0.92rem; line-height: 1.55; }
+
+/* ── Socratic ── */
+.socratic { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+details.soc {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 10px; padding: 10px 14px;
+}
+details.soc[open] { border-color: var(--c0); }
+details.soc summary {
+  cursor: pointer; list-style: none; font-size: 0.95rem;
+  display: flex; align-items: center; gap: 10px;
+}
+details.soc summary::-webkit-details-marker { display: none; }
+.soc-tier {
+  font: 600 10px/1 "Space Grotesk", sans-serif;
+  letter-spacing: .08em; text-transform: uppercase;
+  background: var(--c0); color: white;
+  padding: 4px 7px; border-radius: 4px;
+}
+.soc-a { margin-top: 10px; padding: 10px 12px; background: var(--surface-2); border-radius: 8px; font-size: 0.9rem; line-height: 1.6; }
+
+/* ── Takeaways / Glossary ── */
+ul.takeaways { list-style: none; padding: 0; margin: 10px 0; }
+ul.takeaways li {
+  padding: 8px 0 8px 22px; position: relative; font-size: 0.95rem;
+  border-bottom: 1px dashed var(--line);
+}
+ul.takeaways li::before {
+  content: "✓"; position: absolute; left: 0; top: 8px;
+  color: var(--success); font-weight: 700;
+}
+dl.glossary { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0; }
+@media (max-width: 640px) { dl.glossary { grid-template-columns: 1fr; } }
+dl.glossary > div {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 10px; padding: 10px 12px;
+}
+dl.glossary dt { font: 600 14px/1.2 "JetBrains Mono", monospace; color: var(--c0-ink); margin-bottom: 4px; }
+dl.glossary dd { margin: 0; font-size: 0.88rem; color: var(--fg); line-height: 1.5; }
+
+/* ── Footer ── */
+.footer { background: var(--surface); border-top: 1px solid var(--line); padding: 18px 0; font-size: 0.85rem; color: var(--muted); }
+.footer .wrap { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+
+.js-error { color: var(--danger); font-size: 0.9rem; padding: 10px; background: rgba(214, 39, 40, 0.08); border-radius: 8px; }
+
+/* ── Signature anatomy diagram ── */
+.sig-anatomy {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 12px; padding: 20px; margin: 14px 0;
+  box-shadow: var(--shadow);
+}
+.sig-box {
+  display: grid; grid-template-columns: 1fr; gap: 12px;
+}
+.sig-row {
+  display: grid; grid-template-columns: 140px 1fr; gap: 12px;
+  align-items: center; padding: 10px 14px;
+  background: var(--surface-2); border-radius: 8px;
+  border-left: 3px solid var(--c0);
+}
+.sig-row.output { border-left-color: var(--c1); }
+.sig-label {
+  font: 600 12px/1 "Space Grotesk", sans-serif;
+  letter-spacing: .04em; text-transform: uppercase;
+  color: var(--c0-ink);
+}
+.sig-row.output .sig-label { color: var(--c1-ink); }
+.sig-detail {
+  font-family: "JetBrains Mono", monospace; font-size: 0.88rem;
+  color: var(--fg);
+}
+.sig-detail .type { color: var(--success); font-weight: 600; }
+.sig-detail .shape { color: var(--c1); }
+.sig-detail .name { color: var(--c0); }
+
+/* Protocol V2 additions */
+.v2-box {border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-top:14px;background:var(--surface-2)}
+.v2-box h4{margin:0 0 8px;font-size:0.95rem;color:var(--c1-ink)}
+.v2-box ul,.v2-box ol{margin:6px 0;padding-left:20px}
+.v2-box li{font-size:0.92rem;line-height:1.65;margin-bottom:4px}
+.v2-lvl{display:block;font-weight:600;color:var(--c0);font-size:0.9rem;margin-top:8px}
+.v2-diagram{background:var(--surface);border:1px dashed var(--line);border-radius:8px;padding:12px 14px;margin-top:12px;overflow-x:auto;font:12px/1.5 "JetBrains Mono",monospace;color:var(--fg);white-space:pre}
+.v2-mastery label{display:flex;gap:8px;align-items:flex-start;font-size:0.9rem;line-height:1.5;margin:5px 0;cursor:pointer}
+</style>
+
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 19.2</span>
+    <span class="name">Inspect SavedModel Signatures</span>
+    <span class="file mono">scripts/02_inspect_savedmodel.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 19 · Training and Deploying TensorFlow at Scale</span>
+    <h1>Inspect SavedModel Signatures</h1>
+    <p class="lead">
+      Sau khi export SavedModel từ lab 19.1, câu hỏi đầu tiên trước khi deploy:
+      <em>model này nhận gì, trả gì?</em> Bài này dùng
+      <code>tf.saved_model.load()</code> để mở SavedModel, liệt kê
+      <strong>signatures</strong> (đặc biệt là <code>serving_default</code>),
+      rồi đọc <strong>structured_input_signature</strong> và
+      <strong>structured_outputs</strong> — bản hợp đồng giữa model và client.
+    </p>
+    <ul class="chips">
+      <li>SavedModel format</li>
+      <li>serving_default signature</li>
+      <li>TensorSpec (shape, dtype)</li>
+      <li>structured_input_signature</li>
+      <li>structured_outputs</li>
+      <li>saved_model_cli</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>SavedModel và signature là gì?</h2>
+    <p class="intro prose">
+      Học theo Chapter 19 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần export SavedModel và deploy bằng TensorFlow Serving.
+    </p>
+
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> SavedModel giống một "hộp đen" đã đóng gói — signature là bản hướng dẫn sử dụng dán trên hộp, cho biết cần bỏ gì vào (inputs) và sẽ nhận gì ra (outputs).</p>
+<p><strong>Bài này học gì:</strong> Tìm hiểu SavedModel signature inspection — tại sao cần, hoạt động thế nào, khi nào dùng, khi nào không.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được cho người khác, tự chạy code, và biết khi nào áp dụng vào thực tế.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+SavedModel = mô hình đã đóng gói (format chuẩn của TensorFlow) ·
+signature = chữ ký / hợp đồng (khai báo inputs/outputs) ·
+TensorSpec = đặc tả tensor (shape + dtype) ·
+TF Serving = server phục vụ model (nhận request, trả prediction).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Sau khi train và export SavedModel (lab 19.1), bạn có thư mục <code>artifacts/models/mnist/1/</code> chứa <code>saved_model.pb</code> + <code>variables/</code>. Nhưng client (TF Serving, REST API, hay script khác) cần biết: <strong>model nhận tensor shape gì, dtype gì, tên gì?</strong> Không inspect → gửi sai format → lỗi runtime.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Inspect signature trước khi deploy = đọc hướng dẫn sử dụng trước khi dùng thiết bị. Biết đúng input shape/dtype → viết client đúng (REST JSON, gRPC proto, hay Python call). Biết output name → parse response đúng. Đây là bước <em>bắt buộc</em> trong MLOps pipeline.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Đọc code train để đoán, hoặc gửi thử rồi sửa lỗi. Không tái lập được, không biết model có nhiều signatures không (ví dụ: <code>serving_default</code> + custom signature), không biết output có phải dict hay single tensor.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Đọc code</em> không cho biết signature thực tế sau export (có thể khác do <code>@tf.function(input_signature=...)</code>). <em>Gửi thử</em> tốn thời gian, đặc biệt khi model lớn hoặc server remote. Cần tool inspect trực tiếp từ SavedModel.</span></div>
+    </div>
+
+    <div class="v2-box v2-goals">
+<h4>🎓 Mục tiêu bài học (§16.2)</h4>
+<ul>
+<li><strong>Hiểu</strong> SavedModel là gì vì sao mỗi model sau export lại cần một <em>signature</em> — bản hợp đồng khai báo <code>inputs</code>/<code>outputs</code> nằm trong <code>saved_model.pb</code> của thư mục <code>artifacts/models/mnist/1/</code>.</li>
+<li><strong>Giải thích được</strong> cấu trúc của một <code>TensorSpec</code> — shape <code>[None,28,28,1]</code> (batch × 28 × 28 × 1, dtype <code>tf.float32</code>, name <code>"inputs"</code>) và <code>[None,10]</code> — cùng ý nghĩa của <code>None</code> ở batch dimension.</li>
+<li><strong>Tự chạy/code được</strong> <code>tf.saved_model.load()</code> + <code>loaded.signatures</code> và đọc <code>structured_input_signature</code> / <code>structured_outputs</code> của signature <code>serving_default</code>, đối chiếu với CLI <code>saved_model_cli show --dir ... --all</code>.</li>
+<li><strong>Vận dụng vào</strong> quy trình MLOps: inspect signature ngay sau export (lab 19.1), trước khi viết client (lab 19.3) và trước khi deploy TF Serving (lab 19.4–19.6) để tránh lỗi input name mismatch hay normalize 2 lần.</li>
+</ul>
+</div>
+
+<div class="v2-box v2-levels">
+<h4>🧠 Ba cấp độ hiểu (§1.2)</h4>
+<span class="v2-lvl">Level 1 — ELI5:</span>
+SavedModel giống hộp thuốc đã đóng niêm phong; signature là tờ hướng dẫn dán trên nắp hộp, ghi rõ "bỏ vào 1 ảnh 28×28 đơn sắc, sẽ ra 10 số dự đoán". Không đọc tờ hướng dẫn mà bốc hộp dùng lung tung thì dễ dùng sai.
+<span class="v2-lvl">Level 2 — Kỹ thuật:</span>
+Signature là một <code>ConcreteFunction</code> có tên (mặc định <code>"serving_default"</code>) chứa hai phần: <code>structured_input_signature</code> — tuple <code>(args, kwargs)</code> với các <code>TensorSpec(shape, dtype, name)</code>; và <code>structured_outputs</code> — dict <code>{tên: TensorSpec}</code>. Bài này: kwargs <code>{"inputs": TensorSpec([None,28,28,1], float32)}</code> → dict <code>{"outputs": TensorSpec([None,10], float32)}</code>.
+<span class="v2-lvl">Level 3 — Engineering:</span>
+Inspect bằng Python API hay CLI là trade-off giữa automation (tích hợp CI/CD, test gate validate schema trước deploy) và tốc độ check tay trên server. <code>None</code> ở axis 0 cho phép batch inference từ 1 tới 100+ ảnh trên cùng 1 signature; model chứa <code>Rescaling(1/255)</code> bên trong nên client KHÔNG normalize — sai chỗ này là silent accuracy drop chứ không crash.
+</div>
+
+<div class="v2-box v2-math">
+<h4>🔢 Ví dụ số nhỏ — Math Intuition (§4)</h4>
+<p style="margin:0 0 6px;font-size:0.92rem">Chọn công thức <strong>Rescaling(1/255)</strong> của model — lý do client gửi ảnh raw <code>[0,255]</code> (Q6 trong bài).</p>
+<ol style="margin:6px 0;padding-left:20px">
+<li style="font-size:0.92rem;line-height:1.65">Pixel raw = <strong>128</strong> (giá trị uint8). Model tự chia: <code>128 × (1/255) = 0.502</code> → đầu vào layer CNN chuẩn hóa đúng.</li>
+<li style="font-size:0.92rem;line-height:1.65">Client lỡ normalize trước (chia 255): <code>128 / 255 = 0.502</code>. Model lại chia lần nữa: <code>0.502 / 255 = 0.00197 ≈ 0.002</code>.</li>
+<li style="font-size:0.92rem;line-height:1.65">Kết quả rơi vào khoảng <code>[0, 1/255] ≈ 0</code> — đúng bằng cảnh báo "normalize 2 lần → pixel values quá nhỏ, output sai" trong mục Bẫy thường gặp của bài này. Suy ra: gửi raw <code>[0,255]</code>, model tự chia 1 lần → giá trị về <code>[0,1]</code>.</li>
+</ol>
+</div>
+
+<pre class="v2-diagram">artifacts/models/mnist/1/  (saved_model.pb + variables/)
+        |
+  tf.saved_model.load(path)
+        |
+  loaded.signatures  ──────────►  ['serving_default']
+        |
+  fn.structured_input_signature
+        |   {"inputs": TensorSpec([None,28,28,1], float32)}
+  fn.structured_outputs
+        |   {"outputs": TensorSpec([None,10], float32)}
+        v
+  client (REST/gRPC/Python) gửi [batch,28,28,1] ──► nhận [batch,10]</pre>
+
+<h3 style="margin-top:26px">SavedModel format — cấu trúc thư mục</h3>
+    <div class="fx">
+      <span class="lbl">SavedModel = thư mục chuẩn</span>
+      saved_model.pb &nbsp;·&nbsp; variables/ &nbsp;·&nbsp; (optional) assets/
+    </div>
+    <ul class="vars">
+      <li><strong>saved_model.pb</strong>: lưu graph_def + metadata (signatures, tags)</li>
+      <li><strong>variables/</strong>: lưu weights (variables.data-00000-of-00001 + variables.index)</li>
+      <li><strong>assets/</strong>: file phụ (vocabulary, config) — model có thể đọc lúc load</li>
+      <li>Bài này: <code>artifacts/models/mnist/1/</code> — version 1 của model MNIST</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Signature — hợp đồng input/output</h3>
+    <div class="fx">
+      <span class="lbl">Signature = tên → (inputs spec, outputs spec)</span>
+      "serving_default" → ({"inputs": TensorSpec([None,28,28,1], float32)}, {"outputs": TensorSpec([None,10], float32)})
+    </div>
+    <ul class="vars">
+      <li><strong>serving_default</strong>: tên signature mặc định khi export bằng <code>tf.saved_model.save()</code> với <code>signatures={"serving_default": fn}</code></li>
+      <li><strong>TensorSpec</strong>: (shape, dtype, name) — shape có <code>None</code> nghĩa là batch dimension linh hoạt</li>
+      <li>Bài này: input <code>[None, 28, 28, 1]</code> float32 (batch × height × width × channels), output <code>[None, 10]</code> float32 (batch × 10 classes)</li>
+    </ul>
+
+    <h3 style="margin-top:26px">structured_input_signature vs structured_outputs</h3>
+    <div class="fx">
+      <span class="lbl">Python API để đọc signature</span>
+      fn.structured_input_signature → (args, kwargs) của TensorSpec ·
+      fn.structured_outputs → dict {name: TensorSpec}
+    </div>
+    <ul class="vars">
+      <li><strong>structured_input_signature</strong>: tuple (args_tuple, kwargs_dict) — cho biết input là positional args hay keyword args</li>
+      <li><strong>structured_outputs</strong>: dict mapping tên output → TensorSpec — client dùng tên này để parse response</li>
+      <li>Bài này: input là kwargs <code>{"inputs": ...}</code>, output là <code>{"outputs": ...}</code> — khớp với hàm <code>serving_default(inputs)</code> trong lab 19.1</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> Luôn inspect signature trước khi viết client.
+      Dùng <code>tf.saved_model.load()</code> trong Python hoặc
+      <code>saved_model_cli show --dir ... --all</code> trong CLI.
+      Nếu signature khác với kỳ vọng (ví dụ: input shape sai),
+      kiểm tra lại code export (lab 19.1) — thường do thiếu <code>@tf.function(input_signature=...)</code>.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — mọi số
+      trong trang này được <code>scripts/02_inspect_savedmodel.py</code> sinh ra.
+      Browser chỉ render kết quả expected output (từ script docs).
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter19_training_deploying_tensorflow_at_scale_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python scripts/01_train_and_export_savedmodel.py   <span class="dim"># tạo SavedModel trước</span>
+python scripts/02_inspect_savedmodel.py --version 1 <span class="dim"># inspect signature</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_19_2.html</code><span>Trang bạn đang đọc — signature explorer</span></li>
+      <li><code>scripts/02_inspect_savedmodel.py</code><span>Script inspect signature (29 dòng)</span></li>
+      <li><code>scripts/01_train_and_export_savedmodel.py</code><span>Script train + export (lab trước)</span></li>
+      <li><code>scripts/03_native_savedmodel_predict.py</code><span>Script gọi signature (lab sau)</span></li>
+      <li><code>artifacts/models/mnist/1/</code><span>SavedModel thư mục (saved_model.pb + variables/)</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Inspect script — đọc signature từ SavedModel</h3>
+    <div class="snippet">
+      <header>scripts/02_inspect_savedmodel.py · main() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">main</span>():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(<span class="tok-s">"--model-name"</span>, default=<span class="tok-s">"mnist"</span>)
+    parser.add_argument(<span class="tok-s">"--version"</span>, default=<span class="tok-s">"1"</span>)
+    args = parser.parse_args()
+    tf = require_tensorflow()
+    path = MODELS_DIR / args.model_name / args.version
+    <span class="tok-k">if not</span> (path / <span class="tok-s">"saved_model.pb"</span>).exists():
+        <span class="tok-k">raise</span> SystemExit(<span class="tok-s">f"SavedModel not found: {path}. Run lab 01 first."</span>)
+    loaded = tf.saved_model.load(<span class="tok-n">str</span>(path))
+    print(<span class="tok-s">"Path:"</span>, path)
+    print(<span class="tok-s">"Available signatures:"</span>, <span class="tok-n">list</span>(loaded.signatures.keys()))
+    <span class="tok-k">for</span> name, fn <span class="tok-k">in</span> loaded.signatures.items():
+        print(<span class="tok-s">f"\nSignature: {name}"</span>)
+        print(<span class="tok-s">"Structured inputs:"</span>, fn.structured_input_signature)
+        print(<span class="tok-s">"Structured outputs:"</span>, fn.structured_outputs)
+    print(<span class="tok-s">"\nCLI equivalent:"</span>)
+    print(<span class="tok-s">f"saved_model_cli show --dir '{path}' --all"</span>)</pre>
+      <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+        Script load SavedModel, duyệt qua <code>loaded.signatures</code> (dict),
+        in tên signature + structured inputs/outputs. Đơn giản nhưng đủ thông tin.
+      </p>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python scripts/02_inspect_savedmodel.py · expected output (from script docs)</header>
+<pre>Path: /home/kronosss2002/Desktop/AIBook/chapter19_training_deploying_tensorflow_at_scale_code/artifacts/models/mnist/1
+Available signatures: ['serving_default']
+
+Signature: serving_default
+Structured inputs: ((), {'inputs': TensorSpec(shape=(None, 28, 28, 1), dtype=tf.float32, name='inputs')})
+Structured outputs: {'outputs': TensorSpec(shape=(None, 10), dtype=tf.float32, name='outputs')}
+
+CLI equivalent:
+saved_model_cli show --dir '/home/kronosss2002/Desktop/AIBook/chapter19_training_deploying_tensorflow_at_scale_code/artifacts/models/mnist/1' --all</pre>
+    </div>
+
+    <h3 style="margin-top:26px">Đọc output — phân tích TensorSpec</h3>
+    <div class="sig-anatomy">
+      <h3 style="margin-top:0">Signature anatomy — serving_default</h3>
+      <div class="sig-box">
+        <div class="sig-row">
+          <div class="sig-label">Input name</div>
+          <div class="sig-detail"><span class="name">"inputs"</span></div>
+        </div>
+        <div class="sig-row">
+          <div class="sig-label">Input shape</div>
+          <div class="sig-detail"><span class="shape">[None, 28, 28, 1]</span> — batch × height × width × channels</div>
+        </div>
+        <div class="sig-row">
+          <div class="sig-label">Input dtype</div>
+          <div class="sig-detail"><span class="type">tf.float32</span> — ảnh float32 trong khoảng 0–255 (model có Rescaling bên trong)</div>
+        </div>
+        <div class="sig-row output">
+          <div class="sig-label">Output name</div>
+          <div class="sig-detail"><span class="name">"outputs"</span></div>
+        </div>
+        <div class="sig-row output">
+          <div class="sig-label">Output shape</div>
+          <div class="sig-detail"><span class="shape">[None, 10]</span> — batch × 10 classes (MNIST có 10 chữ số 0–9)</div>
+        </div>
+        <div class="sig-row output">
+          <div class="sig-label">Output dtype</div>
+          <div class="sig-detail"><span class="type">tf.float32</span> — probability distribution (softmax output)</div>
+        </div>
+      </div>
+    </div>
+
+    <p class="muted" style="font-size:0.9rem;margin-top:14px">
+      <strong>Điểm quan trọng:</strong> Input shape có <code>None</code> ở dimension 0 → batch size linh hoạt
+      (client gửi 1 ảnh hay 100 ảnh đều được). Model có <code>Rescaling(1/255)</code> bên trong
+      (xem lab 19.1) → client gửi ảnh raw pixel [0, 255], không cần normalize trước.
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Signature explorer — khám phá cấu trúc signature</h2>
+    <p class="intro prose">
+      Lab dùng data precomputed từ script docs (MNIST model v1).
+      Chọn signature để xem structured inputs/outputs, phân tích TensorSpec,
+      xem CLI equivalent. Chuyển tab để xem bảng signature registry
+      và so sánh Python API vs CLI.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="sigCanvas" width="800" height="400" aria-label="Signature anatomy diagram"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Inputs</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Outputs</span>
+        <span class="mono" id="canvasNote">Select signature to explore</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="sigSelect">Signature name</label>
+            <span class="c-value" id="sigLabel">serving_default</span>
+          </div>
+          <select id="sigSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="serving_default" selected>serving_default</option>
+          </select>
+          <p class="ctrl-note">
+            Model MNIST chỉ có 1 signature: <strong>serving_default</strong>.
+            Đây là signature mặc định khi export bằng <code>tf.saved_model.save()</code>
+            với <code>signatures={"serving_default": fn}</code>.
+            Nếu model có nhiều signatures (ví dụ: custom signature cho preprocessing),
+            chúng sẽ xuất hiện trong dropdown này.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Signature details</h3>
+          <dl>
+            <dt>Input name</dt><dd id="valInputName">—</dd>
+            <dt>Input shape</dt><dd id="valInputShape">—</dd>
+            <dt>Input dtype</dt><dd id="valInputDtype">—</dd>
+            <dt>Output name</dt><dd id="valOutputName">—</dd>
+            <dt>Output shape</dt><dd id="valOutputShape">—</dd>
+            <dt>Output dtype</dt><dd id="valOutputDtype">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · Signature registry</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Signature name</th><th>Input spec</th><th>Output spec</th><th>CLI command</th></tr>
+        </thead>
+        <tbody id="registry-tbody">
+          <tr><td colspan="4" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 2 · Python API vs CLI</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Method</th><th>Command / Code</th><th>Output format</th><th>When to use</th></tr>
+        </thead>
+        <tbody id="method-tbody">
+          <tr><td colspan="4" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Bảng 1 (registry)</strong>: Model MNIST có 1 signature <code>serving_default</code>.
+      Input: <code>[None, 28, 28, 1]</code> float32 (ảnh grayscale 28×28, batch linh hoạt).
+      Output: <code>[None, 10]</code> float32 (10 class probabilities). CLI command: <code>saved_model_cli show --dir ... --all</code>.</li>
+      <li><strong>Bảng 2 (Python vs CLI)</strong>: Python API (<code>tf.saved_model.load()</code>) cho phép truy cập programmatically
+      (dùng trong script, pipeline). CLI (<code>saved_model_cli</code>) nhanh để kiểm tra thủ công, debug.
+      Cả hai cho cùng thông tin — chọn theo workflow.</li>
+      <li><strong>None trong shape</strong> = batch dimension linh hoạt. Client gửi 1 ảnh hay 100 ảnh đều được.
+      Model có <code>Rescaling(1/255)</code> bên trong → gửi ảnh raw [0, 255], không cần normalize.</li>
+    </ul>
+
+    <div class="grid2" style="margin-top:16px">
+      <div class="card">
+        <h3 style="margin-top:0">Tại sao inspect trước khi deploy?</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Biết input format</strong>: shape, dtype, name → viết client đúng;
+          (2) <strong>Biết output format</strong>: tên output, shape → parse response đúng;
+          (3) <strong>Phát hiện lỗi export</strong>: nếu signature khác kỳ vọng, kiểm tra lại code export;
+          (4) <strong>Documentation</strong>: lưu signature spec cho team, cho API docs.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Common pitfalls</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên <code>@tf.function(input_signature=...)</code></strong> → signature không rõ ràng, TF tự đoán;
+          (2) <strong>Input name khác</strong>: client gửi <code>"input"</code> nhưng model nhận <code>"inputs"</code> → lỗi;
+          (3) <strong>Normalize 2 lần</strong>: model có Rescaling bên trong, client cũng normalize → output sai;
+          (4) <strong>Batch dimension</strong>: gửi tensor 3D <code>[28,28,1]</code> thay vì 4D <code>[1,28,28,1]</code> → lỗi shape.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Inspect signature trong MLOps pipeline</h2>
+    <p class="intro prose">
+      Inspect signature là bước bắt buộc trước khi deploy model lên TF Serving,
+      Vertex AI Endpoint, hay bất kỳ inference server nào.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào inspect</div>
+        <p>(1) Sau khi export SavedModel (lab 19.1); (2) Trước khi viết client (lab 19.3); (3) Trước khi deploy lên TF Serving (lab 19.4–19.6); (4) Khi debug lỗi "input shape mismatch" hoặc "signature not found"; (5) Khi nhận model từ người khác, không rõ cấu trúc.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Tools để inspect</div>
+        <p><strong>Python</strong>: <code>tf.saved_model.load()</code> + <code>loaded.signatures</code> — programmatically, dùng trong script/pipeline. <strong>CLI</strong>: <code>saved_model_cli show --dir ... --all</code> — nhanh, không cần viết code. <strong>TensorBoard</strong>: <code>tensorboard --logdir ...</code> — visualize graph (nhưng không show signature chi tiết).</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Luôn dùng <code>@tf.function(input_signature=...)</code> khi export → signature rõ ràng; (2) Đặt tên input/output có ý nghĩa (<code>"inputs"</code>, <code>"outputs"</code> thay vì <code>"x"</code>, <code>"y"</code>); (3) Lưu signature spec vào documentation (README, API docs); (4) Test signature bằng script nhỏ (lab 19.3) trước khi deploy; (5) Version signature cùng với model version.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Không inspect trước</strong> → gửi sai format, lỗi runtime, mất thời gian debug;
+          (2) <strong>Input name mismatch</strong>: client gửi <code>{"input": ...}</code> nhưng model nhận <code>{"inputs": ...}</code> → TF Serving báo lỗi;
+          (3) <strong>Normalize 2 lần</strong>: model có Rescaling, client cũng normalize → pixel values quá nhỏ, output sai;
+          (4) <strong>Quên batch dimension</strong>: gửi <code>[28,28,1]</code> thay vì <code>[1,28,28,1]</code> → shape mismatch;
+          (5) <strong>Không test trên small batch</strong> → deploy lên production mới phát hiện lỗi, rollback tốn kém.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Liên hệ với các lab khác</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>Lab 19.1</strong> (train + export): tạo SavedModel với <code>serving_default</code> signature.
+          <strong>Lab 19.2</strong> (bài này): inspect signature để biết input/output format.
+          <strong>Lab 19.3</strong> (native predict): gọi signature trực tiếp trong Python (không qua TF Serving).
+          <strong>Lab 19.5–19.6</strong> (TF Serving REST/gRPC client): gửi request đúng format nhờ đã inspect.
+          <strong>Lab 19.7</strong> (version rollout): khi deploy version mới, inspect lại signature (có thể thay đổi).
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và chạy imports (venv + pip install tensorflow)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy lab 19.1 để tạo SavedModel (nếu chưa có)</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Chạy script 02_inspect_savedmodel.py — xem output</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Mở Interactive HTML — chọn signature, xem readouts</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Xem 2 bảng — signature registry + Python vs CLI</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> SavedModel format gồm những gì? Signature nằm ở đâu?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>SavedModel</strong> = thư mục chứa <code>saved_model.pb</code> (graph_def + metadata) + <code>variables/</code> (weights) + (optional) <code>assets/</code> (file phụ).
+        <strong>Signature</strong> nằm trong metadata của <code>saved_model.pb</code>, truy cập bằng <code>loaded.signatures</code> (dict) sau khi load.
+        Mỗi signature là một ConcreteFunction có tên (ví dụ: <code>"serving_default"</code>), chứa input/output specs.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> TensorSpec là gì? Vì sao shape có <code>None</code>?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <strong>TensorSpec</strong> = đặc tả tensor: (shape, dtype, name). Ví dụ: <code>TensorSpec(shape=(None, 28, 28, 1), dtype=tf.float32, name='inputs')</code>.
+        <strong>None trong shape</strong> = batch dimension linh hoạt — client gửi 1 ảnh hay 100 ảnh đều được.
+        Nếu shape cố định (ví dụ: <code>(1, 28, 28, 1)</code>), chỉ gửi được đúng 1 ảnh mỗi lần → không efficient cho batch inference.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> <code>structured_input_signature</code> và <code>structured_outputs</code> khác nhau thế nào?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>structured_input_signature</strong>: tuple <code>(args_tuple, kwargs_dict)</code> — cho biết input là positional args hay keyword args.
+        Bài này: <code>((), {'inputs': TensorSpec(...)})</code> — input là kwargs với tên <code>"inputs"</code>.
+        <strong>structured_outputs</strong>: dict <code>{name: TensorSpec}</code> — mapping tên output → spec.
+        Bài này: <code>{'outputs': TensorSpec(...)}</code> — output tên <code>"outputs"</code>.
+        Client dùng tên này để gửi request (input) và parse response (output).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Vì sao cần inspect signature trước khi viết client?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        (1) <strong>Biết input format</strong>: shape, dtype, name → gửi đúng tensor (ví dụ: <code>[None,28,28,1]</code> float32, tên <code>"inputs"</code>);
+        (2) <strong>Biết output format</strong>: tên output, shape → parse response đúng (ví dụ: <code>result["outputs"]</code>);
+        (3) <strong>Phát hiện lỗi export</strong>: nếu signature khác kỳ vọng (ví dụ: input shape <code>[None,32,32,3]</code> thay vì <code>[None,28,28,1]</code>), kiểm tra lại code export;
+        (4) <strong>Documentation</strong>: lưu signature spec cho team, cho API docs → tránh confusion khi nhiều người dùng chung model.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Python API (<code>tf.saved_model.load()</code>) và CLI (<code>saved_model_cli</code>) khác nhau thế nào? Khi nào dùng cái nào?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <strong>Python API</strong>: <code>loaded = tf.saved_model.load(path); loaded.signatures</code> — programmatically, dùng trong script, pipeline, automation.
+        Cho phép truy cập signature object, gọi trực tiếp (lab 19.3), tích hợp vào workflow.
+        <strong>CLI</strong>: <code>saved_model_cli show --dir ... --all</code> — nhanh, không cần viết code, dùng để kiểm tra thủ công, debug.
+        <strong>Khi nào dùng</strong>: Python khi cần automation (CI/CD pipeline, test suite); CLI khi cần quick check (debug, verify sau export).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Vì sao model MNIST có <code>Rescaling(1/255)</code> bên trong? Ảnh hưởng gì đến client?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>Rescaling bên trong</strong>: model có layer <code>Rescaling(1/255)</code> ở đầu (xem lab 19.1, <code>build_mnist_model()</code>) → tự động chia pixel values cho 255.
+        <strong>Ảnh hưởng đến client</strong>: client gửi ảnh raw pixel trong khoảng <code>[0, 255]</code> (uint8 hoặc float32), KHÔNG cần normalize trước.
+        Nếu client cũng normalize (chia cho 255) → pixel values trở thành <code>[0, 1/255]</code> ≈ 0 → model dự đoán sai.
+        Đây là lý do vì sao cần inspect signature + đọc code export để biết preprocessing.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao SavedModel cần signature?</summary>
+      <div class="soc-a">Signature = <strong>hợp đồng</strong> giữa model và client. Không có signature, client không biết model nhận gì, trả gì → phải đoán, gửi thử, sửa lỗi. Signature cung cấp metadata chuẩn hóa (input/output names, shapes, dtypes) → client viết code đúng ngay lần đầu. TF Serving dùng signature để route request đến đúng hàm. Nếu model có nhiều signatures (ví dụ: <code>"preprocess"</code>, <code>"predict"</code>, <code>"postprocess"</code>), client chọn signature cần gọi.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của <code>structured_input_signature</code> là gì?</summary>
+      <div class="soc-a">Tuple <code>(args_tuple, kwargs_dict)</code> — cho biết signature nhận positional args hay keyword args. Bài này: <code>((), {'inputs': TensorSpec(...)})</code> — args_tuple rỗng, kwargs_dict có key <code>"inputs"</code>. Với signature một input này, client gọi <code>fn(inputs=...)</code> (keyword) hay <code>fn(tensor)</code> (positional) đều được — TF gán positional arg vào input duy nhất. Điều này khớp với hàm <code>serving_default(inputs)</code> trong lab 19.1 — input tên <code>"inputs"</code>. Nếu hàm là <code>serving_default(x, y)</code> thì sau khi load signature là <code>((), {'x': ..., 'y': ...})</code> — kwargs_dict với 2 key, không phải 2 positional args.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao biết model có preprocessing bên trong?</summary>
+      <div class="soc-a">(1) <strong>Inspect signature</strong>: nếu input dtype là float32 nhưng shape là <code>[None,28,28,1]</code> (ảnh), có thể model có Rescaling; (2) <strong>Đọc code export</strong>: xem <code>build_mnist_model()</code> trong lab 19.1 — có <code>Rescaling(1/255)</code>; (3) <strong>Test với small batch</strong>: gửi ảnh raw [0,255] và ảnh normalized [0,1], so sánh output — nếu khác nhau, model có preprocessing; (4) <strong>Documentation</strong>: người export nên ghi rõ preprocessing trong README. Bài này: README lab 19.1 ghi "Preprocessing <code>Rescaling(1/255)</code> đã được đặt bên trong model".</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu signature khác với kỳ vọng (ví dụ: input shape <code>[None,32,32,3]</code> thay vì <code>[None,28,28,1]</code>)?</summary>
+      <div class="soc-a">(1) <strong>Kiểm tra code export</strong>: xem <code>@tf.function(input_signature=...)</code> — có thể đã set sai shape; (2) <strong>Kiểm tra model architecture</strong>: model có thể được train cho input khác (ví dụ: CIFAR-10 <code>[32,32,3]</code> thay vì MNIST <code>[28,28,1]</code>); (3) <strong>Re-export</strong>: nếu code đúng nhưng signature sai, export lại với đúng input_signature; (4) <strong>Resize input</strong>: nếu không thể re-export, client resize ảnh trước khi gửi (nhưng có thể giảm accuracy). <strong>Best practice</strong>: luôn inspect trước khi deploy, test trên small batch trước khi scale up.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Python API vs CLI — đánh đổi gì?</summary>
+      <div class="soc-a"><strong>Python API</strong>: programmatically, tích hợp được vào pipeline, automation, test suite. Nhưng cần viết code, cần môi trường Python + TensorFlow. <strong>CLI</strong>: nhanh, không cần viết code, dùng được trên server không có Python. Nhưng không programmatically được, output dạng text khó parse. <strong>Chọn</strong>: Python khi cần automation (CI/CD, test); CLI khi cần quick check (debug, verify). Trong production pipeline, dùng Python API để validate signature trước khi deploy.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Inspect signature có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) <strong>SavedModel không tồn tại</strong>: script báo "SavedModel not found" → chạy lab 19.1 trước; (2) <strong>Signature rỗng</strong>: model export không có <code>@tf.function(input_signature=...)</code> → <code>loaded.signatures</code> có thể rỗng hoặc không rõ ràng; (3) <strong>Version sai</strong>: inspect version 1 nhưng client gọi version 2 → signature khác; (4) <strong>Model corrupted</strong>: <code>saved_model.pb</code> hỏng → load thất bại; (5) <strong>TensorFlow version mismatch</strong>: model export bằng TF 2.15, inspect bằng TF 2.10 → có thể không tương thích. <strong>Fix</strong>: kiểm tra path, version, TensorFlow version; re-export nếu cần.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết signature "đúng"?</summary>
+      <div class="soc-a">(1) <strong>So với code export</strong>: input/output spec trong signature phải khớp với <code>@tf.function(input_signature=...)</code> trong code export; (2) <strong>Test trên small batch</strong>: gửi tensor đúng shape/dtype, kiểm tra output có hợp lý không (ví dụ: MNIST output shape <code>[batch,10]</code>, sum ≈ 1.0); (3) <strong>So với documentation</strong>: nếu có README/API docs, signature phải khớp; (4) <strong>Compare với model khác</strong>: nếu có model tương tự (cùng architecture, cùng data), signature phải tương đương. Bài này: signature khớp với code export (lab 19.1), test trên small batch (lab 19.3) cho output hợp lý.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ inspect signature với các lab còn lại của chương 19?</summary>
+      <div class="soc-a"><strong>Lab 19.1</strong> (train + export): tạo SavedModel với <code>serving_default</code> signature — bài này inspect signature đó. <strong>Lab 19.3</strong> (native predict): gọi signature trực tiếp trong Python — cần biết input/output name từ inspect. <strong>Lab 19.4–19.6</strong> (TF Serving REST/gRPC): gửi request đúng format nhờ đã inspect signature. <strong>Lab 19.7</strong> (version rollout): khi deploy version mới, inspect lại signature (có thể thay đổi nếu model architecture khác). <strong>Lab 19.8–19.9</strong> (TFLite): TFLite cũng có signature, inspect bằng <code>tflite.get_signature_list()</code>.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng inspect signature vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>MLOps pipeline</strong>: sau khi train + export, tự động inspect signature, lưu vào metadata store (MLflow, Vertex AI Model Registry); (2) <strong>API documentation</strong>: sinh API docs tự động từ signature (input/output schema); (3) <strong>Client SDK</strong>: sinh client code (Python, Java, JS) từ signature spec; (4) <strong>Validation</strong>: trước khi deploy, validate signature với expected schema (CI/CD gate); (5) <strong>Debugging</strong>: khi client báo lỗi "input shape mismatch", inspect signature để xác nhận shape đúng. <strong>Trong production</strong>: inspect signature là bước bắt buộc trong deployment checklist.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> trong thư mục <code>chapter19_training_deploying_tensorflow_at_scale_code</code>:
+        (1) Chạy lab 19.1 để tạo SavedModel (nếu chưa có);
+        (2) Chạy lab 19.2 (bài này) để inspect signature;
+        (3) Viết script nhỏ: load SavedModel, in signature, verify input/output shape khớp với kỳ vọng;
+        (4) (Khám phá) Export model với custom signature (khác <code>"serving_default"</code>), inspect lại — signature name thay đổi thế nào?
+      </p>
+    </div>
+
+    <div class="v2-box v2-exercises">
+<h4>📝 Bài tập vận dụng (§12 C–G)</h4>
+<ul>
+<li><strong>C. Numerical:</strong> Model MNIST v1 nhận <code>[None,28,28,1]</code> float32, trả <code>[None,10]</code> float32. Tính: (a) số phần tử của 1 ảnh đầu vào; (b) kích thước byte của 1 batch gồm 32 ảnh (float32 = 4 bytes); (c) nếu client gửi tensor 3D <code>[28,28,1]</code> thay vì 4D <code>[1,28,28,1]</code>, sai lệch shape là bao nhiêu chiều?</li>
+<li><strong>D. Coding:</strong> Viết script Python: load <code>artifacts/models/mnist/1/</code>, in <code>list(loaded.signatures.keys())</code>, in <code>structured_input_signature</code> và <code>structured_outputs</code> của <code>serving_default</code>, rồi assert input name == <code>"inputs"</code> và output shape[-1] == 10. Chạy và đối chiếu với expected output trong bài.</li>
+<li><strong>E. Debugging:</strong> Client gửi <code>{"input": tensor_1_28_28_1}</code> (thiếu chữ "s") và đã chia pixel cho 255 trước khi gửi. TF Serving trả lỗi key không khớp, nếu sửa key nhưng giữ cách normalize thì output vẫn sai. Tìm 2 root cause và cách fix từng cái.</li>
+<li><strong>F. Real-world:</strong> Bạn nhận SavedModel mới từ đồng nghiệp, định deploy lên TF Serving. Lên checklist 4 bước inspect (Python API + CLI) trước khi viết REST client, giải thích vì sao từng bước cần thiết và bước nào phát hiện lỗi <code>@tf.function(input_signature=...)</code> bị thiếu.</li>
+<li><strong>G. Teach-back:</strong> Giải thích lại cho một bạn chưa biết TensorFlow: (1) signature là gì và nằm ở đâu trong <code>artifacts/models/mnist/1/</code>; (2) ý nghĩa <code>None</code> trong <code>[None,28,28,1]</code>; (3) vì sao model có <code>Rescaling(1/255)</code> bên trong lại bắt client gửi ảnh raw <code>[0,255]</code>.</li>
+</ul>
+</div>
+
+<div class="v2-box v2-mastery">
+<h4>🎯 Mức độ thành thạo L0–L4 (§17)</h4>
+<label><input type="checkbox"> <span><strong>L0 Unfamiliar</strong> — chưa phân biệt được SavedModel, signature và TensorSpec; chưa chỉ ra signature nằm trong metadata của <code>saved_model.pb</code>.</span></label>
+<label><input type="checkbox"> <span><strong>L1 Recognition</strong> — nhận diện được signature <code>serving_default</code> và đọc được input <code>[None,28,28,1]</code> / output <code>[None,10]</code> khi thấy output của script 02.</span></label>
+<label><input type="checkbox"> <span><strong>L2 Understanding</strong> — giải thích được bằng lời ý nghĩa của <code>None</code>, của <code>structured_input_signature</code> vs <code>structured_outputs</code>, và vì sao không normalize 2 lần.</span></label>
+<label><input type="checkbox"> <span><strong>L3 Application</strong> — tự chạy <code>tf.saved_model.load()</code> và <code>saved_model_cli show --dir ... --all</code>, assert được spec khớp kỳ vọng của client sắp viết.</span></label>
+<label><input type="checkbox"> <span><strong>L4 Transfer</strong> — áp dụng inspect vào model CIFAR-10 hay version 2 (lab 19.7), phát hiện signature đổi shape/name, tự debug lỗi input mismatch và viết validation gate CI/CD.</span></label>
+</div>
+
+<div class="v2-box v2-reflect">
+<h4>🪞 Tự phản tư (§16.10)</h4>
+<ol>
+<li>Điều gì về inspect SavedModel signature bạn hiểu rõ nhất sau bài này (kèm một ví dụ cụ thể, ví dụ tự giải thích được <code>[None,10]</code>)?</li>
+<li>Điều nào còn mơ hồ — hoặc bạn chỉ nhớ tên (ví dụ <code>structured_input_signature</code>) nhưng chưa thực sự hình dung được tuple <code>(args, kwargs)</code> trả về gì?</li>
+<li>Sai lầm nào bạn vừa mắc khi làm bài tập (nếu có) — và lần sau bạn sẽ tiếp cận khác thế nào (ví dụ: luôn check <code>loaded.signatures</code> trước khi viết client)?</li>
+</ol>
+</div>
+
+<h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>SavedModel = hộp đen</strong> — chứa graph + weights + metadata (signatures). Signature = hợp đồng input/output.</li>
+      <li><strong>TensorSpec</strong> — (shape, dtype, name). <code>None</code> trong shape = batch dimension linh hoạt.</li>
+      <li><strong>structured_input_signature</strong> — tuple (args, kwargs) cho biết input là positional hay keyword args.</li>
+      <li><strong>structured_outputs</strong> — dict {name: TensorSpec} cho biết output names và specs.</li>
+      <li><strong>Inspect trước khi deploy</strong> — biết input format → viết client đúng; biết output format → parse response đúng.</li>
+      <li><strong>Python API vs CLI</strong> — Python cho automation, CLI cho quick check. Cả hai cho cùng thông tin.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>SavedModel</dt><dd>Format chuẩn của TensorFlow: thư mục chứa saved_model.pb + variables/ + (optional) assets/.</dd></div>
+      <div><dt>signature</dt><dd>ConcreteFunction có tên, chứa input/output specs. Mặc định: "serving_default".</dd></div>
+      <div><dt>TensorSpec</dt><dd>(shape, dtype, name) — đặc tả tensor. None trong shape = batch linh hoạt.</dd></div>
+      <div><dt>structured_input_signature</dt><dd>Tuple (args, kwargs) — cho biết input là positional hay keyword args.</dd></div>
+      <div><dt>structured_outputs</dt><dd>Dict {name: TensorSpec} — mapping tên output → spec.</dd></div>
+      <div><dt>saved_model_cli</dt><dd>CLI tool để inspect SavedModel: <code>saved_model_cli show --dir ... --all</code>.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 19 · Lesson 19.2 — Inspect SavedModel Signatures</span>
+    <span class="mono">MNIST v1 · serving_default · [None,28,28,1] → [None,10]</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Signature explorer: anatomy diagram, select signature ══ */
+(() => {
+  const SIGNATURES = {
+    serving_default: {
+      input_name: "inputs",
+      input_shape: "[None, 28, 28, 1]",
+      input_dtype: "tf.float32",
+      output_name: "outputs",
+      output_shape: "[None, 10]",
+      output_dtype: "tf.float32",
+      cli_cmd: "saved_model_cli show --dir 'artifacts/models/mnist/1' --all"
+    }
+  };
+
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  /* ── Canvas: signature anatomy diagram ── */
+  function draw(sigKey) {
+    const c = $("sigCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height, pad = 50;
+    ctx.clearRect(0, 0, W, H);
+
+    const sig = SIGNATURES[sigKey];
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const inputCol = cssVar("--c0") || "#1f77b4";
+    const outputCol = cssVar("--c1") || "#ff7f0e";
+    const surfaceCol = cssVar("--surface") || "#fff";
+
+    /* title */
+    ctx.fillStyle = mutedCol; ctx.font = "bold 14px system-ui"; ctx.textAlign = "left";
+    ctx.fillText(`Signature: ${sigKey}`, pad, 30);
+
+    /* input box */
+    const inputX = pad, inputY = 80, inputW = 280, inputH = 100;
+    ctx.fillStyle = inputCol; ctx.globalAlpha = 0.1;
+    ctx.fillRect(inputX, inputY, inputW, inputH);
+    ctx.globalAlpha = 1.0; ctx.strokeStyle = inputCol; ctx.lineWidth = 2;
+    ctx.strokeRect(inputX, inputY, inputW, inputH);
+
+    ctx.fillStyle = inputCol; ctx.font = "bold 13px system-ui"; ctx.textAlign = "left";
+    ctx.fillText("INPUT", inputX + 10, inputY + 20);
+    ctx.font = "12px 'JetBrains Mono', monospace"; ctx.fillStyle = mutedCol;
+    ctx.fillText(`name: "${sig.input_name}"`, inputX + 10, inputY + 42);
+    ctx.fillText(`shape: ${sig.input_shape}`, inputX + 10, inputY + 60);
+    ctx.fillText(`dtype: ${sig.input_dtype}`, inputX + 10, inputY + 78);
+
+    /* arrow */
+    const arrowY = inputY + inputH / 2;
+    ctx.strokeStyle = mutedCol; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(inputX + inputW + 10, arrowY); ctx.lineTo(W - pad - 290, arrowY); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(W - pad - 290, arrowY); ctx.lineTo(W - pad - 300, arrowY - 6); ctx.lineTo(W - pad - 300, arrowY + 6); ctx.closePath(); ctx.fill();
+
+    /* model box */
+    const modelX = W / 2 - 80, modelY = inputY + 20, modelW = 160, modelH = 60;
+    ctx.fillStyle = surfaceCol; ctx.strokeStyle = mutedCol; ctx.lineWidth = 2;
+    ctx.fillRect(modelX, modelY, modelW, modelH); ctx.strokeRect(modelX, modelY, modelW, modelH);
+    ctx.fillStyle = mutedCol; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("SavedModel", modelX + modelW / 2, modelY + 25);
+    ctx.font = "11px system-ui";
+    ctx.fillText("(MNIST classifier)", modelX + modelW / 2, modelY + 42);
+
+    /* output box */
+    const outputX = W - pad - 280, outputY = 80, outputW = 280, outputH = 100;
+    ctx.fillStyle = outputCol; ctx.globalAlpha = 0.1;
+    ctx.fillRect(outputX, outputY, outputW, outputH);
+    ctx.globalAlpha = 1.0; ctx.strokeStyle = outputCol; ctx.lineWidth = 2;
+    ctx.strokeRect(outputX, outputY, outputW, outputH);
+
+    ctx.fillStyle = outputCol; ctx.font = "bold 13px system-ui"; ctx.textAlign = "left";
+    ctx.fillText("OUTPUT", outputX + 10, outputY + 20);
+    ctx.font = "12px 'JetBrains Mono', monospace"; ctx.fillStyle = mutedCol;
+    ctx.fillText(`name: "${sig.output_name}"`, outputX + 10, outputY + 42);
+    ctx.fillText(`shape: ${sig.output_shape}`, outputX + 10, outputY + 60);
+    ctx.fillText(`dtype: ${sig.output_dtype}`, outputX + 10, outputY + 78);
+
+    /* note */
+    ctx.fillStyle = mutedCol; ctx.font = "12px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("Batch dimension (None) = linh hoạt, gửi 1 hay 100 ảnh đều được", W / 2, H - 40);
+    ctx.fillText("Model có Rescaling(1/255) bên trong → gửi ảnh raw [0, 255]", W / 2, H - 20);
+  }
+
+  /* ── Bảng signature registry ── */
+  function renderRegistryTable() {
+    const tb = $("registry-tbody");
+    tb.innerHTML = "";
+    Object.keys(SIGNATURES).forEach(name => {
+      const sig = SIGNATURES[name];
+      const tr = document.createElement("tr");
+      tr.innerHTML =
+        `<td class="mono">${name}</td>` +
+        `<td class="mono">${sig.input_shape} ${sig.input_dtype}</td>` +
+        `<td class="mono">${sig.output_shape} ${sig.output_dtype}</td>` +
+        `<td class="mono" style="font-size:0.8rem">${sig.cli_cmd}</td>`;
+      tb.appendChild(tr);
+    });
+  }
+
+  /* ── Bảng Python vs CLI ── */
+  function renderMethodTable() {
+    const tb = $("method-tbody");
+    tb.innerHTML = "";
+    const methods = [
+      { name: "Python API", cmd: "loaded = tf.saved_model.load(path)\nloaded.signatures['serving_default']", format: "TensorSpec objects", when: "Automation, pipeline, test suite" },
+      { name: "CLI", cmd: "saved_model_cli show --dir ... --all", format: "Text output", when: "Quick check, debug, verify" }
+    ];
+    methods.forEach(m => {
+      const tr = document.createElement("tr");
+      tr.innerHTML =
+        `<td class="mono">${m.name}</td>` +
+        `<td class="mono" style="font-size:0.8rem;white-space:pre-wrap">${m.cmd}</td>` +
+        `<td class="muted">${m.format}</td>` +
+        `<td class="muted">${m.when}</td>`;
+      tb.appendChild(tr);
+    });
+  }
+
+  /* ── Update theo signature ── */
+  function update() {
+    const sigKey = $("sigSelect").value;
+    const sig = SIGNATURES[sigKey];
+    $("sigLabel").textContent = sigKey;
+    $("valInputName").textContent = `"${sig.input_name}"`;
+    $("valInputShape").textContent = sig.input_shape;
+    $("valInputDtype").textContent = sig.input_dtype;
+    $("valOutputName").textContent = `"${sig.output_name}"`;
+    $("valOutputShape").textContent = sig.output_shape;
+    $("valOutputDtype").textContent = sig.output_dtype;
+
+    let msg = `Signature "${sigKey}": input là ảnh grayscale 28×28 (batch linh hoạt), output là 10 class probabilities (softmax). Client gửi tensor float32 [batch,28,28,1], nhận tensor float32 [batch,10].`;
+    $("interpret").textContent = msg;
+    draw(sigKey);
+  }
+
+  $("sigSelect").addEventListener("change", update);
+  renderRegistryTable();
+  renderMethodTable();
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l192-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l192-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>

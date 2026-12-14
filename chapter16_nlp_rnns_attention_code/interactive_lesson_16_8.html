@@ -1,0 +1,1621 @@
+<meta charset="utf-8">
+<title>16.8 Transformer Components &amp; Positional Encoding</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='3' width='4' height='10' rx='1' fill='%231f77b4'/><rect x='7' y='3' width='4' height='10' rx='1' fill='%23ff7f0e'/><rect x='12' y='3' width='2' height='10' rx='1' fill='%232ca02c'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 16.8 về Transformer Components and Positional Encoding: sinusoidal positional encoding trong Keras (sin/cos theo 10000^(2i/d), embed_size chẵn, max_length 128), MultiHeadAttention 4 heads key_dim 8, permutation invariance của self-attention, attention mask, building block cho Transformer NLP chương 16. Hay còn gọi là bài thành phần Transformer, bài mã hóa vị trí, lesson 16.8.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 9.3/16.1 + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "PE explorer": canvas heatmap sinusoidal
+   pos×dim theo đúng công thức script (sin/cos, denom 10000^),
+   select embed_size {8,16,32,64}, slider pos 0..127, toggle
+   sin/cos/both → readout 8 dim đầu + bảng key_dim theo
+   num_heads (1/2/4/8); frame First Principles + Socratic 9
+   tầng (protocol) từ lúc tạo. Output terminal = expected
+   output (from script docs) vì môi trường thiếu TensorFlow. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 16.8</span>
+    <span class="name">Transformer Components &amp; Positional Encoding</span>
+    <span class="file mono">08_transformer_components_and_positional_encoding.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 16 · NLP with RNNs &amp; Attention phần 8</span>
+    <h1>Transformer Components &amp; Positional Encoding</h1>
+    <p class="lead">
+      Self-attention là <strong>permutation invariant</strong> — hoán vị từ
+      trong câu thì output cũng chỉ hoán vị theo, model không biết thứ tự.
+      Bài này dựng 2 brick của Transformer bằng Keras:
+      <strong>sinusoidal positional encoding</strong> (cộng vị trí vào
+      embedding, ma trận cố định <span class="mono">(1, 128, 32)</span>) và
+      <strong>MultiHeadAttention</strong> (4 heads × key_dim 8) — chạy
+      forward một lần, ra output cùng shape
+      <span class="mono">(2, 6, 32)</span>.
+    </p>
+    <ul class="chips">
+      <li>Sinusoidal PE (sin/cos)</li>
+      <li>embed_size phải chẵn</li>
+      <li>MultiHeadAttention 4 heads</li>
+      <li>key_dim = dim // 4 = 8</li>
+      <li>shapes (2, 6, 32)</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao Transformer cần biết vị trí?</h2>
+    <p class="intro prose">
+      Học theo Chapter 16 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron) — từ attention (16.7) lên các block của Transformer.
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> "mèo đuổi chuột" và "chuột đuổi mèo" cùng một bộ từ — nghĩa khác nhau hoàn toàn. Attention (16.7) nhìn thấy tập từ nhưng không thấy thứ tự.</p>
+<p><strong>Bài này học gì:</strong> Hai mảnh ghép của Transformer block — <em>positional encoding</em> (thêm "vị trí ghế" vào vector từ) và <em>multi-head attention</em> (nhiều attention song song, mỗi head một góc nhìn).</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được công thức sin/cos, chạy được script Keras, và biết đổi num_heads/embed_size thì shape đổi thế nào.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+attention = sự chú ý (mỗi từ "nhìn" các từ khác) ·
+embedding = vector hóa từ ·
+position = vị trí trong câu ·
+head = một "đầu" attention, mỗi đầu một không gian riêng.</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Self-attention không có khái niệm vị trí: câu "mèo đuổi chuột" và "chuột đuổi mèo" cho attention weights như nhau (chỉ khác thứ tự output). NMT hay language model mà không biết thứ tự từ thì dịch/hoàn thành câu sai nghĩa.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">PE sinusoidal + MultiHeadAttention là brick dựng lại toàn bộ Transformer sau bài này (16.9 NMT, lab 11 GPT). Hiểu shape và công thức → đọc code model Transformer không vấp, tự sửa được khi mask/shape sai.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">RNN/GRU tuần tự (16.1–16.6): giữ thứ tự tự nhiên nhưng O(length) từng bước, không song song, gradient mờ dần trên chuỗi dài. Hoặc bỏ qua vị trí (bag-of-words) — nhanh nhưng mất nghĩa trật tự.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>RNN</em> không parallelize theo chiều dài, khó train chuỗi dài. <em>Learned position embedding</em> (GPT lab 11, ViT 16.15) phải học từ data, không extrapolate vị trí ngoài max_len. Sinusoidal: ma trận cố định, không tham số, tổng quát hóa vị trí mới — trade-off duy nhất là phải chẵn/đúng shape.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Sinusoidal positional encoding — mỗi chiều một "đồng hồ"</h3>
+    <div class="fx">
+      <span class="lbl">PE(pos, 2i) = sin(pos / 10000^(2i/d)) · PE(pos, 2i+1) = cos(pos / 10000^(2i/d))</span>
+      even index → sin &nbsp;·&nbsp; odd index → cos &nbsp;·&nbsp;
+      denom<sub>i</sub> = 10000^(2i/d) &nbsp;·&nbsp; d = embed_size
+    </div>
+    <ul class="vars">
+      <li>Bài này: <code>d = embed_size = 32</code> (bắt buộc <strong>chẵn</strong> — lẻ thì raise <code>ValueError</code>), <code>max_length = 128</code> → ma trận PE shape <span class="mono">(1, 128, 32)</span></li>
+      <li>Pair (sin, cos) cùng tần số <code>i</code> tạo "toạ độ tròn" bán kính 1 — <code>PE(pos+k)</code> là <em>linear transform</em> cố định của <code>PE(pos)</code> → model học được khoảng cách tương đối</li>
+      <li>Tần số phân bố log: <code>i = 0</code> → denom 1.0 (cao tần, dao động nhanh theo pos); <code>i</code> lớn → denom ≫ 1 (thấp tần, đổi chậm) — bao phủ mọi thang đo vị trí</li>
+      <li>Layer <strong>không có tham số học</strong> (<code>weights</code> rỗng): ma trận tính sẵn trong <code>__init__</code>, <code>call()</code> chỉ cộng <code>inputs + PE[:, :T]</code> (cast đúng dtype)</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Multi-head attention — 4 góc nhìn song song</h3>
+    <div class="fx">
+      <span class="lbl">Attention(Q, K, V) = softmax(QKᵀ / √d_k) V — scaled dot-product (16.7), chia head rồi concat</span>
+      num_heads = 4 &nbsp;·&nbsp; d_model = 32 &nbsp;·&nbsp;
+      key_dim = d_model // num_heads = 8
+    </div>
+    <ul class="vars">
+      <li>Mỗi head chiếu Q, K, V xuống <code>key_dim = 8</code> chiều riêng → 4 attention map độc lập, concat lại đúng 32</li>
+      <li>Bài này mask là <code>tf.ones((2, 6, 6), bool)</code> — <strong>tất cả True</strong>, không che gì: self-attention đầy đủ (encoder-style), khác causal mask của decoder trong 16.9</li>
+      <li>Shapes đi qua block: input <span class="mono">(2, 6, 32)</span> → PE cộng vào giữ nguyên <span class="mono">(2, 6, 32)</span> → attention out <span class="mono">(2, 6, 32)</span></li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> muốn sequence dài hơn 128 thì tăng
+      <code>max_length</code> khi dựng <code>PositionalEncoding(128, dim)</code>
+      — <code>call()</code> cắt <code>PE[:, :T]</code> theo T thực tế nên
+      ngắn hơn thì OK, dài hơn max_length thì vỡ. Muốn learned position
+      embedding thì xem lab 11 (GPT) và 16.15 (ViT) — cùng ý tưởng, khác
+      cách "biết" vị trí.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Script là Keras layer + một lượt forward duy nhất (không train).
+      Môi trường cần TensorFlow — chạy local để xem output thật; trang này
+      hiển thị <strong>expected output (from script docs)</strong> vì build
+      không có TF.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter16_nlp_rnns_attention_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 08_transformer_components_and_positional_encoding.py</pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_16_8.html</code><span>Trang bạn đang đọc — lab PE explorer</span></li>
+      <li><code>08_transformer_components_and_positional_encoding.py</code><span>Script chính: PositionalEncoding + MHA</span></li>
+      <li><code>07_attention_mechanisms_numpy.py</code><span>Attention math (16.7) — nền của block này</span></li>
+      <li><code>09_transformer_translation_en_es.py</code><span>16.9 — dùng lại đúng 2 brick này trong model NMT</span></li>
+      <li><code>common.py</code><span>set_seeds() — seed cố định cho script</span></li>
+      <li><code>requirements.txt</code><span>tensorflow&gt;=2.15,&lt;2.19 cho các lab Keras</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">PositionalEncoding layer — ma trận sin/cos cố định</h3>
+    <div class="snippet">
+      <header>08_transformer_components_and_positional_encoding.py · PositionalEncoding (trích)</header>
+<pre><span class="tok-k">class</span> <span class="tok-n">PositionalEncoding</span>(tf.keras.layers.Layer):
+    <span class="tok-k">def</span> <span class="tok-n">__init__</span>(self, max_length, embed_size, **kwargs):
+        super().__init__(**kwargs)
+        <span class="tok-k">if</span> embed_size % <span class="tok-n">2</span>:
+            <span class="tok-k">raise</span> <span class="tok-n">ValueError</span>(<span class="tok-s">"embed_size must be even"</span>)
+        pos, dim = np.meshgrid(np.arange(max_length), <span class="tok-n">2</span> * np.arange(embed_size // <span class="tok-n">2</span>))
+        enc = np.empty((<span class="tok-n">1</span>, max_length, embed_size), dtype=np.float32)
+        denom = np.power(<span class="tok-n">10000.0</span>, dim / embed_size)
+        enc[<span class="tok-n">0</span>, :, <span class="tok-n">0</span>::<span class="tok-n">2</span>] = np.sin(pos / denom).T      <span class="tok-c"># even → sin</span>
+        enc[<span class="tok-n">0</span>, :, <span class="tok-n">1</span>::<span class="tok-n">2</span>] = np.cos(pos / denom).T      <span class="tok-c"># odd  → cos</span>
+        self.positional = tf.constant(enc)
+        self.supports_masking = <span class="tok-k">True</span>
+
+    <span class="tok-k">def</span> <span class="tok-n">call</span>(self, inputs):
+        <span class="tok-k">return</span> inputs + tf.cast(self.positional[:, :tf.shape(inputs)[<span class="tok-n">1</span>]], inputs.dtype)</pre>
+    </div>
+
+    <h3 style="margin-top:26px">Forward một lượt — PE rồi attention</h3>
+    <div class="snippet">
+      <header>08_transformer_components_and_positional_encoding.py · main() (trích)</header>
+<pre>batch, length, dim = <span class="tok-n">2</span>, <span class="tok-n">6</span>, <span class="tok-n">32</span>
+x = tf.random.normal((batch, length, dim))
+encoded = PositionalEncoding(<span class="tok-n">128</span>, dim)(x)                     <span class="tok-c"># + PE (1,128,32)</span>
+attn = tf.keras.layers.MultiHeadAttention(num_heads=<span class="tok-n">4</span>, key_dim=dim // <span class="tok-n">4</span>)
+mask = tf.ones((batch, length, length), dtype=tf.bool)         <span class="tok-c"># toàn True</span>
+y = attn(encoded, encoded, attention_mask=mask)
+print(<span class="tok-s">"Input:"</span>, x.shape, <span class="tok-s">"positional:"</span>, encoded.shape, <span class="tok-s">"attention:"</span>, y.shape)</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 08_transformer_components_and_positional_encoding.py · expected output (from script docs)</header>
+<pre><span class="dim"># Shape hoàn toàn deterministic từ hằng số trong script
+# (batch=2, length=6, dim=32, max_length=128, num_heads=4, key_dim=8):</span>
+Input: (2, 6, 32) positional: (2, 6, 32) attention: (2, 6, 32)</pre>
+    </div>
+
+    <div class="defn" style="border-left-color:var(--c1);margin-top:16px">
+      <strong>Đọc output:</strong> ba shape bằng nhau — PE <em>cộng</em> vào
+      tensor (không đổi shape), attention cũng giữ
+      <span class="mono">(2, 6, 32)</span> (concat 4 head × 8 = 32).
+      Điểm khác cần nhớ: <code>key_dim = dim // 4 = 8</code> là chiều của
+      <em>mỗi</em> head, không phải tổng.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>PE explorer — heatmap sinusoidal theo vị trí</h2>
+    <p class="intro prose">
+      Lab tính lại đúng công thức của script ngay trong browser (không cần
+      TensorFlow): chọn <code>embed_size</code>, kéo <code>pos</code> 0–127,
+      bật/tắt sin/cos — heatmap và bảng 8 dim đầu cập nhật theo. Bảng thứ
+      hai đổi theo <code>num_heads</code> để đọc <code>key_dim</code>.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ heatmap — hãy bật JavaScript.</p></noscript>
+        <canvas id="peCanvas" width="800" height="500" aria-label="Heatmap positional encoding theo vị trí và chiều"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>sin / giá trị dương</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>cos / giá trị âm</span>
+        <span class="mono" id="canvasNote">cột = dim · hàng = pos 0..127</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="peDimSelect">embed_size (d)</label>
+            <span class="c-value" id="dimLabel">32 (script default)</span>
+          </div>
+          <select id="peDimSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="8">8 (4 cặp sin/cos)</option>
+            <option value="16">16 (8 cặp)</option>
+            <option value="32" selected>32 (script default — 16 cặp)</option>
+            <option value="64">64 (32 cặp)</option>
+          </select>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="posSlider">position (pos)</label>
+            <span class="c-value" id="posLabel">0</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="posSlider" min="0" max="127" step="1" value="0" aria-label="Vị trí pos">
+          </div>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="partSelect">Thành phần hiển thị</label>
+            <span class="c-value" id="partLabel">both (sin+cos)</span>
+          </div>
+          <select id="partSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="both" selected>both — sin (cột chẵn) + cos (cột lẻ)</option>
+            <option value="sin">sin only — cột chẵn</option>
+            <option value="cos">cos only — cột lẻ</option>
+          </select>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="headsSelect">num_heads (MHA)</label>
+            <span class="c-value" id="headsLabel">4 → key_dim 8</span>
+          </div>
+          <select id="headsSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="1">1 head → key_dim 32</option>
+            <option value="2">2 heads → key_dim 16</option>
+            <option value="4" selected>4 heads → key_dim 8 (script)</option>
+            <option value="8">8 heads → key_dim 4</option>
+          </select>
+          <p class="ctrl-note">
+            Script dùng <strong>d=32, pos∈[0,128), heads=4</strong>. Tần số
+            <code>denom = 10000^(2i/d)</code>: đổi <code>embed_size</code>
+            để thấy cả lưới tần số co/dãn; kéo <code>pos</code> để thấy
+            vector vị trí trôi qua các "đồng hồ" với tốc độ khác nhau.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Vector PE tại pos hiện tại</h3>
+          <dl>
+            <dt>pos</dt><dd id="valPos">0</dd>
+            <dt>denom (pair i=0)</dt><dd id="valDenom">1.000</dd>
+            <dt>PE[pos, 0] (sin)</dt><dd id="valSin">0.000</dd>
+            <dt>PE[pos, 1] (cos)</dt><dd id="valCos">1.000</dd>
+            <dt>key_dim (heads)</dt><dd id="valKeyDim">8</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · 8 dim đầu tại pos đã chọn (sin/cos/both)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>dim</th><th>Thành phần</th><th>pair i</th><th>denom 10000^(2i/d)</th><th>Giá trị tại pos</th></tr>
+        </thead>
+        <tbody id="pe-tbody">
+          <tr><td colspan="5" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 2 · key_dim theo num_heads (d_model = 32)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>num_heads</th><th>key_dim = 32 // heads</th><th>Concat output</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody id="heads-tbody">
+          <tr><td colspan="4" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Bảng 1</strong>: cột <span class="mono">sin</span> (dim chẵn) dao động nhanh ở i nhỏ, chậm ở i lớn; cột <span class="mono">cos</span> cùng pair lệch pha π/2. Chọn pos=0 → sin=0, cos=1 (gốc toạ độ tròn).</li>
+      <li><strong>Bảng 2</strong>: tổng 32 luôn giữ nguyên — heads chia đều 32. Script chọn <span class="mono">4 → key_dim 8</span>; đổi heads không đổi shape output, chỉ đổi "độ phân giải" mỗi head.</li>
+      <li><strong>So với 16.7</strong>: attention math y hệt (scaled dot-product) — khác ở chỗ Keras gói thành layer có mask, multi-head, và input đã cộng PE.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Dùng 2 brick này vào pipeline thực tế</h2>
+    <p class="intro prose">
+      PositionalEncoding + MultiHeadAttention là building block — ghép lại
+      là Transformer encoder/decoder trong 16.9 và các bài sau.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng sinusoidal PE</div>
+        <p>Default của paper "Attention Is All You Need". Layer không tham số, tính sẵn O(max_len·d), extrapolate vị trí mới tốt hơn learned. Phù hợp NMT, sequence-to-sequence, khi data hạn chế — không cần học "bảng vị trí" từ data.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào dùng learned / phương án khác</div>
+        <p>Learned position embedding (lab 11 GPT, 16.15 ViT): data lớn thì học được vị trí "cá biệt hóa" — ViT còn thêm [CLS] token. Sequence rất dài / cần extrapolation mạnh: các phương án hiện đại hơn (RoPE, ALiBi) — cùng mục tiêu "cho model biết pos", khác cách mã hoá vị trí.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) embed_size chẵn — assert sớm; (2) key_dim = d_model // num_heads phải chia hết; (3) mask đúng loại: padding (encoder) vs causal (decoder, 16.9); (4) layer <code>supports_masking=True</code> để downstream biết; (5) in shape sau mỗi block — ba shape (2,6,32) trong bài là sanity check.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>embed_size lẻ</strong> → script raise ValueError ngay;
+          (2) <strong>quên cast dtype</strong> → PE float32 cộng với input float16/bfloat16 sẽ lỗi;
+          (3) <strong>sequence &gt; max_length</strong> → <code>PE[:, :T]</code> không đủ cột, broadcast vỡ;
+          (4) <strong>mask sai loại</strong> → decoder nhìn thấy "tương lai" (label leakage) hoặc encoder che nhầm token padding;
+          (5) <strong>nhầm key_dim với d_model</strong> → nghĩ 4 head × 32 = 128, thật ra concat vẫn 32.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>16.7</strong> (numpy): attention thuần — hiểu Q/K/V, không có layer/mask/PE.
+          <strong>16.9</strong> (NMT): dùng lại đúng <code>PositionalEncoding</code> + MHA, thêm causal mask + cross-attention, train thật.
+          <strong>Lab 11</strong> (GPT): decoder-only, learned position embedding thay sinusoidal.
+          <strong>16.15</strong> (ViT): "vị trí" của image patch — <code>Embedding(num_patches, dim)</code>.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường (venv + pip install -r requirements.txt)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy python 08_transformer_components_and_positional_encoding.py — verify 3 shape (2, 6, 32)</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở Interactive HTML — đổi embed_size, kéo pos, đọc bảng 8 dim đầu</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Đổi num_heads 1/2/4/8 — đọc bảng key_dim (32/16/8/4)</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Đọc snippet PositionalEncoding — trỏ được từng dòng (meshgrid, denom, sin/cos, cast)</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao Transformer (chỉ attention) không tự biết thứ tự từ, trong khi RNN thì biết?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        Self-attention là <strong>permutation equivariant</strong>: hoán vị input thì output chỉ hoán vị tương ứng — attention(Q,K,V) tính trên tập, không có khái niệm "trước/sau". RNN đọc tuần tự nên vị trí ăn vào trật tự xử lý (16.1–16.6) — nhưng đổi lại không song song. Transformer cộng <strong>positional encoding</strong> vào embedding để "nhét" thông tin vị trí vào từng vector, giữ được song song mà vẫn biết thứ tự.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Công thức PE trong script là gì? Vì sao mỗi tần số dùng cặp sin + cos?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <code>PE(pos, 2i) = sin(pos / 10000^(2i/d))</code>, <code>PE(pos, 2i+1) = cos(pos / 10000^(2i/d))</code> với d = embed_size. Cặp (sin, cos) cùng tần số tạo toạ độ tròn bán kính 1 → <code>PE(pos+k)</code> là linear transform cố định của <code>PE(pos)</code>: model học "khoảng cách k" dưới dạng ma trận xoay/đảo, và mỗi pair là một "đồng hồ" chạy nhanh chậm khác nhau (denom log-scale từ 1.0 tới 10000^(2i/d) lớn) → bao phủ mọi thang vị trí.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Vì sao script bắt embed_size phải chẵn? Gặp lẻ thì xảy ra gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        Code chia đôi vector: <code>np.arange(embed_size // 2)</code> cho số pair, cột chẵn <code>0::2</code> nhận sin, cột lẻ <code>1::2</code> nhận cos — nếu lẻ thì số cột 2i và 2i+1 không khớp nhau. Script tự kiểm ngay trong <code>__init__</code>: <code>if embed_size % 2: raise ValueError("embed_size must be even")</code> — fail fast thay vì ma trận lỗi âm thầm sau đó.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> MultiHeadAttention(num_heads=4, key_dim=dim // 4) với dim=32 cho shape nào? key_dim=8 nghĩa là gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <code>key_dim = 32 // 4 = 8</code> là chiều của <strong>mỗi</strong> head: mỗi head chiếu Q/K/V xuống 8 chiều, tự tính scaled dot-product (16.7), rồi 4 output (6×8) được concat thành (6×32). Output block vẫn <span class="mono">(2, 6, 32)</span>. Đổi heads (1/2/8 → key_dim 32/16/4) không đổi shape tổng — chỉ đổi số "đầu" song song và chiều mỗi đầu (xem Bảng 2).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> mask = tf.ones((2, 6, 6), dtype=tf.bool) — mask này "che" gì? Khác gì causal mask của decoder?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <code>ones</code> = <strong>tất cả True → không che gì</strong>: mỗi vị trí được attend toàn bộ chuỗi (encoder-style self-attention). Causal mask (dùng trong decoder 16.9/lab 11) là tam giác dưới: vị trí t chỉ nhìn ≤ t để không "nhìn thấy tương lai" khi tự regressive. Padding mask (16.3) che các token đệm. Ba loại mask khác nhau — dùng nhầm là bug kinh điển.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Output "Input: (2, 6, 32) positional: (2, 6, 32) attention: (2, 6, 32)" — vì sao cả ba shape bằng nhau?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        (1) <strong>PE cộng</strong> vào tensor theo broadcasting — cùng shape, không đổi số chiều. (2) <strong>Attention</strong> giữ d_model: 4 head × key_dim 8 = 32 sau concat, số vị trí vẫn 6. Ba shape bằng nhau là sanity check đặc trưng của "residual-friendly" block: tensor đi xuyên block với shape ổn định, nên stack nhiều block (16.9 làm 2 blocks) không phải shape-hacking giữa các layer.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao attention "mù vị trí" mà vẫn dựng được Transformer?</summary>
+      <div class="soc-a">Attention là hàm trên <strong>tập</strong> (permutation equivariant) — properties của nó (đối xứng) không chứa thứ tự. Thay vì sửa attention, ta <strong>nhét thông tin vị trí vào input</strong> qua positional encoding: vector từ giờ mang cả "nội dung" lẫn "vị trí". Attention vẫn tính nhanh song song, còn thứ tự nằm sẵn trong embedding. <strong>Tự kiểm chứng:</strong> cộng hoán vị PE (đảo hàng) vào input rồi chạy attention — output sẽ khác, chứng minh PE đang truyền vị trí.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất sinusoidal là gì — vì sao không phải mảng ngẫu nhiên?</summary>
+      <div class="soc-a">Mỗi cặp (sin, cos) là điểm trên đường tròn bán kính 1 ở tần số <code>10000^(2i/d)</code>. Tổng hợp lại, vector PE(pos) mã hoá pos dưới dạng <strong>nhiệm màu (phase) ở nhiều tần số</strong> — giống số nhị phân nhưng trơn (mỗi bit là sóng sin). Tính chất then chốt: <code>PE(pos+k) = R_k · PE(pos)</code> với R_k ma trận cố định → khoảng cách tương đối thành thao tác tuyến tính. Mảng ngẫu nhiên không có tính chất này: nội suy/extrapolate pos kém, và lặp lại thì không nhất quán.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify layer PositionalEncoding đúng?</summary>
+      <div class="soc-a">(1) Shape: input (B, T, d) → output cùng shape; ma trận nội bộ (1, max_length, d). (2) Giá trị: PE[0] = [sin0, cos0, ...] = [0, 1, 0, 1, ...]; |PE| ≤ 1 mọi nơi. (3) Đồng nhất với numpy: tái hiện meshgrid + sin/cos trong script, so <code>np.allclose</code> với <code>layer.positional.numpy()</code>. (4) Tính chất pos+k: so <code>PE[pos+k]</code> với linear transform của <code>PE[pos]</code> (hoặc ít nhất: cùng pos → cùng vector, khác pos → khác vector). (5) Bắt lỗi có chủ đích: embed_size=33 phải raise ValueError.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu bỏ PE hoàn toàn thì model mất gì?</summary>
+      <div class="soc-a">Mất thứ tự: "mèo đuổi chuột" ↔ "chuột đuổi mèo" thành cùng một bag-of-words với attention. Experiment thought: train cùng task 2 phiên bản (có/không PE) — bản không PE sẽ plateau ở gần như chỉ dựa vào mặt tần suất từ. Nếu task bất biến với hoán vị (ví dụ phân loại tập từ, pooling) thì PE gần như vô hại nhưng cũng vô ích — PE trả giá ở chỗ "ném" thêm nhiễu vị trí vào input.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Sinusoidal vs learned position embedding — đổi lấy gì?</summary>
+      <div class="soc-a"><strong>Sinusoidal</strong>: không tham số, deterministic, có lý thuyết interpolation/extrapolation tốt, tính một lần. <strong>Learned</strong> (lab 11 GPT, 16.15 ViT): linh hoạt — dữ liệu lớn thì học được vị trí đặc thù (ví dụ "token đầu câu hay hơn"), nhưng thêm tham số, kẹp cứng ở max_len, cần data đủ để học. Thực tế modern models hay chọn learned hoặc biến thể (RoPE…) — bài này giữ sinusoidal vì nó là brick gốc của paper và không cần train để demo.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Transformer block này có thể hỏng thế nào?</summary>
+      <div class="soc-a">(1) <strong>embed_size lẻ</strong> → ValueError ngay từ __init__ (script đã guard). (2) <strong>T &gt; max_length</strong> → cắt PE không đủ cột, broadcast lỗi — tăng max_length. (3) <strong>dtype mismatch</strong> → quên tf.cast. (4) <strong>Mask sai</strong>: toàn True khi cần causal → label leakage; che nhầm padding → "nhìn" vào token 0. (5) <strong>key_dim không chia hết</strong> (Keras tự floor nếu không — nhưng ý đồ của ta có thể sai) → mỗi head "mỏng" hơn dự kiến. (6) Quên PE cho decoder nhưng có cho encoder → decoder không biết vị trí sinh ra.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Inference có cần PE giống train không — và kiểm chứng thế nào?</summary>
+      <div class="soc-a">PE là hàm thuần của pos — không học, nên train/test nhất quán tự động. Điều cần verify: (1) cùng pos → cùng vector (deterministic); (2) inference len ≤ max_length; (3) mask inference đúng (causal cho generation — 16.10/lab 11). Trong bài: chạy script 2 lần → cùng shape, cùng logic (shape deterministic vì hằng số). Khi stack block thật (16.9): in shape sau mỗi block để bắt chỗ mask/shape sai sớm.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ 2 brick này với các bài còn lại của chương 16?</summary>
+      <div class="soc-a">16.7 cho toàn bộ toán scaled dot-product (Q/K/V, softmax, mask -1e9) — MHA chỉ gói lại multi-head. 16.9 dùng lại chính <code>PositionalEncoding</code> + <code>MultiHeadAttention</code> để dựng NMT (thêm causal + cross-attention, train spa-eng). 16.10 beam search cần decoder có causal mask. Lab 11 GPT: decoder-only, <strong>learned</strong> pos embedding. 16.12–16.14 BERT/HF: pretrained, vị trí học sẵn. 16.15 ViT: pos của patch image. 16.17 self-attention pooling có mask-aware — cùng khái niệm mask.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng PE + MHA vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>NMT / summarization</strong>: block này chính là encoder step trong 16.9 — đổi vocabulary, giữ PE layer. (2) <strong>Phân loại sequence</strong> (16.17): MHA + mask-aware pooling thay GRU. (3) <strong>Feature extraction</strong>: đóng băng pretrained transformer, dùng hidden states làm embedding. (4) <strong>Checklist production</strong>: pin max_length theo p95 độ dài câu; assert embed_size chẵn &amp; chia hết cho heads; log shape sau block; test mask bằng unit test (vị trí t không được attention t+1 khi causal).</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng
+        <code>08_transformer_components_and_positional_encoding.py</code>
+        làm nền — trong Notebook: (1) viết lại PE bằng numpy thuần theo
+        đúng meshgrid/sin/cos của script, so <code>allclose</code> với
+        <code>layer.positional.numpy()</code>; (2) thử
+        <code>PositionalEncoding(128, 33)</code> — chụp ValueError, rồi
+        sửa nhanh bằng cách làm tròn chẵn; (3) vẽ curve
+        <code>PE[:, 0]</code> và <code>PE[:, 1]</code> theo pos 0–127 —
+        xác nhận sin/cos lệch pha; (4) thay mask.ones bằng causal mask
+        <code>np.tril</code> rồi so attention output 2 phiên bản — giải
+        thích khác biệt.
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Attention mù vị trí</strong> — self-attention permutation equivariant; PE cộng vào embedding để biết "từ ở đâu".</li>
+      <li><strong>Sinusoidal PE</strong> — <code>sin/cos(pos / 10000^(2i/d))</code>, ma trận cố định (1, 128, 32), layer không tham số, embed_size phải chẵn.</li>
+      <li><strong>MultiHeadAttention</strong> — 4 head × key_dim 8 = 32; concat giữ nguyên d_model; mask toàn True = không che (encoder-style).</li>
+      <li><strong>Shape đi xuyên block</strong> — input/positional/attention cùng (2, 6, 32): cộng PE và concat head đều không đổi shape → stack block dễ.</li>
+      <li><strong>Brick cho chương 16</strong> — 16.9 (NMT), lab 11 (GPT learned pos), 16.15 (ViT patch pos) đều là biến thể của 2 khối này.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>positional encoding</dt><dd>Vector vị trí cộng vào embedding để attention biết thứ tự từ; bài này dùng sinusoidal, layer không tham số.</dd></div>
+      <div><dt>sinusoidal</dt><dd>Dạng sin/cos theo tần số log 10000^(2i/d): mỗi pair một "đồng hồ", PE(pos+k) là linear transform của PE(pos).</dd></div>
+      <div><dt>multi-head attention</dt><dd>Chia d_model thành num_heads đầu, mỗi đầu attention key_dim chiều rồi concat — 4×8=32 trong bài.</dd></div>
+      <div><dt>key_dim</dt><dd>Chiều chiếu của Q/K/V trong mỗi head (= d_model // num_heads = 8); không phải tổng output.</dd></div>
+      <div><dt>attention mask</dt><dd>Ma trận bool che score trước softmax: ones = không che (bài này); causal = không nhìn tương lai (16.9/lab 11); padding = che token đệm (16.3).</dd></div>
+      <div><dt>permutation invariance</dt><dd>Thuộc tính "hoán vị input → hoán vị output" của attention; lý do Transformer cần PE.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 16 · Lesson 16.8 — Transformer Components &amp; Positional Encoding</span>
+    <span class="mono">dim=32 · max_length=128 · heads=4 · key_dim=8 · shapes (2, 6, 32)</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab PE explorer: heatmap sinusoidal + readout + bảng ══ */
+(() => {
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const MAX_POS = 128;
+  const D_MODEL = 32; /* d_model cố định cho bảng MHA (script: dim=32) */
+
+  /* denom cho pair i: 10000^(2i/d) — đúng np.power(10000.0, dim/embed_size) */
+  function denom(i, d) { return Math.pow(10000.0, (2 * i) / d); }
+
+  function peValue(pos, col, d, part) {
+    const i = Math.floor(col / 2);
+    const isSin = col % 2 === 0;
+    if (part === "sin" && !isSin) return null;
+    if (part === "cos" && isSin) return null;
+    const v = isSin ? Math.sin(pos / denom(i, d)) : Math.cos(pos / denom(i, d));
+    return v;
+  }
+
+  function partKey() { return $("partSelect").value; }
+
+  /* ── Heatmap: 128 hàng (pos) × d cột (dim) ── */
+  function draw() {
+    const c = $("peCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height, padL = 46, padR = 14, padT = 34, padB = 30;
+    const d = parseInt($("peDimSelect").value, 10);
+    const pos0 = parseInt($("posSlider").value, 10);
+    const part = partKey();
+    ctx.clearRect(0, 0, W, H);
+
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const cw = plotW / d, ch = plotH / MAX_POS;
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const c1 = cssVar("--c1") || "#ff7f0e";
+    const surf2 = cssVar("--surface-2") || "#eef1f6";
+    const muted = cssVar("--muted") || "#5d6675";
+    const lineCol = cssVar("--line") || "#dfe4ec";
+
+    for (let pos = 0; pos < MAX_POS; pos++) {
+      for (let col = 0; col < d; col++) {
+        const v = peValue(pos, col, d, part);
+        const x = padL + col * cw, y = padT + pos * ch;
+        if (v === null) {
+          ctx.fillStyle = surf2;
+        } else {
+          const t = Math.max(-1, Math.min(1, v));
+          ctx.fillStyle = t >= 0 ? c0 : c1;
+          ctx.globalAlpha = 0.12 + 0.88 * Math.abs(t);
+        }
+        ctx.fillRect(x, y, Math.ceil(cw) + 0.5, Math.ceil(ch) + 0.5);
+        ctx.globalAlpha = 1.0;
+      }
+    }
+
+    /* highlight hàng pos đang chọn */
+    ctx.strokeStyle = cssVar("--fg") || "#151922";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(padL - 1, padT + pos0 * ch - 1, plotW + 2, ch + 2);
+
+    /* trục dim */
+    ctx.fillStyle = muted; ctx.font = "11px 'JetBrains Mono', monospace"; ctx.textAlign = "center";
+    const step = d <= 16 ? 2 : 4;
+    for (let col = 0; col < d; col += step) {
+      ctx.fillText(String(col), padL + (col + 0.5) * cw, H - padB + 16);
+    }
+    /* trục pos */
+    ctx.textAlign = "right";
+    for (let pos = 0; pos < MAX_POS; pos += 32) {
+      ctx.fillText(String(pos), padL - 6, padT + pos * ch + 10);
+    }
+    /* nhãn */
+    ctx.textAlign = "left";
+    ctx.fillStyle = muted;
+    ctx.fillText("dim →", padL, padT - 10);
+    ctx.save();
+    ctx.translate(14, padT + plotH / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.textAlign = "center";
+    ctx.fillText("pos (0..127)", 0, 0);
+    ctx.restore();
+    /* tiêu đề */
+    ctx.textAlign = "right";
+    ctx.fillStyle = muted;
+    ctx.font = "bold 12px system-ui";
+    ctx.fillText(`embed_size=${d} · pos=${pos0} · ${part}`, W - padR, padT - 10);
+    ctx.strokeStyle = lineCol; ctx.lineWidth = 1;
+    ctx.strokeRect(padL, padT, plotW, plotH);
+  }
+
+  /* ── Bảng 1: 8 dim đầu tại pos ── */
+  function renderPeTable() {
+    const tb = $("pe-tbody");
+    const d = parseInt($("peDimSelect").value, 10);
+    const pos = parseInt($("posSlider").value, 10);
+    const part = partKey();
+    tb.innerHTML = "";
+    const n = Math.min(8, d);
+    for (let col = 0; col < n; col++) {
+      const i = Math.floor(col / 2);
+      const isSin = col % 2 === 0;
+      const v = peValue(pos, col, d, part);
+      const tr = document.createElement("tr");
+      tr.innerHTML =
+        `<td class="num">${col}</td>` +
+        `<td class="mono">${isSin ? "sin" : "cos"}</td>` +
+        `<td class="num">${i}</td>` +
+        `<td class="num">${denom(i, d).toPrecision(4)}</td>` +
+        `<td class="num">${v === null ? '<span class="muted">— (tắt)</span>' : `<span class="${v >= 0 ? "good" : ""}">${v.toFixed(4)}</span>`}</td>`;
+      tb.appendChild(tr);
+    }
+  }
+
+  /* ── Bảng 2: key_dim theo num_heads ── */
+  function renderHeadsTable() {
+    const tb = $("heads-tbody");
+    const sel = parseInt($("headsSelect").value, 10);
+    tb.innerHTML = "";
+    [1, 2, 4, 8].forEach(h => {
+      const keyDim = D_MODEL / h;
+      const note = h === 4 ? "<span class='good'>script default</span>"
+        : h === sel ? "đang chọn" : "";
+      const tr = document.createElement("tr");
+      tr.innerHTML =
+        `<td class="num">${h}${h === sel ? " ←" : ""}</td>` +
+        `<td class="num">${keyDim}</td>` +
+        `<td class="num">(${h} × ${keyDim} = ${D_MODEL})</td>` +
+        `<td class="muted">${note}</td>`;
+      tb.appendChild(tr);
+    });
+  }
+
+  /* ── Readout + diễn giải ── */
+  function update() {
+    const d = parseInt($("peDimSelect").value, 10);
+    const pos = parseInt($("posSlider").value, 10);
+    const part = partKey();
+    const heads = parseInt($("headsSelect").value, 10);
+
+    $("dimLabel").textContent = d === 32 ? "32 (script default)" : String(d);
+    $("posLabel").textContent = String(pos);
+    $("partLabel").textContent = part === "both" ? "both (sin+cos)" : part + " only";
+    $("headsLabel").textContent = `${heads} → key_dim ${D_MODEL / heads}`;
+
+    $("valPos").textContent = String(pos);
+    $("valDenom").textContent = denom(0, d).toFixed(3);
+    $("valSin").textContent = Math.sin(pos / denom(0, d)).toFixed(3);
+    $("valCos").textContent = Math.cos(pos / denom(0, d)).toFixed(3);
+    $("valKeyDim").textContent = String(D_MODEL / heads);
+
+    let msg;
+    if (pos === 0) {
+      msg = "pos=0: sin(0)=0, cos(0)=1 — gốc toạ độ tròn của mọi pair. Đây là vector PE cho token đầu tiên.";
+    } else if (part === "sin") {
+      msg = `pos=${pos}: chỉ cột chẵn (sin) — mỗi pair i dao động với tần số 10000^(2i/${d}); i nhỏ nhanh, i lớn chậm.`;
+    } else if (part === "cos") {
+      msg = `pos=${pos}: chỉ cột lẻ (cos) — cùng tần số với sin nhưng lệch pha π/2, tạo cặp toạ độ tròn.`;
+    } else if (d === 32) {
+      msg = `d=32 (script): 16 cặp sin/cos, denom từ 1.0 tới 10000^(30/32). heads=${heads} → key_dim ${D_MODEL / heads}; output MHA vẫn (2, 6, 32).`;
+    } else {
+      msg = `embed_size=${d} (${d / 2} cặp) — tần số thay đổi theo 10000^(2i/${d}); script thật dùng d=32.`;
+    }
+    $("interpret").textContent = msg;
+
+    draw();
+    renderPeTable();
+    renderHeadsTable();
+  }
+
+  $("peDimSelect").addEventListener("change", update);
+  $("posSlider").addEventListener("input", update);
+  $("partSelect").addEventListener("change", update);
+  $("headsSelect").addEventListener("change", update);
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l168-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l168-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>

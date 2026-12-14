@@ -1,0 +1,1562 @@
+<meta charset="utf-8">
+<title>16.1 Stateless Char-RNN</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='3' width='4' height='10' rx='1' fill='%231f77b4'/><rect x='7' y='3' width='4' height='10' rx='1' fill='%23ff7f0e'/><rect x='12' y='3' width='2' height='10' rx='1' fill='%232ca02c'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 16.1 về Stateless Char-RNN: GRU language model mức ký tự không trạng thái, TextVectorization split character, next-character windows, temperature sampling, top-k sampling, seed text, sinh văn bản Shakespeare, chương 16 NLP. Hay còn gọi là bài GRU ký tự, bài lấy mẫu nhiệt độ top-k, lesson 16.1, char RNN stateless.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 9.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Sampling playground": slider temperature
+   0.1–2.0 + top-k 0–12 → thanh xác suất theo đúng công thức
+   sample_next() (logits/T rồi top-k mask −1e9 rồi softmax)
+   trên logits minh hoạ 12 token; readout entropy/p(top-1)/
+   allowed + bảng chế độ + bảng argparse; frame First
+   Principles + Socratic 9 tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 16.1</span>
+    <span class="name">Stateless Char-RNN</span>
+    <span class="file mono">01_char_rnn_stateless.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 16 · NLP with RNNs &amp; Attention phần 1</span>
+    <h1>Stateless Char-RNN — GRU Language Model</h1>
+    <p class="lead">
+      Mô hình ngôn ngữ ký tự <strong>GRU 128 units</strong> học dự đoán ký tự
+      kế tiếp trên cửa sổ 100 ký tự — rồi dùng <strong>temperature</strong> và
+      <strong>top-k sampling</strong> để sinh 500 ký tự từ seed
+      <em>"to be or not to be"</em>. Bài này đi vào <em>bản chất</em> của
+      training không trạng thái (shuffle cửa sổ độc lập) và cách 2 nút temperature
+      / top-k kiểm soát sáng tạo vs mạch lạc của văn bản sinh ra.
+    </p>
+    <ul class="chips">
+      <li>GRU 128 units</li>
+      <li>seq_length = 100</li>
+      <li>temperature = 0.8</li>
+      <li>top-k = 8</li>
+      <li>generate = 500</li>
+      <li>seed "to be or not to be"</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao "không trạng thái" vẫn sinh được văn bản?</h2>
+    <p class="intro prose">
+      Học theo Chapter 16 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần character-level RNN language model.
+    </p>
+<div class="easybox">
+<div class="easybox-h">Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> một người học viết bằng cách đọc từng đoạn 100 chữ rồi viết tiếp chữ sau — mỗi đoạn đọc lại là độc lập, không mang ký ức đoạn trước sang đoạn sau (đây là "stateless").</p>
+<p><strong>Bài này học gì:</strong> Tìm hiểu stateless char-RNN language model — tại sao cần, hoạt động thế nào, lấy mẫu bằng temperature/top-k ra sao, khi nào dùng.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được difference stateless/stateful, tự chạy script sinh văn bản, và biết chỉnh temperature/top-k khi nào.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+token = đơn vị text (ở đây: 1 ký tự) ·
+vocabulary = bảng ký tự mẫu (vocab) ·
+sampling = cách chọn ký tự tiếp theo từ phân phối xác suất ·
+hidden state = "trí nhớ" tạm thời của RNN giữa các bước.</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Muốn model "viết tiếp" Shakespeare — nhưng lấy ký tự theo argmax cho vòng lặp lặp lại vô hạn, lấy theo xác suất thô cho văn bản sai chính tả, xáo trộn lung tung. Làm sao sinh văn bản vừa sáng tạo vừa mạch lạc?</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Temperature và top-k là 2 nút điều khiển chuẩn của mọi language model (kể cả LLM lớn). Hiểu stateless → biết model chỉ "nhớ" trong cửa sổ 100 ký tự, nên giới hạn ngữ cảnh và tại sao bài 16.2 phải chuyển sang stateful.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Argmax từng bước (chốt ký tự hay nhất → dead loop "aaaa..."), hoặc sampling thuần từ softmax (T=1, không top-k) → chữ sai, mất mạch. Không có cách nào "vặn" độ sáng tạo.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Argmax</em> không có randomness, model không khám phá. <em>Sampling thuần</em> cho phép cả token xác suất thấp → lỗi chính tả, nhảm. Cần chia logits theo temperature (điều độ sắc nét) + cắt top-k (loại đuôi xác suất) — đúng như <code>sample_next()</code> trong script.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Xây cửa sổ huấn luyện — next-character prediction</h3>
+    <div class="fx">
+      <span class="lbl">window(101) → (x = 100 ký tự, y = x dịch 1)</span>
+      ds.window(seq_length + 1, shift=1, drop_remainder=True) &nbsp;·&nbsp;
+      map (w[:, :-1], w[:, 1:]) &nbsp;·&nbsp;
+      shuffle buffer 100_000, seed 42
+    </div>
+    <ul class="vars">
+      <li><strong>Seq length = 100</strong>: mỗi mẫu input 100 ký tự, target 100 ký tự dịch 1 vị trí — loss <code>SparseCategoricalCrossentropy(from_logits=True)</code> tính từng vị trí</li>
+      <li><strong>Stateless</strong>: <code>shuffle(100_000, seed=42)</code> trộn các cửa sổ chồng nhau (shift=1) — hidden state GRU không được giữ giữa các batch, chỉ "nhớ" trong 100 ký tự của input hiện tại</li>
+      <li><strong>Tokenization</strong>: <code>TextVectorization(split="character", standardize="lower")</code>, rồi <code>ids = vec([text])[0] - 2</code> (trừ 2 chỗ reserved cho OOV/padding)</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Kiến trúc mô hình — Embedding → GRU → Dense</h3>
+    <div class="fx">
+      <span class="lbl">Mỗi bước: ký tự id → vector → GRU 128 → logits qua toàn vocab</span>
+      Embedding(n_tokens, 64) &nbsp;·&nbsp;
+      GRU(128, return_sequences=True) &nbsp;·&nbsp;
+      Dense(n_tokens) &nbsp;·&nbsp;
+      optimizer = nadam
+    </div>
+    <ul class="vars">
+      <li><code>return_sequences=True</code> — ra logits tại <em>mọi</em> vị trí (huấn luyện song song), nhưng khi sinh chỉ lấy vị trí cuối: <code>model(x)[0, -1]</code></li>
+      <li>Defaults trong bài: <code>epochs=3, batch=64, units=128, limit-chars=250000</code></li>
+      <li>Seed <code>set_seeds()</code> (mặc định 42) trong <code>common.py</code> — tái lập được</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Lấy mẫu — temperature &amp; top-k</h3>
+    <div class="fx">
+      <span class="lbl">Chia logits rồi cắt top-k rồi categorical sample</span>
+      logits ← logits / max(T, 1e-5) &nbsp;·&nbsp;
+      nếu top_k &gt; 0: giữ k logits lớn nhất, còn lại ← −1e9 &nbsp;·&nbsp;
+      sample ~ Categorical(logits)
+    </div>
+    <ul class="vars">
+      <li><strong>Temperature (mặc định 0.8)</strong>: T &lt; 1 → phân phối sắc nét (an toàn, hay lặp); T &gt; 1 → phẳng (ngẫu nhiên, dễ sai); T → 0 gần argmax. Script chặn T &lt; 1e-5 để tránh chia cho 0</li>
+      <li><strong>Top-k (mặc định 8)</strong>: cutoff = giá trị top-k nhỏ nhất; token dưới cutoff bị mask về −1e9 → xác suất ≈ 0. <code>top_k=0</code> = tắt mask, dùng toàn bộ vocab</li>
+      <li><strong>Vòng sinh</strong>: seed "to be or not to be" → mỗi bước context = 100 ký tự cuối đã sinh → append 1 token → lặp <code>--generate 500</code> lần</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> mặc định argparse là
+      <code>temperature=0.8, top-k=8</code> — chính là "sweet spot" của bài.
+      Khi sinh văn bản: temperature 0.7–1.0 và top-k 8–40 thường cho kết quả
+      cân bằng; đổi 1 tham số mỗi lần, giữ seed cố định để so sánh công bằng.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — script cần
+      TensorFlow, lần đầu tải corpus Shakespeare (homl.info/shakespeare).
+      Mọi tham số dưới đây lấy trực từ argparse mặc định của
+      <code>01_char_rnn_stateless.py</code>.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter16_nlp_rnns_attention_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 01_char_rnn_stateless.py --epochs 3 --limit-chars 200000   <span class="dim"># README gợi ý</span>
+<span class="dim"># mặc định: --epochs 3 --seq-length 100 --batch-size 64 --units 128
+#           --limit-chars 250000 --generate 500 --temperature 0.8 --top-k 8</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_16_1.html</code><span>Trang bạn đang đọc — lab sampling playground</span></li>
+      <li><code>01_char_rnn_stateless.py</code><span>Script huấn luyện GRU ký tự + sinh văn bản</span></li>
+      <li><code>common.py</code><span>set_seeds(42), shakespeare_text(), make_output_dir()</span></li>
+      <li><code>outputs/char_rnn_generated.txt</code><span>500 ký tự sinh ra (tạo khi chạy)</span></li>
+      <li><code>outputs/char_rnn_stateless.keras</code><span>Model đã lưu (tạo khi chạy)</span></li>
+      <li><code>data/datasets/shakespeare.txt</code><span>Corpus tải từ homl.info/shakespeare</span></li>
+      <li><code>README.md</code><span>Lab map cả chương 16 + lệnh chạy</span></li>
+      <li><code>requirements.txt</code><span>tensorflow&gt;=2.15,&lt;2.19 + numpy</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">build_windows — cửa sổ chồng nhau, shuffle stateless</h3>
+    <div class="snippet">
+      <header>01_char_rnn_stateless.py · build_windows() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">build_windows</span>(ids, seq_length, batch_size):
+    ds = tf.data.Dataset.from_tensor_slices(ids)
+    ds = ds.window(seq_length + <span class="tok-n">1</span>, shift=<span class="tok-n">1</span>, drop_remainder=<span class="tok-k">True</span>)
+    ds = ds.flat_map(<span class="tok-k">lambda</span> w: w.batch(seq_length + <span class="tok-n">1</span>))
+    ds = ds.shuffle(<span class="tok-n">100_000</span>, seed=<span class="tok-n">42</span>).batch(batch_size)   <span class="tok-c"># stateless: trộn độc lập</span>
+    <span class="tok-k">return</span> ds.map(<span class="tok-k">lambda</span> w: (w[:, :-<span class="tok-n">1</span>], w[:, <span class="tok-n">1</span>:])).prefetch(tf.data.AUTOTUNE)</pre>
+    <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+      shift=1 → cửa sổ chồng nhau 1 ký tự; y = x dịch 1 → mỗi vị trí huấn luyện
+      "ký tự kế tiếp". drop_remainder=True bỏ cửa sổ cuối ngắn hơn 101.
+    </p>
+    </div>
+
+    <h3 style="margin-top:26px">sample_next — temperature rồi top-k rồi categorical</h3>
+    <div class="snippet">
+      <header>01_char_rnn_stateless.py · sample_next() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">sample_next</span>(logits, temperature=<span class="tok-n">1.0</span>, top_k=<span class="tok-n">0</span>):
+    logits = tf.cast(logits, tf.float32)
+    temperature = max(<span class="tok-k">float</span>(temperature), <span class="tok-n">1e-5</span>)      <span class="tok-c"># tránh chia cho 0</span>
+    logits = logits / temperature                     <span class="tok-c"># vặn độ sắc nét</span>
+    <span class="tok-k">if</span> top_k &gt; <span class="tok-n">0</span>:
+        values, _ = tf.math.top_k(logits, k=min(top_k, <span class="tok-k">int</span>(logits.shape[-<span class="tok-n">1</span>])))
+        cutoff = values[..., -<span class="tok-n">1</span>, tf.newaxis]         <span class="tok-c"># token top-k nhỏ nhất</span>
+        logits = tf.where(logits &lt; cutoff, tf.constant(<span class="tok-n">-1e9</span>, logits.dtype), logits)
+    <span class="tok-k">return</span> <span class="tok-k">int</span>(tf.random.categorical(logits[tf.newaxis, :], <span class="tok-n">1</span>)[<span class="tok-n">0</span>, <span class="tok-n">0</span>].numpy())</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> expected output (from script docs) · python 01_char_rnn_stateless.py</header>
+<pre><span class="dim"># Script cần TensorFlow — output dưới đây trích từ các câu print trong source,
+# KHÔNG phải số liệu chạy thật (loss/accuracy phụ thuộc run, script không in cố định).</span>
+
+Model: "sequential"                 <span class="dim"># model.summary() — kiến trúc:</span>
+ ├─ Embedding (n_tokens × 64)
+ ├─ GRU (128 units, return_sequences=True)
+ └─ Dense (n_tokens)
+Epoch 1/3 ... loss / accuracy       <span class="dim"># model.fit(ds, epochs=3) — giá trị tùy run</span>
+Epoch 2/3 ...
+Epoch 3/3 ...
+
+--- GENERATED TEXT ---
+ to be or not to be<span class="dim">&lt;500 ký tự tiếp theo do mô hình sinh — nội dung phụ thuộc
+temperature=0.8, top-k=8, seed 42; lưu tại outputs/char_rnn_generated.txt&gt;</span>
+
+Saved: outputs/char_rnn_generated.txt and outputs/char_rnn_stateless.keras</pre>
+    </div>
+
+    <div class="defn">
+      <strong>Lưu ý trung thực:</strong> script chỉ <code>print()</code> đúng 2
+      chuỗi cố định — <code>"--- GENERATED TEXT ---"</code> và
+      <code>"Saved: ..."</code> (dòng 68, 72). Còn loss/accuracy và nội dung văn
+      bản sinh ra <em>không được docstring ghi trước</em> — hãy tự chạy để thấy
+      số thật. Lần đầu chạy sẽ tải Shakespeare về <code>data/datasets/</code>.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Sampling playground — temperature &amp; top-k</h2>
+    <p class="intro prose">
+      Lab mô phỏng đúng công thức <code>sample_next()</code> trên một
+      <strong>vector logits minh hoạ</strong> (12 token, cố định —
+      <em>không phải output của script</em>). Kéo 2 slider để xem softmax
+      scaling + top-k mask đổi phân phối xác suất như thế nào; readout tính
+      entropy, xác suất token top-1 và số token được phép — cùng thuật toán với
+      code thật, chỉ khác dữ liệu đầu vào.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <div class="varbars" id="probBars" aria-label="Xác suất các token sau temperature và top-k"></div>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Token được phép (trong top-k)</span>
+        <span><i class="sw-dot" style="background:var(--line)"></i>Bị mask (−1e9, p ≈ 0)</span>
+        <span class="mono" id="canvasNote">Logits minh hoạ — không phải output script</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="tempSlider">Temperature (T)</label>
+            <span class="c-value" id="tempLabel">0.80</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="tempSlider" min="0.1" max="2" step="0.05" value="0.8">
+          </div>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="topkSlider">Top-k (0 = tắt mask)</label>
+            <span class="c-value" id="topkLabel">8</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="topkSlider" min="0" max="12" step="1" value="8">
+          </div>
+          <p class="ctrl-note">
+            Mặc định script: <strong>T=0.8, top-k=8</strong>.
+            T↓ phân phối sắc nét hơn (an toàn, hay lặp); T↑ phẳng hơn (ngẫu nhiên, dễ sai).
+            top-k=8 giữ 8 token tốt nhất, 4 token còn lại bị mask về −1e9.
+            Thử T=0.1 để gần argmax, hay top-k=0 + T=1.5 cho sampling "tự do".
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Phân phối hiện tại</h3>
+          <dl>
+            <dt>p(top-1)</dt><dd class="good" id="valTopP">—</dd>
+            <dt>Entropy (bits)</dt><dd id="valEntropy">—</dd>
+            <dt>Token được phép</dt><dd id="valAllowed">—</dd>
+            <dt>Chế độ</dt><dd id="valMode">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · Chế độ lấy mẫu — đọc theo T và top-k</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Thiết lập</th><th>Phân phối sau scaling</th><th>Văn bản sinh ra</th><th>Dùng khi</th></tr>
+        </thead>
+        <tbody id="regime-tbody">
+          <tr><td colspan="4" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="intro prose" style="margin-top:14px;font-size:0.9rem">
+      <strong>Đọc bảng:</strong> dòng đang chọn (khớp slider) được tô sáng —
+      đây là hành vi <em>tương đối</em> của temperature/top-k (đặc tính toán
+      softmax), không phải benchmark văn bản cụ thể; văn bản thật còn phụ thuộc
+      model đã train tới đâu.
+    </p>
+
+    <h3 style="margin-top:26px">Bảng 2 · Tham số argparse — lấy từ source</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Flag</th><th>Mặc định</th><th>Vai trò</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="mono">--epochs</td><td class="num">3</td><td class="muted">Số epoch fit trên cửa sổ đã shuffle</td></tr>
+          <tr><td class="mono">--seq-length</td><td class="num">100</td><td class="muted">Độ dài context (cửa sổ 101 ký tự → x=100)</td></tr>
+          <tr><td class="mono">--batch-size</td><td class="num">64</td><td class="muted">Số cửa sổ mỗi batch</td></tr>
+          <tr><td class="mono">--units</td><td class="num">128</td><td class="muted">Số unit GRU</td></tr>
+          <tr><td class="mono">--limit-chars</td><td class="num">250000</td><td class="muted">Cắt corpus sau 250k ký tự (README gợi ý 200000)</td></tr>
+          <tr><td class="mono">--generate</td><td class="num">500</td><td class="muted">Số ký tự sinh ra sau seed</td></tr>
+          <tr><td class="mono">--temperature</td><td class="num">0.8</td><td class="muted">Chia logits trước khi sample (floor 1e-5)</td></tr>
+          <tr><td class="mono">--top-k</td><td class="num">8</td><td class="muted">Giữ k logits lớn nhất; 0 = không mask</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Char-RNN trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Stateless char-RNN là baseline kinh điển cho language model mức ký tự —
+      nhanh để dựng, dễ giải thích, nhưng có giới hạn ngữ cảnh rõ ràng.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng stateless char-RNN</div>
+        <p>Baseline nhanh cho character-level LM; data nhỏ (250k ký tự là vừa); demo teaching, sinh text ngắn; pipeline cần token-level next-char prediction. Shuffle stateless đơn giản, không lo bug reset state giữa batch.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
+        <p>Cần ngữ cảnh dài &gt; 100 ký tự → 16.2 (stateful) hoặc <code>11_mini_gpt_causal_language_model.py</code> (mini GPT, attention). Production text → pretrained model (16.12–16.14, Hugging Face). Dịch máy/sequence-to-sequence → 16.5–16.9. Cần xếp hạng beam → 16.10 thay vì greedy/sample đơn.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) <code>set_seeds()</code> trước khi train — tái lập; (2) chạy thử <code>--epochs 1 --limit-chars 50000</code> trước khi full; (3) T=0.7–1.0, top-k 8–40; (4) đổi 1 tham số mỗi lần, giữ seed; (5) lưu <code>.keras</code> + text ra <code>outputs/</code> để so sánh các run.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>temperature=0</strong> → script phải floor 1e-5, nếu tự viết quên sẽ chia cho 0;
+          (2) <strong>hiểu nhầm top-k=0</strong> — không phải "chọn 0 token" mà là <em>tắt</em> mask;
+          (3) <strong>quên -2</strong> khi đổi vectorizer → lệch index OOV/padding;
+          (4) <strong>context dài hơn seq_length</strong> — chỉ lấy <code>generated[-seq_length:]</code>, không lấy hết;
+          (5) <strong>seed char ngoài vocab</strong> (chữ hoa/ký tự lạ) → script map về index 0.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>16.2 stateful</strong>: cửa sổ không chồng, giữ hidden state giữa batch — nhớ stream dài hơn, nhưng phải reset state đúng chỗ.
+          <strong>16.10 beam search</strong>: giữ top-k hypothesis thay vì sample 1 đường — tốt cho translation.
+          <strong>Mini GPT (script 11)</strong>: causal self-attention, context dài hơn nhiều.
+          <strong>Transformer pretrained (16.12–16.14)</strong>: không train từ đầu, sinh text chất lượng cao ngay.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và cài requirements (venv + pip install -r requirements.txt)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy 01_char_rnn_stateless.py (epochs nhỏ trước) — đọc outputs/char_rnn_generated.txt</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở Interactive HTML — kéo temperature &amp; top-k, đọc entropy / p(top-1) / token được phép</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Chạy lại với --temperature 0.5 và 1.2 (cùng seed) — so văn bản sinh ra</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Đọc lại build_windows + sample_next — chỉ ra dòng shuffle stateless và dòng mask top-k</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> "Stateless" trong bài 16.1 nghĩa là gì? Model còn "nhớ" được bao xa?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>Stateless = cửa sổ được xử lý độc lập</strong>: <code>shuffle(100_000, seed=42)</code> trộn các cửa sổ chồng nhau, hidden state GRU <em>không</em> được giữ giữa các batch. Model chỉ "nhớ" trong <strong>100 ký tự</strong> (<code>seq_length</code>) của input hiện tại — hết cửa sổ là hết trí nhớ. Muốn giữ state → bài 16.2 (stateful).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Vì sao chia logits cho temperature trước khi sample? T=0.8 vs T=1.5 khác gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <code>logits / T</code> rồi softmax — T điều khiển độ sắc nét phân phối. <strong>T &lt; 1 (0.8)</strong>: peak sắc hơn → token hay được chọn có xác suất áp đảo → văn bản mạch lạc, hay lặp. <strong>T &gt; 1 (1.5)</strong>: phân phối phẳng → token hiếm vẫn có cửa → sáng tạo hơn nhưng dễ sai, nhảm. T→0 gần argmax (dead loop). Script chặn T ≥ 1e-5.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> top-k=8 làm gì với 1 logit vector độ dài n_tokens? top-k=0 thì sao?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        Sau khi chia temperature: lấy <code>tf.math.top_k(logits, k=8)</code>, cutoff = giá trị nhỏ nhất trong top-8, mọi logit <code>&lt; cutoff</code> bị <code>tf.where</code> mask về <strong>−1e9</strong> → softmax ≈ 0 → chỉ 8 token có thể được sample. <strong>top-k=0</strong>: khối <code>if top_k &gt; 0</code> không chạy — <em>tắt</em> mask, dùng toàn bộ vocab (không phải "chọn 0 token").
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Cửa sổ huấn luyện (x, y) được xây như thế nào? Vì sao y phải là x dịch 1?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <code>window(seq_length + 1 = 101, shift=1)</code> cắt chuỗi thành đoạn 101 ký tự chồng nhau 1 ký tự, rồi <code>map (w[:, :-1], w[:, 1:])</code> → <strong>x = 100 ký tự đầu, y = 100 ký tự sau (dịch 1)</strong>. Ở vị trí i, model thấy x[0..i] và phải dự đoán y[i] = ký tự kế tiếp — đúng bài toán next-character prediction; loss tính song song mọi vị trí nhờ <code>return_sequences=True</code>.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Vòng sinh 500 ký tự từ seed "to be or not to be" hoạt động ra sao mỗi bước?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        Seed được lower và map qua vocab (ký tự lạ → index 0). Mỗi bước: <code>context = generated[-seq_length:]</code> (100 ký tự cuối, không lấy hết lịch sử), forward 1 lần, lấy logits vị trí cuối <code>model(x)[0, -1]</code>, gọi <code>sample_next(logits, 0.8, 8)</code> → append 1 token → lặp đúng <code>--generate 500</code> lần. Kết quả ghi <code>outputs/char_rnn_generated.txt</code>.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Vì sao script phải làm <code>ids = vec([text])[0] - 2</code> và <code>vocab = vec.get_vocabulary()[2:]</code>?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <code>TextVectorization</code> dành 2 index đầu tiên cho <strong>0 = padding</strong> và <strong>1 = OOV</strong> (reserved). Trừ 2 để id 0 là ký tự thật đầu tiên; <code>get_vocabulary()[2:]</code> cắt bỏ 2 mục reserved — hai vế khớp nhau. Quên trừ 2 → lệch index, mô hình học sai bảng chữ cái.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao cần temperature và top-k thay vì argmax hay sampling thuần?</summary>
+      <div class="soc-a"><strong>Argmax</strong> = greedy: luôn chọn token hay nhất → vòng lặp lặp lại vô hạn, không khám phá. <strong>Sampling thuần (T=1, top-k=0)</strong> cho cả token xác suất thấp cơ hội → sai chính tả, văn bản đứt đoạn. Temperature vặn độ sắc nét (sáng tạo ↔ mạch lạc), top-k cắt đuôi xác suất (loại token "vớ vẩn"). <strong>Tự kiểm chứng:</strong> chạy script 3 lần với T=0.4 / 0.8 / 1.5, cùng seed 42, so 3 file output.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất "stateless" khác "stateful" (16.2) ở đâu?</summary>
+      <div class="soc-a"><strong>Stateless (16.1)</strong>: cửa sổ chồng nhau (shift=1), shuffle ngẫu nhiên, mỗi batch độc lập — đơn giản, đúng, nhưng trí nhớ chỉ ≤ seq_length. <strong>Stateful (16.2)</strong>: cửa sổ không chồng, giữ hidden state giữa các batch liên tiếp, phải reset state đúng vị trí (callback) — nhớ được stream dài, nhưng batch phải giữ thứ tự. Đổi 1 dòng trong <code>build_windows</code> (bỏ shuffle, chia cửa sổ thẳng) là đổi paradigm.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao tái lập (reproduce) đúng kết quả sinh văn bản?</summary>
+      <div class="soc-a"><code>common.set_seeds()</code> set PYTHONHASHSEED, random, numpy, TF seed = 42; <code>shuffle(..., seed=42)</code> trong pipeline; giữ nguyên <em>cùng</em> flags argparse, cùng version TensorFlow, cùng <code>limit-chars</code>. Lưu <code>outputs/char_rnn_generated.txt</code> của từng run để diff. Lưu ý: môi trường khác nhau có thể cho lệch chút do kernel TF — so "chất lượng" chứ không so từng byte.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu tăng temperature lên 2.0 và tắt top-k thì điều gì xảy ra?</summary>
+      <div class="soc-a">Phân phối gần như phẳng: mọi token trong vocab có xác suất xấp xỉ đều → sample gần như random characters. Văn bản sẽ <strong>đứt mạch, sai chính tả, vô nghĩa</strong> — mô hình đã học gì cũng bị "phẳng hoá" bỏ. Ngược lại T=0.1 + top-k=1 gần argmax → lặp vòng ngắn. Đây chính là lý do mặc định T=0.8, top-k=8: giữ top-8 nhưng vẫn có randomness vừa phải.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Temperature cao vs thấp — đánh đổi sáng tạo và mạch lạc?</summary>
+      <div class="soc-a">Đánh đổi cố hữu: <strong>T thấp</strong> → an toàn, mạch lạc, nhưng hay lặp (low diversity, mode collapse ở mức ký tự); <strong>T cao</strong> → đa dạng, "táo bạo", nhưng tăng tỷ lệ token hiếm → lỗi chính tả, mất grammar. Top-k thêm 1 trục: k lớn cho tự do nhưng dễ vớ token xấu; k nhỏ (1–3) cưỡng bức "chỉ chọn từ hay". Thực tế: sweep T × k như mini project bên dưới, chấm tay chất lượng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Char-RNN có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) <strong>Repetition</strong> — mô hình yếu/argmax → vòng lặp "to be or not to be to be..."; (2) <strong>Quên chính tả</strong> — context 100 ký tự ngắn, không nắm rule dài; (3) <strong>Overfit corpus nhỏ</strong> — limit-chars quá thấp → thuộc lòng; (4) <strong>Stateless mất stream</strong> — câu dài bị cắt giữa cửa sổ; (5) <strong>Lệch index OOV</strong> — quên trừ 2. Fix hướng: 16.2 stateful, script 11 (mini GPT attention), data lớn hơn.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết mô hình đã học được gì?</summary>
+      <div class="soc-a">(1) <strong>Loss/accuracy từng epoch</strong> từ <code>model.fit</code> — loss giảm, accuracy tăng là học thật; (2) <strong>Đọc output</strong> — text sinh ra có cụm từ Shakespeare, có newline, không dead loop; (3) <strong>So sánh control</strong> — model chưa train + cùng sampling cho text hoàn toàn loạn; (4) <strong>Đổi seed text</strong> — "king lear" hay "hamlet" xem model có tiếp tục mạch đúng style không. Không có perplexity in sẵn — tự tính từ loss nếu muốn.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ 16.1 với các bài còn lại của chương 16?</summary>
+      <div class="soc-a"><strong>16.0</strong> (character tokenization) đã dựng <code>TextVectorization(split="character")</code> mà bài này dùng lại; <strong>16.2</strong> sửa đúng hạn chế stateless; <strong>16.5–16.6</strong> nâng thành encoder–decoder dịch máy; <strong>16.7–16.9</strong> thêm attention rồi Transformer — giải quyết context ngắn của GRU; <strong>16.10</strong> beam search thay sampling 1-path; <strong>script 11</strong> mini GPT với causal attention; <strong>16.12–16.14</strong> dùng pretrained, không train từ đầu. Sampling temperature/top-k ở đây chính là tiền đề của mọi decoder phía sau.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng sampling này vào sản phẩm ở đâu?</summary>
+      <div class="soc-a">(1) <strong>Text generation API</strong> — expose temperature/top-k (top-p cũng tương tự) cho user; (2) <strong>Data augmentation</strong> — sinh biến thể text với T cao; (3) <strong>Code/completion demo</strong> — char-level vẫn chạy được trên edge; (4) <strong>Giải thích model</strong> — visualize xác suất ký tự kế tiếp từng bước. Trong production LLM: cùng 2 nút này (cùng với top-p, repetition penalty) nằm ở inference server — hiểu char-RNN là hiểu gốc rễ.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng <code>01_char_rnn_stateless.py</code>
+        — trong terminal: (1) chạy sweep temperature <code>0.4 / 0.8 / 1.2</code>
+        với <code>--top-k 8</code> cố định, lưu 3 file output và so chất lượng
+        (lặp, chính tả, mạch); (2) sweep <code>--top-k 0 / 8 / 40</code> với
+        <code>--temperature 0.8</code>; (3) với 1 thiết lập tốt nhất, đổi seed
+        text trong code sang 1 câu Shakespeare khác và chạy lại; (4) (khám phá)
+        so với <code>02_char_rnn_stateful.py</code> cùng epochs — stateful có
+        "nhớ" đoạn dài hơn không?
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Stateless = cửa sổ độc lập</strong> — shuffle buffer 100k seed 42, GRU chỉ nhớ trong seq_length=100 ký tự.</li>
+      <li><strong>Temperature vặn softmax</strong> — chia logits, floor 1e-5; T=0.8 mặc định: sáng tạo vừa phải, vẫn mạch lạc.</li>
+      <li><strong>Top-k cắt đuôi</strong> — giữ k logits lớn nhất, mask −1e9; mặc định 8; top-k=0 là tắt mask.</li>
+      <li><strong>Pipeline 4 bước</strong> — TextVectorization character → window 101 (x,y dịch 1) → Embedding 64 + GRU 128 → Dense vocab; seed + generate 500.</li>
+      <li><strong>Tái lập được</strong> — set_seeds(42) trong common.py; output: outputs/char_rnn_generated.txt + char_rnn_stateless.keras.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>stateless</dt><dd>Training xử lý các cửa sổ độc lập (shuffle, không giữ hidden state giữa batch) — trí nhớ ≤ seq_length.</dd></div>
+      <div><dt>GRU</dt><dd>Gated Recurrent Unit — RNN có cổng reset/update; bài dùng 128 units, return_sequences=True.</dd></div>
+      <div><dt>temperature</dt><dd>Chia logits trước khi lấy mẫu: T&lt;1 sắc nét, T&gt;1 phẳng; chặn dưới 1e-5.</dd></div>
+      <div><dt>top-k sampling</dt><dd>Chỉ giữ k logit lớn nhất (mask phần còn lại về −1e9) trước categorical sample; 0 = tắt.</dd></div>
+      <div><dt>character tokenization</dt><dd>TextVectorization(split="character", standardize="lower") — mỗi ký tự là 1 token; trừ 2 index reserved.</dd></div>
+      <div><dt>next-character window</dt><dd>Cửa sổ 101 ký tự chia thành (x = 100 ký tự, y = x dịch 1) — mỗi vị trí dự đoán ký tự kế tiếp.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 16 · Lesson 16.1 — Stateless Char-RNN</span>
+    <span class="mono">GRU 128 · seq 100 · batch 64 · T=0.8 · top-k=8 · generate 500 · seed 42</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab sampling playground: temperature + top-k trên logits minh hoạ ══ */
+(() => {
+  const $ = id => document.getElementById(id);
+
+  /* Logits minh hoạ 12 token — KHÔNG phải output của script, chỉ để minh hoạ
+     đúng công thức sample_next(): logits/T rồi top-k mask rồi softmax. */
+  const VOCAB = [" ", "e", "t", "a", "o", "n", "r", "i", "s", "l", "h", "d"];
+  const LOGITS = [4.2, 3.8, 3.1, 2.7, 2.4, 2.0, 1.6, 1.2, 0.8, 0.3, -0.2, -0.8];
+
+  const REGIMES = [
+    { t: 0.1, k: 1,  name: "T=0.1, top-k=1", dist: "Gần như deterministic (argmax)", text: "Lặp vòng ngắn, ít khám phá", use: "Gỡ lỗi: xem token hay nhất" },
+    { t: 0.4, k: 8,  name: "T=0.4, top-k=8", dist: "Sắc nét, top-8 dominate", text: "Mạch lạc, hơi lặp", use: "Text an toàn, cần ổn định" },
+    { t: 0.8, k: 8,  name: "T=0.8, top-k=8", dist: "Cân bằng — mặc định script", text: "Mạch lạc, có biến thể", use: "Mặc định bài 16.1" },
+    { t: 1.0, k: 0,  name: "T=1.0, top-k=0", dist: "Softmax nguyên bản, toàn vocab", text: "Đa dạng, dễ có token xấu", use: "Không filter — benchmark" },
+    { t: 1.5, k: 0,  name: "T=1.5, top-k=0", dist: "Gần như phẳng", text: "Gần random, dễ sai chính tả", use: "Stress test sáng tạo" }
+  ];
+
+  function computeProbs(T, k) {
+    const t = Math.max(T, 1e-5);
+    const scaled = LOGITS.map(v => v / t);
+    let allowed = scaled.map(() => true);
+    if (k > 0) {
+      const idx = scaled.map((v, i) => [v, i]).sort((a, b) => b[0] - a[0]);
+      const cutoff = idx[Math.min(k, idx.length) - 1][0];
+      allowed = scaled.map(v => v >= cutoff);
+    }
+    let mx = -Infinity;
+    scaled.forEach((v, i) => { if (allowed[i] && v > mx) mx = v; });
+    const exps = scaled.map((v, i) => allowed[i] ? Math.exp(v - mx) : 0);
+    const sum = exps.reduce((a, b) => a + b, 0) || 1;
+    const probs = exps.map(v => v / sum);
+    return { probs, allowed };
+  }
+
+  function renderBars(probs, allowed) {
+    const box = $("probBars");
+    box.innerHTML = "";
+    for (let i = 0; i < VOCAB.length; i++) {
+      const row = document.createElement("div");
+      row.className = "varrow";
+      const ch = VOCAB[i] === " " ? "␣" : VOCAB[i];
+      const pct = (probs[i] * 100);
+      const bar = allowed[i]
+        ? `<div class="track"><i style="width:${pct.toFixed(2)}%"></i></div>`
+        : `<div class="track dim"><i style="width:0%"></i></div>`;
+      row.innerHTML = `<b>${ch}</b>${bar}<span>${pct < 0.05 && allowed[i] ? pct.toFixed(3) : pct.toFixed(2)}%</span>`;
+      if (!allowed[i]) row.style.opacity = "0.55";
+      box.appendChild(row);
+    }
+  }
+
+  function renderRegimes(T) {
+    const tb = $("regime-tbody");
+    tb.innerHTML = "";
+    let best = 0, bestD = Infinity;
+    REGIMES.forEach((r, i) => {
+      const d = Math.abs(r.t - T);
+      if (d < bestD) { bestD = d; best = i; }
+    });
+    REGIMES.forEach((r, i) => {
+      const tr = document.createElement("tr");
+      const note = i === best ? " <span class='good'>← khớp slider (gần nhất)</span>" : "";
+      tr.innerHTML =
+        `<td class="mono">${r.name}${note}</td>` +
+        `<td class="muted">${r.dist}</td>` +
+        `<td class="muted">${r.text}</td>` +
+        `<td class="muted">${r.use}</td>`;
+      if (i === best) tr.style.background = "var(--surface-2)";
+      tb.appendChild(tr);
+    });
+  }
+
+  function update() {
+    const T = parseFloat($("tempSlider").value);
+    const k = parseInt($("topkSlider").value, 10);
+    $("tempLabel").textContent = T.toFixed(2);
+    $("topkLabel").textContent = String(k);
+
+    const { probs, allowed } = computeProbs(T, k);
+    renderBars(probs, allowed);
+    renderRegimes(T);
+
+    const nAllowed = allowed.filter(Boolean).length;
+    const topP = Math.max(...probs);
+    let ent = 0;
+    probs.forEach(p => { if (p > 1e-12) ent -= p * Math.log2(p); });
+
+    $("valTopP").textContent = (topP * 100).toFixed(1) + "%";
+    $("valEntropy").textContent = ent.toFixed(3);
+    $("valAllowed").textContent = nAllowed + " / " + VOCAB.length;
+    $("valMode").textContent = T < 0.5 ? "greedy-ish" : T > 1.2 ? "creative" : "balanced";
+
+    let msg;
+    if (k === 0 && T >= 1.2) {
+      msg = "T=" + T.toFixed(2) + " + top-k=0: phân phối gần phẳng, mọi token đều có cửa — dễ sinh text rối, sai chính tả (đặc tính softmax, không phải output script).";
+    } else if (k === 0) {
+      msg = "T=" + T.toFixed(2) + " + top-k=0: dùng toàn bộ 12 token minh hoạ, không mask — đúng nhánh else của sample_next() khi top_k=0.";
+    } else if (T < 0.5) {
+      msg = "T=" + T.toFixed(2) + " sắc nét: token top-1 chiếm " + (topP * 100).toFixed(1) + "% — gần argmax, dễ lặp. Top-k=" + k + " cắt còn " + nAllowed + " token.";
+    } else if (T > 1.2) {
+      msg = "T=" + T.toFixed(2) + " phẳng: entropy " + ent.toFixed(2) + " bits, top-1 chỉ " + (topP * 100).toFixed(1) + "% — sáng tạo nhưng dễ có token hiếm.";
+    } else {
+      msg = "Mặc định bài (T=0.8, top-k=8): giữ " + nAllowed + " token, top-1 = " + (topP * 100).toFixed(1) + "% — cân bằng mạch lạc / biến thể.";
+    }
+    $("interpret").textContent = msg;
+  }
+
+  $("tempSlider").addEventListener("input", update);
+  $("topkSlider").addEventListener("input", update);
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l161-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l161-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>

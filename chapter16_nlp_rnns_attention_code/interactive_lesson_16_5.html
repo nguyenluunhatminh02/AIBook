@@ -1,0 +1,1594 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>RNN Encoder-Decoder Translation</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='4' cy='8' r='3' fill='%231f77b4'/><circle cx='12' cy='8' r='3' fill='%23ff7f0e'/><path d='M7 8h2' stroke='%235d6675' stroke-width='1.5'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 16.5 về RNN Encoder-Decoder Translation: dịch máy Anh–Spanish với encoder/decoder RNN và teacher forcing, seq2seq, TextVectorization, GRU state vector, SOS/EOS token, mask_zero, exposure bias, spa-eng corpus, bài NLP chương 16. Hay còn gọi là bài NMT với RNN, bài dịch máy encoder-decoder, lesson 16.5.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 9.3/15.11 + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Teacher-forcing shift": select config
+   {default 30000×5, readme 10000×3} → readout pipeline numbers
+   (pairs, split 90/10, batches, seq 20/21); select mode
+   {train teacher-forcing, infer autoregressive} + slider t=0..4
+   → bảng token decoder input/target; Bảng 1 pipeline + Bảng 2
+   train vs inference; frame First Principles + Socratic 9 tầng
+   (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+
+</head>
+<body>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 16.5</span>
+    <span class="name">RNN Encoder-Decoder Translation</span>
+    <span class="file mono">05_rnn_encoder_decoder_translation.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 16 · Natural Language Processing with RNNs and Attention phần 5</span>
+    <h1>RNN Encoder-Decoder Translation</h1>
+    <p class="lead">
+      Một GRU encoder đọc câu Anh (max-length <strong>20</strong>), nén toàn bộ
+      vào <strong>state vector 128 chiều</strong>, rồi một GRU decoder nhả từng
+      token tiếng Spanish — được huấn luyện bằng <strong>teacher forcing</strong>:
+      input là target dịch <strong>trái 1 vị trí</strong>
+      (<code>all_target_ids[:-1]</code> vs <code>all_target_ids[1:]</code>).
+      Đây là baseline NMT của chương, là bàn đạp cho attention (16.6) và
+      Transformer (16.9).
+    </p>
+    <ul class="chips">
+      <li>Teacher forcing shift=1</li>
+      <li>GRU encoder/decoder 128</li>
+      <li>TextVectorization 20/21</li>
+      <li>SOS/EOS + mask_zero</li>
+      <li>spa-eng · split 90/10</li>
+      <li>nadam + token_accuracy</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao dịch máy cần hai RNN?</h2>
+    <p class="intro prose">
+      Học theo Chapter 16 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần Neural Machine Translation với encoder–decoder.
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> một thông dịch viên nghe hết câu tiếng Anh, "ghép lại trong đầu", rồi nói ra câu tiếng Spanish — không dịch từng chữ một. Encoder–decoder RNN làm đúng điều đó.</p>
+<p><strong>Bài này học gì:</strong> NMT với encoder/decoder RNN và teacher forcing — kiến trúc, cách shift dữ liệu, cách train, và giới hạn của nó.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được teacher forcing, tự chạy được script, và biết vì sao bài 16.6 phải thêm attention.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+encoder = bộ mã hóa (đọc câu nguồn) ·
+decoder = bộ giải mã (sinh câu đích) ·
+teacher forcing = ép model dùng đáp án thật khi train ·
+sequence-to-sequence = chuỗi vào, chuỗi ra.</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Dịch máy: câu nguồn và câu đích <em>không dài như nhau</em>, không có ánh xạ từng token. Muốn dùng RNN (thích chuỗi) cho bài toán chuỗi → chuỗi thì phải tách thành hai mạng: một mạng "nghe", một mạng "nói".</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Encoder–decoder là <em>kiến trúc nền</em> của NMT trước attention (16.6) và Transformer (16.9). Hiểu teacher forcing mới hiểu được exposure bias, tại sao inference phải tự feed prediction, và code <code>to_example()</code> trong mọi lab seq2seq.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Phrase-based statistical MT: phrase table (danh sách cụm Anh ↔ Spanish đếm từ corpus) + language model riêng cho câu đích. Nhiều feature engineering thủ công, không generalize sang câu lạ.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v">Phrase-based vỡ với câu chưa từng thấy; seq2seq RNN ở đây lại bị <em>context vector bottleneck</em> — mọi thông tin câu nguồn phải chui qua 1 vector 128 chiều, câu dài (>20 token bị cắt) thì mất thông tin. Đó là lý do 16.6 thêm attention.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Kiến trúc — encoder đọc, decoder viết</h3>
+    <div class="fx">
+      <span class="lbl">Encoder: câu nguồn → state cuối; Decoder: state → câu đích từng token</span>
+      h<sub>T</sub> = GRU(embed(x<sub>1</sub>…x<sub>T</sub>)) &nbsp;·&nbsp;
+      decoder khởi đầu với initial_state = h<sub>T</sub> &nbsp;·&nbsp;
+      P(y<sub>t</sub> | y<sub>&lt;t</sub>, x) = softmax(W · GRU(y<sub>t−1</sub>))
+    </div>
+    <ul class="vars">
+      <li>Script dùng <strong>GRU 128 units</strong> hai bên, embedding <strong>128</strong> với <code>mask_zero=True</code> — padding không làm nhiễu hidden state</li>
+      <li>Encoder trả về <code>_, enc_state</code> (return_state=True); decoder nhận <code>initial_state=enc_state</code> — <strong>đây là "context vector" duy nhất</strong>, shape <code>(batch, 128)</code></li>
+      <li>Loss: <code>SparseCategoricalCrossentropy(from_logits=True)</code>, metric <code>token_accuracy</code>, optimizer <code>nadam</code></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Teacher forcing — shift đúng 1 vị trí</h3>
+    <div class="fx">
+      <span class="lbl">Huấn luyện: input là đáp án thật đã dịch trái 1 bước — mỗi bước học "token kế tiếp"</span>
+      dec_input = all_target_ids[:-1] &nbsp;·&nbsp;
+      label = all_target_ids[1:] &nbsp;·&nbsp;
+      [SOS, y₁, y₂, …] → [y₁, y₂, …, EOS]
+    </div>
+    <ul class="vars">
+      <li>Chuỗi đích được bọc bởi <code>startofseq</code> (SOS) và <code>endofseq</code> (EOS) — decoder biết <em>bắt đầu</em> ở đâu và <em>dừng</em> ở đâu</li>
+      <li><code>dec_vec</code> có <code>output_sequence_length = max_length + 1 = 21</code> — dư 1 chỗ cho shift, sau <code>[:-1]</code>/<code>[1:]</code> cả input lẫn label đều dài <strong>20</strong></li>
+      <li>Trade-off: train nhanh, hội tụ ổn — nhưng inference model tự ăn prediction của chính mình → <strong>exposure bias</strong> (xem Socratic Failure)</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> data được làm sạch trong
+      <code>common.make_spa_eng_pairs()</code>: bỏ <code>¡ ¿</code>, lowercase,
+      seed=42, split <strong>90/10</strong> (train shuffle, valid giữ nguyên thứ tự).
+      Bắt đầu với <code>--epochs 3 --limit-pairs 10000</code> (README khuyến nghị)
+      trước khi chạy default 30000 × 5.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script. Script cần
+      <strong>TensorFlow</strong> và tải corpus <code>spa-eng</code> lần đầu —
+      console dưới đây là <strong>expected output (from script docs)</strong>,
+      chưa chạy thật trên máy trang này (môi trường không có TensorFlow).
+      Mọi con số trong trang suy từ source/README, <em>không bịa</em> loss/accuracy.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter16_nlp_rnns_attention_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 05_rnn_encoder_decoder_translation.py --epochs 3 --limit-pairs 10000   <span class="dim"># README quick run</span>
+python 05_rnn_encoder_decoder_translation.py                                 <span class="dim"># default: 30000 pairs × 5 epochs</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_16_5.html</code><span>Trang bạn đang đọc — lab teacher-forcing shift</span></li>
+      <li><code>05_rnn_encoder_decoder_translation.py</code><span>Script chính — encoder/decoder GRU + teacher forcing</span></li>
+      <li><code>common.py</code><span><code>make_spa_eng_pairs()</code> tải spa-eng · <code>set_seeds(42)</code></span></li>
+      <li><code>README.md</code><span>Curriculum Chapter 16 — 18 lab</span></li>
+      <li><code>requirements.txt</code><span>tensorflow&gt;=2.15,&lt;2.19 + numpy, matplotlib…</span></li>
+      <li><code>outputs/rnn_encoder_decoder_translation.keras</code><span>Model lưu sau khi train (tạo khi bạn chạy)</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Teacher forcing — trái 1 vị trí</h3>
+    <div class="snippet">
+      <header>05_rnn_encoder_decoder_translation.py · to_example() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">to_example</span>(en, es):
+    encoder_ids = enc_vec(tf.reshape(en, (<span class="tok-n">1</span>,)))[<span class="tok-n">0</span>]
+    all_target_ids = dec_vec(tf.reshape(tf.strings.join([<span class="tok-s">"startofseq "</span>, es, <span class="tok-s">" endofseq"</span>]), (<span class="tok-n">1</span>,)))[<span class="tok-n">0</span>]
+    <span class="tok-c"># teacher forcing: input = target[:-1], label = target[1:] — shift 1 vị trí</span>
+    <span class="tok-k">return</span> (encoder_ids, all_target_ids[:-<span class="tok-n">1</span>]), all_target_ids[<span class="tok-n">1</span>:]</pre>
+    <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+      <code>dec_vec</code> có <code>output_sequence_length=max_length+1=21</code>
+      để chứa SOS + shift; sau slicing cả input lẫn label đều dài 20 — khớp
+      <code>Input(shape=(max_length,))</code> của decoder.
+    </p>
+    </div>
+
+    <h3 style="margin-top:26px">Mô hình — state cuối encoder làm initial_state decoder</h3>
+    <div class="snippet">
+      <header>05_rnn_encoder_decoder_translation.py · model build (trích)</header>
+<pre>enc_emb = tf.keras.layers.Embedding(enc_vec.vocabulary_size(), <span class="tok-n">128</span>, mask_zero=<span class="tok-k">True</span>)(enc_input)
+_, enc_state = tf.keras.layers.GRU(args.units, return_state=<span class="tok-k">True</span>)(enc_emb)
+dec_emb = tf.keras.layers.Embedding(dec_vocab_size, <span class="tok-n">128</span>, mask_zero=<span class="tok-k">True</span>)(dec_input)
+dec_seq = tf.keras.layers.GRU(args.units, return_sequences=<span class="tok-k">True</span>)(dec_emb, initial_state=enc_state)
+logits = tf.keras.layers.Dense(dec_vocab_size)(dec_seq)
+model.compile(optimizer=<span class="tok-s">"nadam"</span>, loss=tf.keras.losses.SparseCategoricalCrossentropy(from_logits=<span class="tok-k">True</span>),
+              metrics=[tf.keras.metrics.SparseCategoricalAccuracy(name=<span class="tok-s">"token_accuracy"</span>)])</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 05_rnn_encoder_decoder_translation.py · expected output (from script docs)</header>
+<pre><span class="dim"># model.summary() — shape suy cố định từ source (max_length=20, units=128, emb=128);
+# Param của Embedding/Dense phụ thuộc vocabulary_size() từ corpus → không bịa số.</span>
+Model: "functional_1"
+____________________________________________________________________________________________________
+ Layer (type)                   Output Shape              Param #
+====================================================================================================
+ encoder_ids (InputLayer)       [(None, 20)]              0
+ embedding (Embedding)          (None, 20, 128)           enc_vocab × 128
+ gru (GRU)                      [(None, 128), (None, 128)] 99072   <span class="dim"># 3×(128·128 + 128·128 + 2·128)</span>
+ decoder_ids (InputLayer)       [(None, 20)]              0
+ embedding_1 (Embedding)        (None, 20, 128)           dec_vocab × 128
+ gru_1 (GRU)                    (None, 20, 128)           99072
+ dense (Dense)                  (None, 20, dec_vocab)     dec_vocab × 129
+====================================================================================================
+Total params: 198144 + 128·enc_vocab + 257·dec_vocab  <span class="dim"># công thức, không phải số đọc từ run</span>
+
+Epoch 1/3 - loss: ... - token_accuracy: ... - val_loss: ... - val_token_accuracy: ...
+<span class="dim"># → số loss/accuracy cụ thể phụ thuộc corpus + phiên bản TF/GPU — chạy script để lấy thật</span>
+...
+Saved model. target vocab=&lt;dec_vocab&gt;; SOS=&lt;sos_id&gt;, EOS=&lt;eos_id&gt;
+<span class="dim"># đúng format f-string trong source; giá trị phụ thuộc spa-eng tải về — không bịa.</span></pre>
+    </div>
+
+    <p class="muted" style="font-size:0.85rem;margin-top:12px">
+      Số loss/accuracy từng epoch <strong>không được bịa</strong> trên trang này:
+      script cần TensorFlow, máy tạo trang không cài TF và corpus spa-eng chưa tải.
+      Sau khi bạn chạy với TF, dán <code>val_token_accuracy</code> cuối vào bảng
+      experiment để so sánh với readout.
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Teacher-forcing shift lab</h2>
+    <p class="intro prose">
+      Lab dùng số <strong>suy từ source/README</strong> (không phải số training).
+      Chọn config để đọc pipeline numbers (pairs, split 90/10, batches/epoch,
+      seq 20/21). Kéo slider <strong>t</strong> để soi từng bước shift giữa
+      decoder input và target; đổi mode <strong>train ↔ inference</strong> để
+      thấy teacher forcing khác autoregressive ở đâu.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ bảng token — hãy bật JavaScript.</p></noscript>
+        <div id="tokViz" aria-label="Bảng token decoder input theo bước t"></div>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Decoder input</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Target (label)</span>
+        <span class="mono" id="canvasNote">cột sáng = bước t đang soi</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="cfgSelect">Config</label>
+            <span class="c-value" id="cfgLabel">—</span>
+          </div>
+          <select id="cfgSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="default" selected>Default script (30000 pairs × 5 epochs)</option>
+            <option value="readme">README quick run (10000 pairs × 3 epochs)</option>
+          </select>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="modeSelect">Mode</label>
+            <span class="c-value" id="modeLabel">—</span>
+          </div>
+          <select id="modeSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="train" selected>Training · teacher forcing</option>
+            <option value="infer">Inference · autoregressive</option>
+          </select>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="tSlider">Decoder step t</label>
+            <span class="c-value" id="tLabel">t = 0</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="tSlider" min="0" max="4" step="1" value="0" aria-label="Chọn bước decoder 0 đến 4">
+          </div>
+          <p class="ctrl-note" id="stepNote">—</p>
+        </div>
+        <div class="readout">
+          <h3>Pipeline numbers (suy từ source)</h3>
+          <dl>
+            <dt>Pairs</dt><dd id="valPairs">—</dd>
+            <dt>Train / Valid</dt><dd id="valSplit">—</dd>
+            <dt>Batches / epoch (tr / va)</dt><dd id="valBatches">—</dd>
+            <dt>Seq len enc / dec (vec)</dt><dd id="valSeq">—</dd>
+            <dt>Vocab cap</dt><dd id="valVocab">—</dd>
+            <dt>GRU units / Emb dim</dt><dd id="valUnits">—</dd>
+            <dt>Epochs / total steps</dt><dd id="valEpochs">—</dd>
+          </dl>
+          <h3 style="margin-top:14px">Bước t hiện tại</h3>
+          <dl>
+            <dt>Decoder input[t]</dt><dd id="valDecIn">—</dd>
+            <dt>Target[t] (label)</dt><dd id="valTgt">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · Pipeline theo config (row đang chọn sáng lên)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Config</th><th>Pairs</th><th>Train/Valid</th><th>Batches/epoch</th><th>Epochs</th><th>Total steps</th><th>Seq enc/dec</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody id="cfg-tbody">
+          <tr><td colspan="8" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 2 · Training (teacher forcing) vs Inference (autoregressive)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Khía cạnh</th><th>Training · teacher forcing</th><th>Inference · autoregressive</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="mono">input[t]</td><td>token <em>thật</em> từ target đã shift (dùng cả label)</td><td>t=0: <code>startofseq</code>; t&gt;0: <strong>prediction của chính model</strong> ở bước t−1</td></tr>
+          <tr><td class="mono">label[t]</td><td>target[t] — token thật kế tiếp</td><td>không có — model tự chốt từng bước</td></tr>
+          <tr><td class="mono">gradient</td><td>nhận signal trực tiếp từ đáp án → hội tụ nhanh</td><td>không train — chỉ forward</td></tr>
+          <tr><td class="mono">rủi ro</td><td>model "quen" thấy đáp án thật → <strong>exposure bias</strong></td><td>lỗi nhỏ tích lũy thành lỗi lớn (error accumulation)</td></tr>
+          <tr><td class="mono">dừng</td><td>EOS nằm trong label, học được khi nào dừng</td><td>phải kiểm tra token == EOS mỗi bước, kèm max_len</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc lab:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Bảng 1</strong>: default = 27000/3000 train/valid, 422 batches/epoch, 2110 steps tổng;
+      README quick = 9000/1000, 141 batches, 423 steps — chạy nhanh hơn ~5×, hợp để dò trước.</li>
+      <li><strong>Soi slider</strong>: ở t=0 decoder input luôn là <code>startofseq</code>, target là token thật đầu tiên — đó là "mồi" cho decoder.
+      Các bước sau input đúng là label[t−1] — minh chứng trực tiếp của shift <code>[:-1]</code>/<code>[1:]</code>.</li>
+      <li><strong>Đổi sang Inference</strong>: cùng một chuỗi nhưng input[t&gt;0] giờ là output model — nếu bước trước sai, bước sau sai theo. Teacher forcing đẹp lúc train, nhưng số đẹp không guarantee số khi deploy.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Encoder–decoder trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Baseline NMT rõ ràng, train được trên CPU — nhưng chỉ là điểm xuất phát.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng encoder-decoder RNN</div>
+        <p>Corpus song ngữ nhỏ (10k–30k pairs), cần baseline giải thích được từng bước, huấn luyện trên CPU/colab miễn phí. Model nhỏ (GRU 128) lưu <code>.keras</code> để inference. Làm nền để so sánh với attention/Transformer cùng data.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
+        <p>Câu dài (bị cắt ở max-length 20) → context vector 128 chiều không đủ. Cần chất lượng dịch thật → pretrained NMT hoặc Transformer (16.9). Cần biết model "nhìn" vào đâu khi dịch → attention (16.6). Cần top-k phương án → beam search (16.10).</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Luôn có SOS/EOS; (2) <code>mask_zero=True</code> cho mọi embedding có padding; (3) shift đúng 1 vị trí và giữ <code>max_length+1</code> cho decoder vectorizer; (4) seed=42, split 90/10, <em>không shuffle</em> validation; (5) bắt đầu <code>--limit-pairs 10000</code>; (6) kiểm tra dịch tay vài câu, đừng chỉ tin token_accuracy.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên shift</strong> → input == label, model học identity, loss không giảm đúng;
+          (2) <strong>Quên SOS/EOS</strong> → inference không biết bắt đầu/dừng;
+          (3) <strong>Không mask padding</strong> → GRU bị "wash out" bởi chuỗi 0;
+          (4) <strong>Đánh giá bằng teacher forcing</strong> → số đẹp lúc eval nhưng autoregressive thật tệ (exposure bias);
+          (5) <strong>Max-length quá nhỏ</strong> → câu dài bị cắt mất đầu/cuối, dịch sai có hệ thống.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>16.3</strong> (IMDB GRU): GRU phân loại, không decode — chỉ dùng state làm feature.
+          <strong>16.6</strong> (RNN attention): BiLSTM encoder + Luong attention — decoder "nhìn lại" từng bước vào chuỗi nguồn, sửa bottleneck.
+          <strong>16.9</strong> (Transformer NMT): self-attention thay RNN hoàn toàn.
+          <strong>16.10</strong> (beam search): giữ top-k hypothesis khi decode thay greedy.
+          <strong>Chapter 15</strong>: kiến trúc GRU/LSTM mà bài này dùng lại.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và cài requirements (venv + tensorflow&gt;=2.15)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy README quick run — ghi val_token_accuracy cuối + dòng "Saved model. target vocab=…"</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở Interactive HTML — đổi 2 config, đối chiếu readout với kết quả chạy thật</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Kéo slider t=0..4, đổi mode train/inference — giải thích shift [:-1]/[1:] bằng lời</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Đọc Bảng 1 + Bảng 2 — chỉ ra exposure bias nằm ở dòng nào</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Teacher forcing là gì? Trong script, hàm to_example trả về gì để thực hiện nó?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        Teacher forcing = khi train, decoder nhận <strong>token thật</strong> từ chuỗi đích (đã shift trái 1) làm input ở mỗi bước, thay vì nhận prediction của chính nó. Script thực hiện bằng
+        <code>return (encoder_ids, all_target_ids[:-1]), all_target_ids[1:]</code> —
+        input = <code>[:-1]</code>, label = <code>[1:]</code>, lệch đúng 1 vị trí.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Vì sao dec_vec có output_sequence_length = max_length + 1 trong khi Input của decoder chỉ là max_length?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        Chuỗi đích phải chứa đủ <strong>SOS + nội dung + EOS</strong> <em>rồi</em> mới shift. Nếu vectorizer chỉ cắt ở 20 thì sau <code>[:-1]</code>/<code>[1:]</code> sẽ bị thiếu token ở cuối. Với <code>max_length+1 = 21</code>, sau slicing cả input lẫn label đều đúng <strong>20</strong> — khớp <code>tf.keras.Input(shape=(max_length,))</code>.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Encoder truyền "bức tranh câu nguồn" cho decoder dưới dạng gì? Vì sao nói đó là bottleneck?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        Chỉ truyền <strong>một hidden state cuối</strong> của GRU — <code>_, enc_state = GRU(..., return_state=True)</code>, shape <code>(batch, 128)</code>, dùng làm <code>initial_state</code> cho decoder. Mọi thông tin của câu nguồn (từ vựng, trật tự, ý nghĩa) phải nén trong 128 chiều — câu dài thì mất thông tin. Đây là bottleneck mà attention (16.6) sửa bằng cách cho decoder truy cập <em>toàn bộ</em> chuỗi encoder.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> mask_zero=True trong hai Embedding giải quyết vấn đề gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Câu ngắn hơn max-length được <strong>pad bằng token id 0</strong> ở cuối. Nếu không mask, GRU sẽ "đọc" chuỗi 0 này ở mọi bước — hidden state bị wash out bởi padding, token thật ở đầu câu bị ảnh hưởng. <code>mask_zero=True</code> khiến recurrent layer <b>bỏ qua</b> các vị trí pad (README note 2 cũng nhấn mạnh điều này cho sentiment lab).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Train dùng teacher forcing, còn inference dùng gì? Hệ quả là gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        Inference chạy <strong>autoregressive</strong>: bước 0 nạp <code>startofseq</code>, các bước sau nạp <strong>prediction của chính model</strong> ở bước trước (README note 3). Hệ quả là <strong>exposure bias</strong> — train thấy đáp án thật, inference thấy lỗi của chính mình; lỗi nhỏ tích lũy thành lỗi lớn. Đó là lý do số <code>val_token_accuracy</code> (teacher forcing) thường cao hơn chất lượng dịch thật khi decode.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Script in dòng cuối cùng là gì? Giá trị trong đó xác định bằng cách nào?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <code>Saved model. target vocab=&lt;dec_vocab_size&gt;; SOS=&lt;sos_id&gt;, EOS=&lt;eos_id&gt;</code>
+        — model lưu ở <code>outputs/rnn_encoder_decoder_translation.keras</code>.
+        Giá trị phụ thuộc corpus spa-eng tải về: <code>dec_vocab_size = dec_vec.vocabulary_size()</code> (≤ vocab-size 10000),
+        <code>sos_id</code>/<code>eos_id</code> là index của <code>startofseq</code>/<code>endofseq</code> trong vocabulary — chỉ biết chắc khi chạy script.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao seq2seq cần HAI RNN chứ không một RNN duy nhất?</summary>
+      <div class="soc-a">Vì input và output <strong>không cùng độ dài, không cùng ngôn ngữ, không alignment từng position</strong>. Một RNN chung phải vừa "đọc" vừa "viết" cùng lúc — không tách được phase. Hai mạng tách roles: encoder tích lũy state <em>trước</em> khi sinh token đầu tiên; decoder bắt đầu sinh <em>sau khi</em> encoder xong. Tách rời còn cho phép beam search, teacher forcing và attention được định nghĩa sạch ở phía decoder. <strong>Tự kiểm chứng:</strong> vẽ pipeline "đọc hết → rồi viết" vs "vừa đọc vừa viết" — bài nào có vẻ đúng với dịch máy?</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của teacher forcing là gì — vì sao gọi là "forcing"?</summary>
+      <div class="soc-a">"Forcing" = <strong>ép</strong>: tại mỗi bước training, decoder bị ép nhận token <em>thật</em> kế tiếp làm input (<code>all_target_ids[:-1]</code>), bất kể prediction trước đó của nó là gì. Không ép thì model phải tự đi đường dài (sample/argmax từng bước) → gradient nhiễu, hội tụ chậm. Đổi lại: model không bao giờ "thấy" lỗi của chính mình khi train → exposure bias. Đây là đánh đổi then chốt của mọi seq2seq (Sutskever et al. 2014 đặt tên Sequence to Sequence Learning).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify shift trong to_example() đúng?</summary>
+      <div class="soc-a">(1) In <code>all_target_ids</code> của một ví dụ: token đầu tiên phải là <code>sos_id</code>, token cuối là <code>eos_id</code>; (2) kiểm tra <code>len(input) == len(label) == 20</code> sau slicing; (3) assert <code>input[0] == sos_id</code> và <code>label[0] == all_target_ids[1]</code> (label dịch trái 1 so với input); (4) nếu <code>input == label</code> → bạn quên slice, model đang học identity. Lab ở trên chính là bước (3) trực quan hóa.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu bỏ teacher forcing (train model tự ăn prediction) thì sao?</summary>
+      <div class="soc-a">Đó là <strong>free running / scheduled sampling</strong> (Bengio et al. 2015). Bỏ hẳn: hội tụ rất chậm, gradient nhiễu vì token sai làm hỏng chuỗi — thường không khả thi với data nhỏ. Scheduled sampling: đầu training dùng teacher forcing, sau đó trộn dần prediction thật vào — giảm exposure bias nhưng thêm hyperparameter (sampling schedule). Thực tế: đa số production vẫn train teacher forcing + đánh giá autoregressive thật; giải pháp dứt khoát hơn là cải thiện decoder (attention, Transformer) thay vì sửa sampling.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Units=128 và max-length=20 — đổi thì được và mất gì?</summary>
+      <div class="soc-a"><strong>Units 128 → 256:</strong> context vector gấp đôi thông tin, nhưng tham số GRU tăng ~4× (99072 → ~395k mỗi bên) và dễ overfit với 10k pairs; embedding cũng nên giữ cân bằng. <strong>Max-length 20 → 40:</strong> giữ được câu dài, nhưng chuỗi dài hơn → train chậm hơn, và RNN plain (không attention) vẫn quên ở đầu chuỗi — tăng length không cứu được bottleneck. Rule of thumb: tăng capacity <em>đi kèm</em> data; tăng length <em>đi kèm</em> attention.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Kiến trúc này fail thế nào trên câu thật?</summary>
+      <div class="soc-a">(1) <strong>Câu &gt; 20 token bị cắt</strong> bởi max-length — mất thông tin đầu/cuối, dịch sai có hệ thống; (2) <strong>Word order lệch</strong>: Anh→Spanish đổi trật tự adjective/noun, decoder chỉ có 1 vector nên nhớ trật tự kém; (3) <strong>OOV</strong>: từ lạ ngoài vocab 10000 thành [UNK] — câu đích khó hiểu; (4) <strong>Exposure bias</strong>: một token sai làm lệch toàn bộ phần sau; (5) <strong>Sentence-final drift</strong>: không EOS → lặp hoặc cắt ngang. Tất cả dẫn tới 16.6 (attention) và 16.9 (Transformer).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết model dịch "tốt" chứ không chỉ loss thấp?</summary>
+      <div class="soc-a">(1) <code>val_token_accuracy</code> cuối — nhưng là số teacher forcing, chỉ so sánh được <em>giữa các run</em>; (2) <strong>decode autoregressive thật</strong> 10–20 câu test, dịch tay so sánh — đây là ground truth thực tế; (3) nếu có reference: <strong>BLEU score</strong> (chuẩn ngành NMT); (4) kiểm tra edge cases: câu 1 token, câu dài đúng 20 token, câu có từ ngoài vocab; (5) sanity check tối thiểu: với câu 2–3 từ đơn giản model phải dịch đúng — nếu không, bug trong shift/SOS/EOS chứ không phải do capacity.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ bài này với các bài còn lại của chương 16?</summary>
+      <div class="soc-a"><strong>16.3</strong> (IMDB GRU): cùng GRU nhưng phân loại — state làm feature, không decode; <strong>16.6</strong> (attention): thêm Attention() để decoder nhìn lại chuỗi encoder — sửa bottleneck của bài này, code gần như bản mở rộng trực tiếp; <strong>16.7</strong>: toán attention (Q/K/V) thuần NumPy; <strong>16.9</strong> (Transformer NMT): cùng task spa-eng nhưng thay RNN bằng self-attention; <strong>16.10</strong> (beam search): decode tốt hơn greedy cho đúng decoder này; <strong>16.13</strong>: dùng pretrained thay vì train từ đầu. Chapter 15 cung cấp kiến trúc GRU/LSTM mà bài này dùng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng encoder-decoder vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Baseline nội bộ</strong>: train nhanh trên corpus chuyên ngành (y tế, pháp lý) để so với pretrained MT — domain-specific có thể thắng model lớn; (2) <strong>Data preprocessing pipeline</strong>: làm sạch song ngữ (lowercase, bỏ dấu câu lạ) trước khi feed model lớn; (3) <strong>Edge device</strong>: GRU 128 rất nhỏ, chạy on-device cho gợi ý dịch offline; (4) <strong>Giáo dục</strong>: giải thích từng bước được, dùng để demo seq2seq trước khi học Transformer. <strong>Trong production thật:</strong> thường dùng pretrained (Helsinki-NLP/MarianMT qua 16.13) và chỉ fine-tune — kiến trúc ở đây là để <em>hiểu</em>, không phải để deploy.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> trên corpus spa-eng —
+        (1) chạy README quick <code>--epochs 3 --limit-pairs 10000</code>, ghi
+        <code>val_token_accuracy</code> cuối và dòng <code>Saved model…</code>;
+        (2) viết hàm <code>translate(sentence)</code> decode greedy autoregressive
+        (mỗi bước <code>model.predict</code>, feed lại prediction, dừng ở EOS hoặc 20 token)
+        — dịch 10 câu test, dán kết quả;
+        (3) chạy lại với <code>--max-length 40 --vocab-size 20000</code>, quan sát
+        thời gian/epoch và chất lượng;
+        (4) <em>khám phá</em>: plot loss train/valid của 2 config (10k vs 30k) —
+        config nào hội tụ nhanh hơn, config nào generalize tốt hơn?
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Encoder nén, decoder nhả</strong> — state cuối GRU 128 chiều là "context vector" duy nhất truyền từ encoder sang decoder (<code>initial_state=enc_state</code>).</li>
+      <li><strong>Teacher forcing = shift 1</strong> — <code>input=target[:-1]</code>, <code>label=target[1:]</code>; decoder vectorizer cần <code>max_length+1</code> để chứa SOS + shift.</li>
+      <li><strong>SOS/EOS + mask_zero là bắt buộc</strong> — SOS khởi động decoder, EOS dạy điểm dừng, mask chặn padding wash-out GRU.</li>
+      <li><strong>Train khác inference</strong> — train dùng đáp án thật, inference tự feed prediction → exposure bias; token_accuracy không phải chất lượng dịch thật.</li>
+      <li><strong>Bottleneck → đường nâng cấp</strong> — vector 128 chiều không đủ cho câu dài: 16.6 thêm attention, 16.9 Transformer, 16.10 beam search.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>encoder</dt><dd>RNN (GRU 128) đọc câu nguồn từng token, trả hidden state cuối làm context cho decoder.</dd></div>
+      <div><dt>decoder</dt><dd>RNN sinh câu đích từng token, khởi đầu với <code>initial_state=enc_state</code> và token <code>startofseq</code>.</dd></div>
+      <div><dt>teacher forcing</dt><dd>Train với token thật làm input mỗi bước (shift 1 vị trí) — hội tụ nhanh, tạo exposure bias.</dd></div>
+      <div><dt>SOS / EOS</dt><dd><code>startofseq</code> / <code>endofseq</code> — ký hiệu bắt đầu và kết thúc chuỗi đích; index lấy từ vocabulary của <code>dec_vec</code>.</dd></div>
+      <div><dt>context vector</dt><dd><code>enc_state</code> shape <code>(batch, 128)</code> — nơi toàn bộ câu nguồn phải được nén; bottleneck của kiến trúc không-attention.</dd></div>
+      <div><dt>exposure bias</dt><dd>Lệch train (thấy đáp án thật) vs inference (thấy lỗi của chính mình) — lỗi tích lũy khi decode autoregressive.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 16 · Lesson 16.5 — RNN Encoder-Decoder Translation</span>
+    <span class="mono">seed=42 · spa-eng · GRU 128 · max-length 20 · shift=1 · split 90/10</span>
+  </div>
+</footer>
+
+<script type="application/json" id="lesson-data">{"meta":{"lesson":"16.5","title":"RNN Encoder-Decoder Translation","source":"05_rnn_encoder_decoder_translation.py","note":"all pipeline numbers derived from script defaults / README; no training metrics fabricated"},"configs":{"default":{"label":"Default script (30000 × 5)","limit_pairs":30000,"epochs":5,"train":27000,"valid":3000,"batches_train":422,"batches_valid":47,"steps_total":2110,"enc_len":20,"dec_vec_len":21,"dec_len":20,"vocab_cap":10000,"units":128,"emb":128,"batch":64,"note":"mặc định của argparse trong source"},"readme":{"label":"README quick run (10000 × 3)","limit_pairs":10000,"epochs":3,"train":9000,"valid":1000,"batches_train":141,"batches_valid":16,"steps_total":423,"enc_len":20,"dec_vec_len":21,"dec_len":20,"vocab_cap":10000,"units":128,"emb":128,"batch":64,"note":"README line 69 — chạy nhanh để dò trước"}},"example":{"en":["i","am","a","student","."],"es_full":["startofseq","soy","un","estudiante",".","endofseq"],"note":"ví dụ minh họa cho shift — không phải câu từ run thật"},"infer_note":"t>0: input là prediction của model (minh họa cùng token với ~), không phải đáp án thật"}</script>
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab teacher-forcing shift: token table + config readout + slider t ══ */
+(() => {
+  const DATA = JSON.parse(document.getElementById("lesson-data").textContent);
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+  /* ── Bảng 1: pipeline numbers theo config ── */
+  function renderCfgTable() {
+    const tb = $("cfg-tbody");
+    tb.innerHTML = "";
+    const sel = $("cfgSelect").value;
+    Object.keys(DATA.configs).forEach(key => {
+      const c = DATA.configs[key];
+      const on = key === sel;
+      const tr = document.createElement("tr");
+      tr.dataset.cfg = key;
+      tr.innerHTML =
+        `<td class="mono">${on ? '<span class="good">▸ ' : ""}${esc(c.label)}</td>` +
+        `<td class="num">${c.limit_pairs.toLocaleString("en-US")}</td>` +
+        `<td class="num">${c.train.toLocaleString("en-US")} / ${c.valid.toLocaleString("en-US")}</td>` +
+        `<td class="num">${c.batches_train} / ${c.batches_valid}</td>` +
+        `<td class="num">${c.epochs}</td>` +
+        `<td class="num">${c.steps_total.toLocaleString("en-US")}</td>` +
+        `<td class="num">${c.enc_len} / ${c.dec_len} (vec ${c.dec_vec_len})</td>` +
+        `<td class="muted">${esc(c.note)}</td>`;
+      tb.appendChild(tr);
+    });
+  }
+
+  /* ── Bảng token: encoder / decoder input / target theo step t ── */
+  function renderTokens() {
+    const ex = DATA.example;
+    const t = parseInt($("tSlider").value, 10);
+    const mode = $("modeSelect").value;
+    const n = ex.es_full.length - 1; /* 5 cột t=0..4 */
+    const decIn = ex.es_full.slice(0, n);            /* [:-1] */
+    const tgt = ex.es_full.slice(1);                 /* [1:]  */
+
+    let html = '<table class="preds"><thead><tr><th>Row</th>';
+    for (let i = 0; i < n; i++) {
+      html += `<th${i === t ? ' style="color:var(--accent);font-weight:700"' : ""}>t=${i}</th>`;
+    }
+    html += "</tr></thead><tbody>";
+
+    const cell = (tok, i, isInput) => {
+      const cur = i === t ? '<strong style="color:var(--accent)">' : "";
+      const curEnd = i === t ? "</strong>" : "";
+      let mark = "";
+      if (isInput && mode === "infer" && i > 0) mark = '<span style="color:var(--muted)">~</span>';
+      return `<td>${cur}${mark}${esc(tok)}${curEnd}</td>`;
+    };
+
+    html += `<tr><td class="mono">encoder input</td>`;
+    ex.en.forEach((tok, i) => { html += cell(tok, i, false); });
+    html += "</tr>";
+
+    html += `<tr><td class="mono">decoder input</td>`;
+    decIn.forEach((tok, i) => { html += cell(tok, i, true); });
+    html += "</tr>";
+
+    html += `<tr><td class="mono">target (label)</td>`;
+    tgt.forEach((tok, i) => { html += cell(tok, i, false); });
+    html += "</tr></tbody></table>";
+
+    if (mode === "infer") {
+      html += `<p class="muted" style="font-size:0.8rem;margin:8px 2px 0">~ = token model tự sinh (inference) — tại t&gt;0 input không còn là đáp án thật.</p>`;
+    } else {
+      html += `<p class="muted" style="font-size:0.8rem;margin:8px 2px 0">Teacher forcing: input[t] chính xác là target[t−1] — minh chứng shift [:-1]/[1:].</p>`;
+    }
+    $("tokViz").innerHTML = html;
+  }
+
+  /* ── Readout config ── */
+  function updateCfg() {
+    const key = $("cfgSelect").value;
+    const c = DATA.configs[key];
+    $("cfgLabel").textContent = c.label;
+    $("valPairs").textContent = c.limit_pairs.toLocaleString("en-US");
+    $("valSplit").textContent = `${c.train.toLocaleString("en-US")} / ${c.valid.toLocaleString("en-US")}`;
+    $("valBatches").textContent = `${c.batches_train} / ${c.batches_valid}`;
+    $("valSeq").textContent = `${c.enc_len} / ${c.dec_len} (vec ${c.dec_vec_len})`;
+    $("valVocab").textContent = `≤ ${c.vocab_cap.toLocaleString("en-US")}`;
+    $("valUnits").textContent = `${c.units} / ${c.emb}`;
+    $("valEpochs").textContent = `${c.epochs} / ${c.steps_total.toLocaleString("en-US")}`;
+    $("interpret").textContent = key === "default"
+      ? "Default: 30000 pairs × 5 epochs — 2110 steps tổng, hợp khi đã dò hyperparameter. Split 90/10: 27000 train (shuffle seed 42), 3000 valid (giữ thứ tự)."
+      : "README quick: 10000 pairs × 3 epochs — chỉ 423 steps (~5× nhanh hơn). Dùng để verify pipeline trước, rồi mới nâng lên default. Cùng max-length 20, vocab cap 10000, GRU/emb 128.";
+    renderCfgTable();
+    renderStep();
+  }
+
+  /* ── Readout step t ── */
+  function renderStep() {
+    const ex = DATA.example;
+    const t = parseInt($("tSlider").value, 10);
+    const mode = $("modeSelect").value;
+    const n = ex.es_full.length - 1;
+    const decIn = ex.es_full.slice(0, n);
+    const tgt = ex.es_full.slice(1);
+
+    $("tLabel").textContent = `t = ${t}`;
+    $("modeLabel").textContent = mode === "train" ? "Training · teacher forcing" : "Inference · autoregressive";
+
+    let inTok = decIn[t];
+    if (mode === "infer" && t > 0) inTok = "~ " + inTok;
+    $("valDecIn").textContent = inTok;
+    $("valTgt").textContent = tgt[t];
+
+    if (mode === "train") {
+      $("stepNote").innerHTML = t === 0
+        ? "t=0: decoder được mồi bằng <strong>startofseq</strong> — không có token trước đó. Target[0] là token thật đầu tiên của câu đích."
+        : `t=${t}: input = <code>target[${t - 1}]</code> — đúng là token model vừa "được cho" ở bước trước. Label = token thật kế tiếp. Đó là teacher forcing.`;
+    } else {
+      $("stepNote").innerHTML = t === 0
+        ? "t=0: vẫn là <strong>startofseq</strong> — giống train, vì chưa có prediction nào."
+        : `t=${t}: input giờ là <strong>prediction của model</strong> ở bước t−1 (ký hiệu ~). Nếu bước trước sai, bước sau sai theo — error accumulation.`;
+    }
+    renderTokens();
+  }
+
+  $("cfgSelect").addEventListener("change", updateCfg);
+  $("modeSelect").addEventListener("change", renderStep);
+  $("tSlider").addEventListener("input", renderStep);
+  updateCfg();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l165-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l165-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+</body>
+</html>

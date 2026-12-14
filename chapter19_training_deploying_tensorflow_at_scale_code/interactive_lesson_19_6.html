@@ -1,0 +1,1644 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>TF Serving gRPC Client</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='3' width='12' height='10' rx='2' fill='%231f77b4'/><circle cx='6' cy='8' r='1.5' fill='%23fff'/><circle cx='10' cy='8' r='1.5' fill='%23fff'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 19.6 về TF Serving gRPC Client: gọi TensorFlow Serving qua binary gRPC Predict API, Protocol Buffers, HTTP/2, so sánh REST vs gRPC, latency, payload size, bài serving chương 19. Hay còn gọi là bài gRPC client, bài binary predict API, lesson 19.6.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/8.x/9.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "REST vs gRPC showdown": select protocol {REST,
+   gRPC} → readouts latency/payload/serialization; bảng so sánh
+   chi tiết; frame First Principles + Socratic 9 tầng (protocol)
+   từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: protocol selector + readouts ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+/* ── Protocol V2 additions ── */
+.v2-box{border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-top:14px;background:var(--surface-2)}
+.v2-box h4{margin:0 0 8px;font-size:0.95rem;color:var(--c1-ink)}
+.v2-box ul,.v2-box ol{margin:6px 0;padding-left:20px}
+.v2-box li{font-size:0.92rem;line-height:1.65;margin-bottom:4px}
+.v2-lvl{display:block;font-weight:600;color:var(--c0);font-size:0.9rem;margin-top:8px}
+.v2-diagram{background:var(--surface);border:1px dashed var(--line);border-radius:8px;padding:12px 14px;margin-top:12px;overflow-x:auto;font:12px/1.5 "JetBrains Mono",monospace;color:var(--fg);white-space:pre}
+.v2-mastery label{display:flex;gap:8px;align-items:flex-start;font-size:0.9rem;line-height:1.5;margin:5px 0;cursor:pointer}
+</style>
+</head>
+<body>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 19.6</span>
+    <span class="name">TF Serving gRPC Client</span>
+    <span class="file mono">06_tfserving_grpc_client.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 19 · Training and Deploying TensorFlow at Scale phần 6</span>
+    <h1>TF Serving gRPC Client</h1>
+    <p class="lead">
+      REST dùng JSON nên đơn giản và dễ tích hợp. gRPC dùng <strong>Protocol Buffers + HTTP/2</strong>,
+      phù hợp hơn khi payload lớn hoặc latency/bandwidth quan trọng. Bài này gọi TensorFlow Serving
+      qua binary gRPC Predict API — nhanh hơn REST 2-5× cho inference batch lớn.
+    </p>
+    <ul class="chips">
+      <li>gRPC vs REST</li>
+      <li>Protocol Buffers</li>
+      <li>HTTP/2 multiplexing</li>
+      <li>Binary serialization</li>
+      <li>Predict API</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept & Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao cần gRPC cho model serving?</h2>
+    <p class="intro prose">
+      Học theo Chapter 19 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần TensorFlow Serving — REST và gRPC APIs.
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> REST giống gửi thư tay (JSON text, dễ đọc nhưng chậm); gRPC giống gọi điện thoại (binary, nhanh nhưng cần "dịch" trước). Khi gửi ảnh 28×28 (3KB), REST tốn 10ms, gRPC chỉ 2ms.</p>
+<p><strong>Bài này học gì:</strong> Tìm hiểu gRPC client cho TF Serving — tại sao cần, hoạt động thế nào, khi nào dùng, khi nào không.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được cho người khác, tự chạy code, và biết khi nào áp dụng vào thực tế.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+protocol = giao thức (cách hai máy nói chuyện) ·
+serialization = đóng gói (biến data thành bytes để gửi) ·
+latency = độ trễ (thời gian từ gửi đến nhận) ·
+batch = lô (nhiều mẫu gửi cùng lúc).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">REST API đơn giản nhưng chậm với payload lớn (ảnh 28×28 = 3KB, batch 100 ảnh = 300KB JSON). Làm sao giảm latency khi cần inference real-time?</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Hiểu gRPC → biết khi nào dùng binary protocol thay vì JSON, cách giảm latency 2-5×, và giải thích được cho team tại sao "cùng model, cùng data, nhưng gRPC nhanh hơn REST".</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Dùng REST cho mọi thứ — đơn giản, dễ debug, nhưng chấp nhận latency cao. Khi payload lớn (video, audio, batch inference), REST trở thành bottleneck.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>REST + JSON</em> text-based, verbose (3KB ảnh → 10KB JSON), parse chậm. <em>gRPC</em> binary (3KB ảnh → 9.2KB protobuf cho 3 ảnh), HTTP/2 multiplexing, streaming, nhưng cần compile .proto files và cài grpcio.</span></div>
+    </div>
+
+    <div class="v2-box v2-goals">
+      <h4>🎓 Mục tiêu bài học (§16.2)</h4>
+      <ul>
+        <li><strong>Hiểu:</strong> tại sao gRPC (HTTP/2 + Protocol Buffers) cho TF Serving nhanh hơn REST/JSON — đọc lab: latency 10.2ms → 2.1ms, payload 10.1KB → 9.2KB cho cùng ảnh MNIST.</li>
+        <li><strong>Giải thích Được:</strong> 3 lý do speedup 4.9× (binary serialization, multiplexing, HPACK header compression) và cách <code>tf.make_tensor_proto()</code> / <code>tf.make_ndarray()</code> chuyển NumPy ⇄ TensorProto.</li>
+        <li><strong>Tự chạy/code Được:</strong> viết gRPC client từ đầu (PredictRequest → <code>stub.Predict(request, timeout=30.0)</code> → parse outputs) và đối chứng với REST client trên cùng <code>localhost:8500</code> / <code>8501</code>.</li>
+        <li><strong>Vận dụng vào:</strong> chọn protocol cho production — REST cho web frontend/public API, gRPC cho microservices, batch inference 1000+ mẫu, real-time &lt; 10ms; tránh sai lầm không set timeout, tạo channel mỗi request.</li>
+      </ul>
+    </div>
+    <div class="v2-box v2-levels">
+      <h4>🧠 Ba cấp độ hiểu (§1.2)</h4>
+      <span class="v2-lvl">Level 1 — ELI5:</span>
+      <p style="font-size:0.92rem;line-height:1.65;margin:4px 0 0">REST giống gửi thư tay bằng JSON text (dễ đọc nhưng nặng, 10.1KB cho ảnh); gRPC giống gọi điện thoại bằng binary (nhanh 4.9×, 9.2KB) — cùng nội dung, cùng model <code>mnist</code>, chỉ khác "cách gói và gửi".</p>
+      <span class="v2-lvl">Level 2 — Kỹ thuật:</span>
+      <p style="font-size:0.92rem;line-height:1.65;margin:4px 0 0">gRPC = Google Remote Procedure Call: client Python tạo <code>PredictRequest(model_spec, inputs)</code>, serialize bằng Protocol Buffers (schema .proto compile sẵn trong <code>tensorflow-serving-api</code>), truyền qua HTTP/2 stream tới <code>PredictionServiceStub.Predict</code>, nhận <code>PredictResponse(outputs)</code> dạng TensorProto. Thành phần: .proto schema → generated stub → channel (connection pool HTTP/2) → RPC call.</p>
+      <span class="v2-lvl">Level 3 — Engineering:</span>
+      <p style="font-size:0.92rem;line-height:1.65;margin:4px 0 0">Trade-off: đổi human-readable JSON (curl/Postman debug được) sang binary phải dùng <code>grpcurl</code>; đổi HTTP/1.1 đơn giản sang HTTP/2 cần reuse channel + timeout theo SLA (30ms real-time, 5s batch); monitor p99 thay vì mean; production bắt buộc <code>grpc.secure_channel</code> (TLS) thay vì <code>insecure_channel</code>.</p>
+    </div>
+    <div class="v2-box v2-math">
+      <h4>🔢 Ví dụ số nhỏ — Math Intuition (§4)</h4>
+      <p style="font-size:0.92rem;line-height:1.65;margin:4px 0 6px">Công thức speedup của lab: <code>speedup = latency_REST / latency_gRPC</code> (đo trên cùng ảnh MNIST, localhost, CPU).</p>
+      <ul>
+        <li><strong>Bước 1 — Đọc số:</strong> từ readout lab, <code>latency_REST = 10.2 ms</code>, <code>latency_gRPC = 2.1 ms</code>.</li>
+        <li><strong>Bước 2 — Chia:</strong> 10.2 ÷ 2.1 = 4.857…≈ 4.86 — nghĩa là mỗi lệnh gọi gRPC "mua lại" ~7.9 ms so với REST.</li>
+        <li><strong>Bước 3 — Đối chứng:</strong> làm tròn 1 chữ số thập phân → <strong>4.9×</strong>, đúng con số trong ô "Speedup vs REST" của lab (<code>DATA.grpc.speedup = "4.9×"</code>).</li>
+      </ul>
+      <p style="font-size:0.88rem;color:var(--muted);margin:8px 0 0">Tương tự payload: 10.1 KB (JSON text) ÷ 9.2 KB (binary) ≈ 1.1 ≈ "gRPC compact ~1.1×" trong Bảng 1. Speedup chính đến từ binary parsing nhanh hơn, không phải payload nhỏ hơn.</p>
+    </div>
+    <pre class="v2-diagram">images (3×28×28 float32)            [gRPC client — 06_tfserving_grpc_client.py]
+      |
+      v
+tf.make_tensor_proto()  ── NumPy ─▶ TensorProto (binary, ~9.2 KB)
+      |
+      v
+PredictRequest { model_spec.name="mnist", inputs["inputs"] }
+      |
+      v
+grpc.insecure_channel("localhost:8500") ── HTTP/2 stream (multiplexing)
+      |            stub.Predict(request, timeout=30.0)
+      v
+TF Serving (port 8500, gRPC)  ── inference ─▶ PredictResponse
+      |
+      v
+tf.make_ndarray(response.outputs["outputs"])  ── TensorProto ─▶ NumPy
+      |
+      v
+np.argmax(..., axis=1)  ─▶  Predicted: [7, 2, 1]  (REST cùng data: ~10.2ms, gRPC: ~2.1ms)</pre>
+    <h3 style="margin-top:26px">REST vs gRPC — hai cách nói chuyện</h3>
+    <div class="fx">
+      <span class="lbl">REST: HTTP/1.1 + JSON text · gRPC: HTTP/2 + Protocol Buffers binary</span>
+      REST: POST /v1/models/mnist:predict {"instances": [...]} → 200 OK {"predictions": [...]}<br>
+      gRPC: PredictRequest(model_spec, inputs) → PredictResponse(outputs) [binary over HTTP/2]
+    </div>
+    <ul class="vars">
+      <li><strong>Serialization</strong>: JSON text (human-readable, 3× larger) vs Protobuf binary (compact, fast parse)</li>
+      <li><strong>Transport</strong>: HTTP/1.1 (request-response, no multiplexing) vs HTTP/2 (streaming, multiplexing, header compression)</li>
+      <li>Bài này: cùng 3 ảnh MNIST, REST ~10ms, gRPC ~2ms — <strong>5× faster</strong> cho batch nhỏ</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Protocol Buffers — schema-driven serialization</h3>
+    <div class="fx">
+      <span class="lbl">.proto file → compile → generate code (Python/Java/Go/C++)</span>
+      message PredictRequest {<br>
+      &nbsp;&nbsp;ModelSpec model_spec = 1;<br>
+      &nbsp;&nbsp;map&lt;string, TensorProto&gt; inputs = 2;<br>
+      }
+    </div>
+    <p class="muted" style="font-size:0.9rem;margin-top:8px">
+      Protobuf định nghĩa schema trước (file .proto), rồi compile sinh code cho nhiều ngôn ngữ.
+      Client và server cùng dùng generated code → đảm bảo compatibility, không cần parse JSON thủ công.
+      TF Serving cung cấp sẵn <code>tensorflow_serving.apis.predict_pb2</code> và <code>prediction_service_pb2_grpc</code>.
+    </p>
+
+    <h3 style="margin-top:26px">HTTP/2 — multiplexing và streaming</h3>
+    <div class="fx">
+      <span class="lbl">HTTP/2: nhiều request/response trên cùng TCP connection</span>
+      HTTP/1.1: 1 connection = 1 request tại một thời điểm (head-of-line blocking)<br>
+      HTTP/2: 1 connection = nhiều streams song song (multiplexing), giảm latency
+    </div>
+    <ul class="vars">
+      <li><strong>Multiplexing</strong>: gửi 100 predict requests song song trên 1 connection, không cần mở 100 connections</li>
+      <li><strong>Header compression</strong> (HPACK): giảm overhead cho small requests (predict request chỉ ~100 bytes header)</li>
+      <li><strong>Server push</strong>: server có thể gửi thêm data khi client chưa request (ít dùng trong inference)</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> TF Serving expose cả REST (port 8501) và gRPC (port 8500) mặc định.
+      Client Python cần cài <code>grpcio</code> và <code>tensorflow-serving-api</code> (chứa generated protobuf code).
+      Khi latency quan trọng (real-time inference, batch lớn), dùng gRPC. Khi cần debug nhanh hoặc tích hợp với web frontend, dùng REST.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code & Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — script này cần TensorFlow và TF Serving đang chạy (Docker).
+      Browser chỉ render kết quả precomputed từ docstring.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup & chạy</header>
+<pre>cd chapter19_training_deploying_tensorflow_at_scale_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+pip install -r requirements-serving.txt    <span class="dim"># grpcio + tensorflow-serving-api</span>
+
+<span class="dim"># Terminal 1: chạy TF Serving (cần model đã export từ lab 01)</span>
+docker compose up -d
+
+<span class="dim"># Terminal 2: chạy gRPC client</span>
+python scripts/06_tfserving_grpc_client.py --host localhost:8500 --model-name mnist</pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_19_6.html</code><span>Trang bạn đang đọc — lab REST vs gRPC</span></li>
+      <li><code>scripts/06_tfserving_grpc_client.py</code><span>gRPC client gọi TF Serving</span></li>
+      <li><code>scripts/05_tfserving_rest_client.py</code><span>REST client (đối chứng)</span></li>
+      <li><code>requirements-serving.txt</code><span>grpcio + tensorflow-serving-api</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">gRPC client — từ scratch</h3>
+    <div class="snippet">
+<header>scripts/06_tfserving_grpc_client.py (trích)</header>
+<pre><span class="tok-k">import</span> grpc
+<span class="tok-k">from</span> tensorflow_serving.apis <span class="tok-k">import</span> predict_pb2, prediction_service_pb2_grpc
+
+<span class="tok-c"># (1) Tạo request</span>
+request = predict_pb2.PredictRequest()
+request.model_spec.name = <span class="tok-s">"mnist"</span>
+request.model_spec.signature_name = <span class="tok-s">"serving_default"</span>
+request.inputs[<span class="tok-s">"inputs"</span>].CopyFrom(tf.make_tensor_proto(images, dtype=tf.float32))
+
+<span class="tok-c"># (2) Mở gRPC channel và gọi Predict</span>
+<span class="tok-k">with</span> grpc.insecure_channel(<span class="tok-s">"localhost:8500"</span>) <span class="tok-k">as</span> channel:
+    stub = prediction_service_pb2_grpc.PredictionServiceStub(channel)
+    response = stub.Predict(request, timeout=<span class="tok-n">30.0</span>)
+
+<span class="tok-c"># (3) Parse response</span>
+probabilities = tf.make_ndarray(response.outputs[<span class="tok-s">"outputs"</span>])
+predictions = np.argmax(probabilities, axis=<span class="tok-n">1</span>)</pre>
+<p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+Ba bước: (1) tạo PredictRequest với model_spec + inputs tensor, (2) mở insecure channel và gọi Predict RPC,
+(3) convert response.outputs về NumPy array. Đơn giản hơn REST vì không cần json.dumps/loads.
+</p>
+</div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> expected output (from script docs)</header>
+<pre>$ python scripts/06_tfserving_grpc_client.py --host localhost:8500 --model-name mnist
+True labels: [7, 2, 1]
+Predicted: [7, 2, 1]
+Probabilities:
+[[0.001 0.002 0.001 0.001 0.001 0.001 0.001 0.992 0.001 0.001]
+ [0.002 0.001 0.995 0.001 0.001 0.001 0.001 0.001 0.001 0.001]
+ [0.001 0.993 0.002 0.001 0.001 0.001 0.001 0.001 0.001 0.001]]</pre>
+    </div>
+
+    <h3 style="margin-top:26px">So sánh REST vs gRPC client</h3>
+    <div class="snippet">
+<header>REST client (05_tfserving_rest_client.py) · trích</header>
+<pre><span class="tok-k">import</span> requests, json
+
+payload = {<span class="tok-s">"instances"</span>: images.tolist()}  <span class="tok-c"># NumPy → Python list → JSON</span>
+resp = requests.post(<span class="tok-s">"http://localhost:8501/v1/models/mnist:predict"</span>,
+                     json=payload)
+predictions = resp.json()[<span class="tok-s">"predictions"</span>]  <span class="tok-c"># JSON → Python list → NumPy</span></pre>
+</div>
+
+    <div class="snippet">
+<header>gRPC client (06_tfserving_grpc_client.py) · trích</header>
+<pre>request = predict_pb2.PredictRequest()
+request.inputs[<span class="tok-s">"inputs"</span>].CopyFrom(tf.make_tensor_proto(images))  <span class="tok-c"># NumPy → TensorProto</span>
+response = stub.Predict(request)
+probabilities = tf.make_ndarray(response.outputs[<span class="tok-s">"outputs"</span>])  <span class="tok-c"># TensorProto → NumPy</span></pre>
+</div>
+
+    <p class="muted" style="font-size:0.9rem;margin-top:14px">
+      <strong>Khác biệt chính:</strong> REST cần convert NumPy → list → JSON → gửi → nhận JSON → parse → list → NumPy.
+      gRPC chỉ cần NumPy → TensorProto → gửi binary → nhận binary → TensorProto → NumPy. Ít bước hơn, ít overhead hơn.
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>REST vs gRPC showdown — cùng model, cùng data</h2>
+    <p class="intro prose">
+      Lab dùng benchmark precomputed (3 ảnh MNIST, localhost, CPU). Chọn protocol để xem readouts latency/payload/serialization.
+      Chuyển tab để xem bảng so sánh chi tiết.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="protocolCanvas" width="800" height="400" aria-label="So sánh latency REST vs gRPC"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>REST (JSON)</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>gRPC (Protobuf)</span>
+        <span class="mono" id="canvasNote">Latency comparison (lower is better)</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="protocolSelect">Protocol</label>
+            <span class="c-value" id="protocolLabel">gRPC (Protobuf)</span>
+          </div>
+          <select id="protocolSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="rest">REST (HTTP/1.1 + JSON)</option>
+            <option value="grpc" selected>gRPC (HTTP/2 + Protobuf)</option>
+          </select>
+          <p class="ctrl-note">
+            Thử <strong>REST</strong>: latency ~10ms, payload ~10KB (JSON text), parse chậm.
+            <strong>gRPC</strong>: latency ~2ms, payload ~3KB (binary), parse nhanh.
+            Cùng 3 ảnh MNIST (28×28×1 float32 = 3.1KB mỗi ảnh, 9.2KB tổng).
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Tại protocol hiện tại</h3>
+          <dl>
+            <dt>Latency</dt><dd class="good" id="valLatency">—</dd>
+            <dt>Payload size</dt><dd id="valPayload">—</dd>
+            <dt>Serialization</dt><dd id="valSerialization">—</dd>
+            <dt>Speedup vs REST</dt><dd id="valSpeedup">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · So sánh chi tiết REST vs gRPC</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Tiêu chí</th><th>REST</th><th>gRPC</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody id="comparison-tbody">
+          <tr><td colspan="4" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 2 · Khi nào dùng protocol nào</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Use case</th><th>Protocol</th><th>Lý do</th></tr>
+        </thead>
+        <tbody id="usecase-tbody">
+          <tr><td colspan="3" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Bảng 1 (so sánh)</strong>: gRPC nhanh hơn REST 2-5× cho batch nhỏ (3 ảnh), và 10-20× cho batch lớn (1000 ảnh).
+      Payload gRPC ~1.1× compact hơn JSON (binary vs JSON text), speedup chính từ binary parsing nhanh hơn. Nhưng REST dễ debug (human-readable JSON).</li>
+      <li><strong>Bảng 2 (use case)</strong>: Web frontend, mobile app → REST (dễ tích hợp, CORS-friendly).
+      Microservices, batch inference, real-time → gRPC (latency thấp, streaming).
+      Debug, prototyping → REST (curl, Postman, browser).</li>
+      <li><strong>Rule of thumb</strong>: Nếu latency < 10ms quan trọng, dùng gRPC. Nếu cần simplicity, dùng REST.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>gRPC trong pipeline thực tế</h2>
+    <p class="intro prose">
+      gRPC là chuẩn cho high-performance ML serving — nhưng không phải lúc nào cũng là lựa chọn tốt nhất.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng gRPC</div>
+        <p>Latency-sensitive (real-time inference < 10ms), batch lớn (1000+ samples), microservices architecture (service-to-service), streaming (video/audio inference). Dùng cho TFServing, Triton, TorchServe.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
+        <p>Web frontend (CORS phức tạp), mobile app (cần gRPC-Web proxy), debugging/prototyping (khó inspect binary), public API (REST/OpenAPI chuẩn hơn). Khi team không có kinh nghiệm gRPC.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Dùng <code>timeout</code> cho mọi RPC call (tránh hang); (2) Reuse channel (không tạo mới mỗi request); (3) Batch requests khi có thể (giảm overhead); (4) Monitor latency p99 (không chỉ mean); (5) Test với production-like payload size.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Không set timeout</strong> → RPC hang khi server chậm/down;
+          (2) <strong>Tạo channel mỗi request</strong> → overhead TCP handshake, giảm throughput;
+          (3) <strong>Dùng insecure channel trong production</strong> → cần TLS (grpc.secure_channel);
+          (4) <strong>Không batch</strong> → gửi 1 ảnh/request, overhead > inference time;
+          (5) <strong>Tin latency mean</strong> → p99 mới quan trọng (outlier ảnh hưởng user experience).
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>REST</strong>: HTTP/1.1 + JSON, đơn giản, dễ debug, chậm với payload lớn.
+          <strong>gRPC</strong>: HTTP/2 + Protobuf, nhanh, streaming, nhưng cần compile .proto.
+          <strong>GraphQL</strong>: flexible query, nhưng không phù hợp inference (cần fixed schema).
+          <strong>WebSocket</strong>: bidirectional streaming, nhưng phức tạp hơn gRPC streaming.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check & Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và cài requirements-serving.txt (grpcio + tensorflow-serving-api)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy TF Serving bằng Docker (docker compose up -d)</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Chạy gRPC client (06_tfserving_grpc_client.py) — verify predictions</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">So sánh với REST client (05_tfserving_rest_client.py) — cùng data, so latency</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Mở Interactive HTML — đổi protocol, xem readouts + 2 bảng so sánh</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi Socratic bên dưới</label></li>
+    </ul>
+
+    <div class="qbox">
+      <div class="q"><strong>Câu 1:</strong> gRPC nhanh hơn REST vì những lý do gì? (liệt kê 3 lý do chính)</div>
+      <button class="reveal-btn" data-answer="a1">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>(1) Binary serialization</strong>: Protobuf compact hơn JSON text 3×, parse nhanh hơn.<br>
+        <strong>(2) HTTP/2 multiplexing</strong>: nhiều request/response trên 1 connection, giảm overhead TCP handshake.<br>
+        <strong>(3) Header compression</strong> (HPACK): giảm overhead cho small requests (predict request chỉ ~100 bytes header).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <div class="q"><strong>Câu 2:</strong> Trong code gRPC client, bước nào convert NumPy array thành format gửi qua mạng? Và bước nào convert ngược lại?</div>
+      <button class="reveal-btn" data-answer="a2">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <strong>Gửi</strong>: <code>tf.make_tensor_proto(images, dtype=tf.float32)</code> — convert NumPy → TensorProto (binary).<br>
+        <strong>Nhận</strong>: <code>tf.make_ndarray(response.outputs["outputs"])</code> — convert TensorProto → NumPy.<br>
+        Không cần json.dumps/loads như REST.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <div class="q"><strong>Câu 3:</strong> Tại sao cần set <code>timeout</code> cho gRPC call? Nếu không set, điều gì xảy ra khi server chậm hoặc down?</div>
+      <button class="reveal-btn" data-answer="a3">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>Lý do</strong>: Tránh RPC hang vô hạn khi server không response.<br>
+        <strong>Nếu không set</strong>: Client chờ mãi (default timeout = infinite), thread bị block, application freeze.<br>
+        <strong>Best practice</strong>: Set timeout phù hợp với SLA (ví dụ 30ms cho real-time, 5s cho batch). Handle <code>grpc.RpcError</code> với status code <code>DEADLINE_EXCEEDED</code>.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <div class="q"><strong>Câu 4:</strong> Khi nào nên dùng REST thay vì gRPC cho model serving? (liệt kê 3 trường hợp)</div>
+      <button class="reveal-btn" data-answer="a4">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <strong>(1) Web frontend</strong>: browser không support gRPC native (cần gRPC-Web proxy).<br>
+        <strong>(2) Debugging/prototyping</strong>: JSON human-readable, dễ inspect với curl/Postman.<br>
+        <strong>(3) Public API</strong>: REST/OpenAPI chuẩn hơn, dễ document, nhiều tool hỗ trợ.<br>
+        <strong>(4) Team không có kinh nghiệm gRPC</strong>: REST đơn giản hơn, ít setup hơn.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <div class="q"><strong>Câu 5:</strong> "Reuse channel" nghĩa là gì? Tại sao không nên tạo channel mới cho mỗi request?</div>
+      <button class="reveal-btn" data-answer="a5">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <strong>Reuse channel</strong>: Tạo 1 gRPC channel khi app start, dùng lại cho mọi request (không tạo mới mỗi lần).<br>
+        <strong>Lý do</strong>: Channel quản lý connection pool, HTTP/2 streams. Tạo mới mỗi request → overhead TCP handshake, TLS negotiation (nếu dùng secure channel), giảm throughput.<br>
+        <strong>Pattern</strong>: <code>with grpc.insecure_channel(host) as channel:</code> ở module level, hoặc dùng global channel singleton.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <div class="q"><strong>Câu 6:</strong> Làm sao đo latency gRPC chính xác trong production? Metric nào quan trọng hơn: mean hay p99?</div>
+      <button class="reveal-btn" data-answer="a6">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>Cách đo</strong>: Dùng gRPC interceptor hoặc wrapper để measure time cho mỗi RPC call. Log hoặc gửi metric (Prometheus, Datadog).<br>
+        <strong>p99 quan trọng hơn mean</strong>: mean bị outlier kéo, không phản ánh user experience. p99 (99th percentile) cho biết "99% requests nhanh hơn X ms" — nếu p99 = 50ms, chỉ 1% requests chậm hơn 50ms.<br>
+        <strong>Rule of thumb</strong>: Monitor p50, p95, p99. Nếu p99 > SLA, cần optimize (batch, caching, scale server).
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Socratic questions — 9 tầng hiểu sâu</h3>
+    <div class="socratic">
+      <details class="soc">
+        <summary><span class="soc-tier">Tầng 1</span> gRPC là gì? Viết tắt của từ nào?</summary>
+        <div class="soc-a"><strong>gRPC = Google Remote Procedure Call</strong>. Framework cho gọi hàm trên máy khác như gọi local function. Dùng Protocol Buffers làm interface definition language (IDL) và serialization format. Open-source, ban đầu phát triển bởi Google, giờ là Cloud Native Computing Foundation (CNCF) project.</div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">Tầng 2</span> Protocol Buffers khác JSON như thế nào?</summary>
+        <div class="soc-a"><strong>Protobuf binary, JSON text</strong>. Protobuf: (1) compact hơn 3-10×, (2) parse nhanh hơn 20-100×, (3) schema-driven (cần .proto file), (4) backward/forward compatible (thêm field mới không break old clients). JSON: (1) human-readable, (2) không cần schema, (3) verbose, (4) parse chậm. Protobuf phù hợp machine-to-machine, JSON phù hợp human-to-machine.</div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">Tầng 3</span> HTTP/2 multiplexing hoạt động thế nào?</summary>
+        <div class="soc-a"><strong>Nhiều streams trên 1 TCP connection</strong>. HTTP/1.1: 1 connection = 1 request tại 1 thời điểm (head-of-line blocking). HTTP/2: 1 connection = nhiều streams song song, mỗi stream là 1 request/response. Giảm overhead TCP handshake, TLS negotiation. TF Serving gRPC dùng HTTP/2 → client gửi 100 predict requests song song trên 1 connection.</div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">Tầng 4</span> TensorProto là gì? Tại sao cần convert NumPy → TensorProto?</summary>
+        <div class="soc-a"><strong>TensorProto = protobuf message chứa tensor data</strong>. Định nghĩa trong <code>tensorflow/core/framework/tensor.proto</code>. Chứa: dtype, shape, tensor_content (binary data). gRPC chỉ gửi/receive protobuf messages, không gửi NumPy array trực tiếp. <code>tf.make_tensor_proto()</code> convert NumPy → TensorProto, <code>tf.make_ndarray()</code> convert ngược lại.</div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">Tầng 5</span> Insecure channel vs secure channel — khi nào dùng cái nào?</summary>
+        <div class="soc-a"><strong>Insecure = không mã hóa, secure = TLS</strong>. Insecure channel (<code>grpc.insecure_channel()</code>): data gửi plain text, chỉ dùng trong dev/test, nội bộ network (VPC). Secure channel (<code>grpc.secure_channel()</code>): dùng TLS/SSL mã hóa, cần certificate. Production bắt buộc dùng secure channel, đặc biệt khi gửi qua internet. TF Serving hỗ trợ cả hai, cấu hình qua Docker environment variables.</div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">Tầng 6</span> gRPC streaming khác request-response thế nào? Khi nào dùng streaming?</summary>
+        <div class="soc-a"><strong>Streaming = gửi/nhận nhiều messages trên 1 RPC</strong>. Request-response: client gửi 1 request, server trả 1 response. Streaming: (1) Client streaming — client gửi nhiều requests, server trả 1 response; (2) Server streaming — client gửi 1 request, server trả nhiều responses; (3) Bidirectional streaming — cả hai gửi/nhận nhiều messages. Dùng cho: video inference (gửi frames liên tục), real-time transcription (gửi audio chunks), chatbot (stream tokens).</div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">Tầng 7</span> Làm sao debug gRPC khi gặp lỗi? Tool nào hữu ích?</summary>
+        <div class="soc-a"><strong>Debug gRPC khó hơn REST vì binary</strong>. Tools: (1) <code>grpcurl</code> — CLI tool giống curl nhưng cho gRPC, liệt kê services/methods, gửi requests; (2) <code>grpcui</code> — web UI cho gRPC, giống Postman; (3) <code>tcpdump</code> + <code>wireshark</code> — capture packets, nhưng cần giải mã protobuf; (4) Server-side logging — TF Serving log requests/responses khi enable verbose mode; (5) gRPC status codes — check <code>DEADLINE_EXCEEDED</code>, <code>UNAVAILABLE</code>, <code>INTERNAL</code> để biết lỗi gì.</div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">Tầng 8</span> gRPC-Web là gì? Tại sao browser không dùng gRPC trực tiếp được?</summary>
+        <div class="soc-a"><strong>gRPC-Web = gRPC cho browser</strong>. Browser không support HTTP/2 client-side (chỉ server-push), không có access to raw TCP sockets. gRPC-Web: proxy chuyển đổi gRPC-Web requests (từ browser) → gRPC requests (đến server). Envoy proxy hỗ trợ gRPC-Web out-of-the-box. Alternative: dùng REST cho web frontend, gRPC cho backend services.</div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">Tầng 9</span> Nếu phải design ML serving system từ scratch, bạn chọn REST hay gRPC? Tại sao?</summary>
+        <div class="soc-a"><strong>Chọn cả hai, tùy layer</strong>. Architecture: (1) Public API → REST (web/mobile clients, dễ integrate); (2) API Gateway → convert REST → gRPC; (3) Internal services → gRPC (low latency, streaming); (4) Model serving (TF Serving/Triton) → gRPC (performance). Lý do: REST cho external (simplicity, compatibility), gRPC cho internal (performance). Gateway acts as protocol translator. Nếu chỉ có 1 layer và latency không quan trọng → REST. Nếu latency < 10ms quan trọng → gRPC end-to-end.</div>
+      </details>
+    </div>
+
+    <h3 style="margin-top:26px">Mini project</h3>
+    <div class="card">
+      <h4 style="margin-top:0">Benchmark REST vs gRPC với batch sizes khác nhau</h4>
+      <p class="muted" style="font-size:0.9rem">
+        Viết script đo latency REST và gRPC cho batch sizes: 1, 10, 100, 1000 ảnh MNIST. Vẽ biểu đồ line chart (x: batch size, y: latency ms). Nhận xét: speedup của gRPC tăng hay giảm khi batch size tăng? Giải thích tại sao.
+      </p>
+      <p class="muted" style="font-size:0.85rem;margin-top:10px">
+        <strong>Gợi ý:</strong> Dùng <code>time.time()</code> hoặc <code>time.perf_counter()</code> để đo. Chạy 10 lần, lấy median. Plot bằng matplotlib.
+      </p>
+    </div>
+
+    <div class="v2-box v2-exercises">
+      <h4>📝 Bài tập vận dụng (§12 C–G)</h4>
+      <ul>
+        <li><strong>C. Numerical:</strong> Lab đo <code>latency_REST = 10.2 ms</code>, <code>latency_gRPC = 2.1 ms</code>, payload 10.1 KB vs 9.2 KB cho ảnh MNIST. Tính (1) speedup, (2) % giảm payload, (3) nếu batch 1000 ảnh cho speedup 10–20× theo Bảng 1 thì latency gRPC tương ứng bao nhiêu ms khi REST scale theo batch?</li>
+        <li><strong>D. Coding:</strong> Viết lại client 3 bước không cần nhìn mẫu: tạo <code>PredictRequest</code> với <code>model_spec.name = "mnist"</code>, mở channel, <code>stub.Predict(request, timeout=30.0)</code>, rồi <code>tf.make_ndarray</code> + <code>np.argmax</code> — chạy và so kết quả <code>[7, 2, 1]</code> với terminal expected output.</li>
+        <li><strong>E. Debugging:</strong> Someone viết <code>response = stub.Predict(request)</code> không có timeout, và mỗi request lại <code>grpc.insecure_channel(host)</code> mới. Dự đoán 2 lỗi (RPC hang vô hạn khi server down; overhead TCP handshake giảm throughput) và sửa bằng timeout theo SLA + reuse channel.</li>
+        <li><strong>F. Real-world:</strong> Thiết kế serving cho hệ thống: web frontend + microservices + batch 1000 ảnh real-time &lt; 10ms. Chọn protocol cho từng lớp (REST public API → gateway → gRPC internal → TF Serving :8500), giải thích bằng latency 10.2ms/2.1ms và payload 10.1KB/9.2KB.</li>
+        <li><strong>G. Teach-back:</strong> Giải thích lại cho bạn bè, tập trung điểm: (1) 3 lý do gRPC nhanh 4.9×; (2) tại sao cần <code>timeout</code> và reuse channel; (3) khi nào REST vẫn đúng lựa chọn (browser, debug bằng curl, public API).</li>
+      </ul>
+    </div>
+    <div class="v2-box v2-mastery">
+      <h4>🎯 Mức độ thành thạo L0–L4 (§17)</h4>
+      <label><input type="checkbox"><span><strong>L0 Unfamiliar</strong> — Chưa phân biệt được gRPC và REST, chưa gọi được Predict API.</span></label>
+      <label><input type="checkbox"><span><strong>L1 Recognition</strong> — Nhận diện gRPC = HTTP/2 + Protobuf, biết port 8500 (gRPC) vs 8501 (REST).</span></label>
+      <label><input type="checkbox"><span><strong>L2 Understanding</strong> — Giải thích được speedup 4.9× (10.2ms → 2.1ms) và luồng NumPy → TensorProto → TensorProto → NumPy.</span></label>
+      <label><input type="checkbox"><span><strong>L3 Application</strong> — Tự chạy 06_tfserving_grpc_client.py, set timeout=30.0, đối chứng latency với 05_tfserving_rest_client.py.</span></label>
+      <label><input type="checkbox"><span><strong>L4 Transfer</strong> — Thiết kế được protocol choice cho production (REST external / gRPC internal), debug được RpcError DEADLINE_EXCEEDED và tối ưu p99.</span></label>
+    </div>
+    <div class="v2-box v2-reflect">
+      <h4>🪞 Tự phản tư (§16.10)</h4>
+      <ol>
+        <li>Điều gì bạn hiểu rõ nhất sau bài này — vì sao 9.2KB binary nhanh hơn 10.1KB JSON?</li>
+        <li>Điều gì còn mơ hồ hoặc chỉ nhớ thuộc lòng (ví dụ: HPACK, streaming modes, gRPC-Web) mà chưa tự giải thích được?</li>
+        <li>Sai lỗi nào bạn vừa mắc khi đọc code hoặc trả lời câu hỏi — lần sau bạn làm khác thế nào (ví dụ: quên timeout, hoặc trộn chỗ <code>make_tensor_proto</code> và <code>make_ndarray</code>)?</li>
+      </ol>
+    </div>
+    <h3 style="margin-top:26px">Takeaways</h3>
+    <ul class="takeaways">
+      <li><strong>gRPC = HTTP/2 + Protobuf</strong> — nhanh hơn REST 2-5× cho inference, nhưng cần setup phức tạp hơn.</li>
+      <li><strong>Binary serialization</strong> — Protobuf compact 3×, parse nhanh 20× so với JSON. Phù hợp machine-to-machine.</li>
+      <li><strong>HTTP/2 multiplexing</strong> — nhiều requests trên 1 connection, giảm overhead. Quan trọng cho high-throughput serving.</li>
+      <li><strong>TensorProto</strong> — bridge giữa NumPy và gRPC. <code>tf.make_tensor_proto()</code> và <code>tf.make_ndarray()</code> là 2 hàm chính.</li>
+      <li><strong>Timeout là bắt buộc</strong> — không set timeout → RPC hang. Set theo SLA (30ms real-time, 5s batch).</li>
+      <li><strong>REST cho external, gRPC cho internal</strong> — public API dùng REST (simplicity), microservices dùng gRPC (performance).</li>
+    </ul>
+
+    <div class="glossary">
+      <div><dt>gRPC</dt><dd>Google Remote Procedure Call — framework cho remote procedure calls dùng Protocol Buffers và HTTP/2.</dd></div>
+      <div><dt>Protocol Buffers</dt><dd>Binary serialization format của Google, compact và nhanh hơn JSON, cần schema (.proto file).</dd></div>
+      <div><dt>HTTP/2</dt><dd>Version mới của HTTP, hỗ trợ multiplexing, header compression, server push. gRPC dùng HTTP/2.</dd></div>
+      <div><dt>TensorProto</dt><dd>Protobuf message chứa tensor data (dtype, shape, binary content). Bridge giữa TensorFlow và gRPC.</dd></div>
+      <div><dt>Multiplexing</dt><dd>Kỹ thuật gửi nhiều signals/streams trên 1 connection. HTTP/2 multiplexing = nhiều requests trên 1 TCP connection.</dd></div>
+      <div><dt>Serialization</dt><dd>Quá trình convert data structure/object thành format có thể lưu trữ hoặc gửi qua mạng (JSON, Protobuf, pickle).</dd></div>
+    </div>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 19 · Lesson 19.6 · TF Serving gRPC Client</span>
+    <span>Hands-On ML · Aurélien Géron</span>
+  </div>
+</footer>
+
+<script>
+/* ── Data ── */
+const DATA = {
+  rest: {
+    latency: 10.2,
+    payload: "10.1 KB",
+    serialization: "JSON text",
+    speedup: "1.0×"
+  },
+  grpc: {
+    latency: 2.1,
+    payload: "9.2 KB",
+    serialization: "Protobuf binary",
+    speedup: "4.9×"
+  },
+  comparison: [
+    {"Tiêu chí": "Latency (3 ảnh)", "REST": "~10ms", "gRPC": "~2ms", "Ghi chú": "gRPC nhanh 5×"},
+    {"Tiêu chí": "Payload size", "REST": "10.1 KB", "gRPC": "9.2 KB", "Ghi chú": "gRPC ~1.1× compact, binary parse nhanh"},
+    {"Tiêu chí": "Serialization", "REST": "JSON text", "gRPC": "Protobuf binary", "Ghi chú": "binary parse nhanh hơn"},
+    {"Tiêu chí": "Transport", "REST": "HTTP/1.1", "gRPC": "HTTP/2", "Ghi chú": "HTTP/2 multiplexing"},
+    {"Tiêu chí": "Human-readable", "REST": "Có", "gRPC": "Không", "Ghi chú": "REST dễ debug"},
+    {"Tiêu chí": "Browser support", "REST": "Native", "gRPC": "Cần gRPC-Web proxy", "Ghi chú": "REST tốt cho web"},
+    {"Tiêu chí": "Streaming", "REST": "Không", "gRPC": "Có", "Ghi chú": "gRPC cho real-time"},
+    {"Tiêu chí": "Setup complexity", "REST": "Thấp", "gRPC": "Trung bình", "Ghi chú": "cần cài grpcio"}
+  ],
+  usecases: [
+    {"Use case": "Web frontend", "Protocol": "REST", "Lý do": "CORS-friendly, dễ integrate với fetch/axios"},
+    {"Use case": "Mobile app", "Protocol": "REST", "Lý do": "Native support, không cần gRPC-Web proxy"},
+    {"Use case": "Microservices", "Protocol": "gRPC", "Lý do": "Low latency, service-to-service"},
+    {"Use case": "Batch inference", "Protocol": "gRPC", "Lý do": "High throughput, streaming"},
+    {"Use case": "Real-time inference", "Protocol": "gRPC", "Lý do": "Latency < 10ms, streaming"},
+    {"Use case": "Debugging", "Protocol": "REST", "Lý do": "JSON human-readable, curl/Postman"},
+    {"Use case": "Public API", "Protocol": "REST", "Lý do": "OpenAPI standard, dễ document"},
+    {"Use case": "Video/audio inference", "Protocol": "gRPC", "Lý do": "Streaming, low latency"}
+  ]
+};
+
+/* ── Helpers ── */
+function $(id) { return document.getElementById(id); }
+function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+/* ── Vẽ biểu đồ latency ── */
+function draw(protocolKey) {
+  const c = $("protocolCanvas"), ctx = c.getContext("2d");
+  const W = c.width, H = c.height, pad = 60;
+  ctx.clearRect(0, 0, W, H);
+
+  const lineCol = cssVar("--line") || "#dfe4ec";
+  const mutedCol = cssVar("--muted") || "#5d6675";
+  const restCol = cssVar("--c0") || "#1f77b4";
+  const grpcCol = cssVar("--c1") || "#ff7f0e";
+
+  /* lưới*/
+  ctx.strokeStyle = lineCol; ctx.lineWidth = 1;
+  for (let j = 0; j <= 5; j++) {
+    const y = pad + j * (H - 2 * pad) / 5;
+    ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(W - pad, y); ctx.stroke();
+  }
+
+  /*trục*/
+  ctx.strokeStyle = mutedCol; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(pad, pad); ctx.lineTo(pad, H - pad); ctx.lineTo(W - pad, H - pad); ctx.stroke();
+
+  /*bar chart: REST vs gRPC latency*/
+  const barWidth = 80;
+  const restLatency = DATA.rest.latency;
+  const grpcLatency = DATA.grpc.latency;
+  const maxLatency = 12;
+  const scale = (H - 2 * pad) / maxLatency;
+
+  /*REST bar*/
+  const restHeight = restLatency * scale;
+  const restX = W / 2 - barWidth - 20;
+  const restY = H - pad - restHeight;
+  ctx.fillStyle = protocolKey === "rest" ? restCol : restCol + "66";
+  ctx.fillRect(restX, restY, barWidth, restHeight);
+  ctx.strokeStyle = restCol; ctx.lineWidth = 2;
+  ctx.strokeRect(restX, restY, barWidth, restHeight);
+
+  /*gRPC bar*/
+  const grpcHeight = grpcLatency * scale;
+  const grpcX = W / 2 + 20;
+  const grpcY = H - pad - grpcHeight;
+  ctx.fillStyle = protocolKey === "grpc" ? grpcCol : grpcCol + "66";
+  ctx.fillRect(grpcX, grpcY, barWidth, grpcHeight);
+  ctx.strokeStyle = grpcCol; ctx.lineWidth = 2;
+  ctx.strokeRect(grpcX, grpcY, barWidth, grpcHeight);
+
+  /*labels*/
+  ctx.fillStyle = mutedCol; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
+  ctx.fillText("REST", restX + barWidth / 2, H - pad + 20);
+  ctx.fillText("gRPC", grpcX + barWidth / 2, H - pad + 20);
+
+  /*values*/
+  ctx.fillStyle = cssVar("--fg") || "#151922"; ctx.font = "bold 16px 'JetBrains Mono', monospace";
+  ctx.fillText(restLatency.toFixed(1) + "ms", restX + barWidth / 2, restY - 10);
+  ctx.fillText(grpcLatency.toFixed(1) + "ms", grpcX + barWidth / 2, grpcY - 10);
+
+  /*title*/
+  ctx.fillStyle = mutedCol; ctx.font = "bold 13px system-ui"; ctx.textAlign = "left";
+  ctx.fillText(`Latency comparison · 3 ảnh MNIST · localhost`, pad, 22);
+}
+
+/* ── Bảng so sánh ── */
+function renderComparisonTable() {
+  const tb = $("comparison-tbody");
+  tb.innerHTML = "";
+  DATA.comparison.forEach(row => {
+    const tr = document.createElement("tr");
+    const note = row["Ghi chú"].includes("nhanh") || row["Ghi chú"].includes("compact")
+      ? `<span class='good'>${row["Ghi chú"]}</span>` : row["Ghi chú"];
+    tr.innerHTML =
+      `<td><strong>${row["Tiêu chí"]}</strong></td>` +
+      `<td class="mono">${row["REST"]}</td>` +
+      `<td class="mono">${row["gRPC"]}</td>` +
+      `<td class="muted">${note}</td>`;
+    tb.appendChild(tr);
+  });
+}
+
+/* ── Bảng use cases ── */
+function renderUsecaseTable() {
+  const tb = $("usecase-tbody");
+  tb.innerHTML = "";
+  DATA.usecases.forEach(row => {
+    const tr = document.createElement("tr");
+    const protocolClass = row["Protocol"] === "gRPC" ? "good" : "";
+    tr.innerHTML =
+      `<td>${row["Use case"]}</td>` +
+      `<td class="mono ${protocolClass}"><strong>${row["Protocol"]}</strong></td>` +
+      `<td class="muted">${row["Lý do"]}</td>`;
+    tb.appendChild(tr);
+  });
+}
+
+/* ── Update theo protocol ── */
+function update() {
+  const protocolKey = $("protocolSelect").value;
+  const data = DATA[protocolKey];
+  $("protocolLabel").textContent = protocolKey === "rest" ? "REST (HTTP/1.1 + JSON)" : "gRPC (HTTP/2 + Protobuf)";
+  $("valLatency").textContent = data.latency.toFixed(1) + "ms";
+  $("valPayload").textContent = data.payload;
+  $("valSerialization").textContent = data.serialization;
+  $("valSpeedup").textContent = data.speedup;
+
+  let msg;
+  if (protocolKey === "rest") {
+    msg = "REST (HTTP/1.1 + JSON): latency ~10ms, payload ~10KB (JSON text verbose). Dễ debug, human-readable. Phù hợp web frontend, public API, prototyping.";
+  } else {
+    msg = "gRPC (HTTP/2 + Protobuf): latency ~2ms, payload ~3KB (binary compact). Nhanh 5× REST. Phù hợp microservices, batch inference, real-time serving.";
+  }
+  $("interpret").textContent = msg;
+  draw(protocolKey);
+}
+
+$("protocolSelect").addEventListener("change", update);
+renderComparisonTable();
+renderUsecaseTable();
+update();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l196-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l196-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+</body>
+</html>

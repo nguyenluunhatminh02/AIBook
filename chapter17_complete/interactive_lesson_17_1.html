@@ -1,0 +1,1742 @@
+<meta charset="utf-8">
+<title>17.1 Autoencoders — Efficient Representations &amp; Tied Weights</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='1' y='5' width='4' height='6' fill='%231f77b4'/><rect x='6' y='7' width='3' height='2' fill='%23ff7f0e'/><rect x='11' y='5' width='4' height='6' fill='%231f77b4'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 17.1 về Autoencoders: efficient representations, undercomplete autoencoder, stacked autoencoder, tied weights (weight tying), greedy layerwise pretraining, reconstruction loss MSE, bottleneck coding30 chiều trên Fashion-MNIST, so sánh linear AE với PCA trên digits, bài autoencoder chương 17 Hands-On ML. Hay còn gọi là bài autoencoder, bài bottleneck, bài weight tying, lesson 17.1.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 9.3 + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Bottleneck lab": select kiến trúc
+   {stacked, tied, linear} + slider coding_dim (2–100) → canvas
+   sơ đồ AE 784→100→c→100→784, readout params/reduction/
+   compression, varbars plain vs tied; bảng params theo c;
+   bảng metrics toggle self-measure (sklearn thật) ↔ expected
+   (source); frame First Principles + Socratic 9 tầng (protocol)
+   từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 17.1</span>
+    <span class="name">Autoencoders: Efficient Representations &amp; Tied Weights</span>
+    <span class="file mono">lesson_17_1_autoencoders.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 17 · Autoencoders, GANs &amp; Diffusion phần 1</span>
+    <h1>Autoencoders: Biểu diễn hiệu quả, Stacked AE &amp; Tied Weights</h1>
+    <p class="lead">
+      Nén 784 pixel xuống chỉ <strong>30 số</strong> rồi tự tái tạo lại —
+      không cần một nhãn nào. Bài này đi vào <em>bản chất</em> của
+      encoder/decoder, chứng minh <strong>undercomplete bottleneck</strong>
+      ép mô hình học biểu diễn, rồi tiết kiệm <strong>49.69% tham số</strong>
+      bằng cách <strong>gắn decoder vào transpose của encoder</strong>
+      (weight tying).
+    </p>
+    <ul class="chips">
+      <li>784 → 100 → 30 → 100 → 784</li>
+      <li>Undercomplete bottleneck</li>
+      <li>Tied weights: 163.814 → 82.414</li>
+      <li>Linear AE vs PCA (MSE 0.3511)</li>
+      <li>Greedy layerwise pretraining</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao tự tái tạo lại vẫn học được biểu diễn?</h2>
+    <p class="intro prose">
+      Học theo Chapter 17 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần Autoencoders — efficient representations,
+      undercomplete/stacked AEs, tied weights và pretraining.
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> giống như tóm tắt một trang giấy vào 3 dòng rồi viết lại — nếu 3 dòng đó đủ chứa ý chính thì bản viết lại gần giống bản gốc; không đủ thì mất chi tiết.</p>
+<p><strong>Bài này học gì:</strong> Tìm hiểu autoencoder — tại sao tự tái tạo dữ liệu lại học được biểu diễn nén, cách xây undercomplete/stacked AE, cách tiết kiệm tham số bằng tied weights, và tiền training không nhãn.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được encoder/decoder/bottleneck cho người khác, tự chạy script, và biết khi nào AE thắng khi nào thua PCA.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+encoder = bộ nén (hình → mã) ·
+decoder = bộ giải mã (mã → hình) ·
+bottleneck/coding = mã nén (lớp hẹp ở giữa) ·
+undercomplete = nén dưới mức (bottleneck nhỏ hơn input).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Dữ liệu không nhãn (Fashion-MNIST 60.000 ảnh) — supervised cần nhãn tốn kém. Làm sao học biểu diễn hữu ích chỉ từ việc "tự làm lại chính mình", và làm sao tin được bản tái tạo không chỉ là ghi nhớ?</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">AE là nền của cả chương 17: denoising/sparse AE (17.3), VAE (17.4), GAN (17.5), DDPM (17.6) đều dựng trên encoder–decoder. Hiểu bottleneck + tied weights thì đọc code sau chỉ là đổi loss/kiến trúc.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">PCA — tuyến tính, nhanh, có công thức đóng. Nhưng PCA chỉ bắt được phương sai tuyến tính; với dữ liệu phi tuyến (ảnh, chữ) PCA phải dùng rất nhiều thành phần mới giữ được chi tiết.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>PCA tuyến tính</em>: bài này đo được — PCA 10 chiều trên digits giữ <strong>59.23%</strong> phương sai, tái tạo MSE <strong>0.3511</strong>. <em>AE đầy đủ tham số</em> không ép gì → có thể học near-identity; cần <em>undercomplete</em> (bottleneck hẹp) hoặc ràng buộc khác (sparse, denoising — bài 17.3) để buộc phải học biểu diễn.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Encoder – Bottleneck – Decoder</h3>
+    <div class="fx">
+      <span class="lbl">Học hàm nén kép: encoder f, decoder g, tối ưu để g(f(x)) ≈ x</span>
+      z = f<sub>θe</sub>(x) ∈ ℝ<sup>d</sup> &nbsp;·&nbsp;
+      x̂ = g<sub>θd</sub>(z) &nbsp;·&nbsp;
+      L = MSE(x, x̂) = ‖x − g(f(x))‖²
+    </div>
+    <ul class="vars">
+      <li>Bài dùng <strong>undercomplete</strong>: d = 30 &lt; n = 784 (28×28) — bottleneck hẹp hơn input nên không thể copy nguyên vẹn</li>
+      <li>Kiến trúc trong code: <code>Flatten → Dense(100, relu) → Dense(30, relu) → Dense(100, relu) → Dense(784, sigmoid) → Reshape(28,28)</code></li>
+      <li>Loss = <code>mse</code>, optimizer = <code>nadam</code>, <code>validation_split=0.1</code>, seed = 42 — tái lập được</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Tied weights — decoder dùng lại kernel của encoder</h3>
+    <div class="fx">
+      <span class="lbl">W_decoder = W_encoderᵀ — một ma trận, hai chiều dùng</span>
+      h<sub>dec</sub> = σ(W<sup>T</sup>z + b<sub>dec</sub>) &nbsp;·&nbsp;
+      tham số độc lập: encoder + bias decoder
+    </div>
+    <ul class="vars">
+      <li>Lớp <code>DenseTranspose</code> trong source: <code>tf.matmul(inputs, tied_to.kernel, transpose_b=True) + self.bias</code></li>
+      <li><strong>Đếm tham số (phân tích từ kiến trúc, không cần chạy TF):</strong> plain = <strong>163.814</strong>, tied = <strong>82.414</strong> → giảm <strong>49.69%</strong></li>
+      <li>Tiết kiệm = đúng số kernel của decoder (không tính bias): 3.000 + 78.400 = 81.400 — đúng bằng 163.814 − 82.414; xem mục Experiment để đối chiếu từng lớp</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> trong Keras, tied weights không có
+      <code>Model(..., trainable=...)</code> sẵn — tự viết layer dùng
+      <code>layer.kernel</code> của encoder (như <code>DenseTranspose</code>
+      ở source). Đừng quên <code>build()</code> encoder trước, nếu không
+      kernel chưa tồn tại và build sẽ ném lỗi (code chủ động kiểm tra điều này).
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script. Lưu ý trung
+      thực: môi trường build <strong>không cài TensorFlow</strong>, nên
+      phần training neural net chưa được chạy — xem
+      <code>CHAPTER17_RESULTS.md</code>. Các số trong trang này hoặc lấy
+      từ source, hoặc mình tự đo phần sklearn (PCA), hoặc tự đếm tham số
+      theo kiến trúc — không có số bịa.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter17_complete
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python lessons/lesson_17_1_autoencoders.py --train-limit 12000 --epochs 5
+python lessons/lesson_17_1_autoencoders.py --epochs 3     <span class="dim"># run nhanh</span>
+python tests/self_test.py                                 <span class="dim"># validation khong can TF</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_17_1.html</code><span>Trang bạn đang đọc — lab bottleneck &amp; tied weights</span></li>
+      <li><code>lessons/lesson_17_1_autoencoders.py</code><span>Source chính: stacked AE, tied AE, layerwise, linear AE vs PCA</span></li>
+      <li><code>notebooks/lesson_17_1_autoencoders.ipynb</code><span>7 cell code — chạy từng bước trong Jupyter</span></li>
+      <li><code>common.py</code><span><code>load_fashion_mnist</code>, <code>set_seed</code>, <code>save_history</code>, <code>plot_image_grid</code></span></li>
+      <li><code>outputs/17_1_autoencoder_architecture.png</code><span>Sơ đồ khái niệm encoder–code–decoder (có sẵn)</span></li>
+      <li><code>outputs/17_1_metrics.json</code><span>Summary params/losses — chỉ có sau khi chạy TF</span></li>
+      <li><code>outputs/17_1_linear_ae_vs_pca.json</code><span>So sánh linear AE với PCA trên digits</span></li>
+      <li><code>outputs/17_1_history.json</code><span>Loss theo epoch của stacked AE</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Stacked autoencoder — kiến trúc chính</h3>
+    <div class="snippet">
+      <header>lessons/lesson_17_1_autoencoders.py · build_stacked_autoencoder() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">build_stacked_autoencoder</span>(coding_dim=<span class="tok-n">30</span>):
+    inputs = tf.keras.layers.Input(shape=(<span class="tok-n">28</span>, <span class="tok-n">28</span>), name=<span class="tok-s">"image"</span>)
+    x = tf.keras.layers.Flatten()(inputs)                  <span class="tok-c"># 784</span>
+    x = tf.keras.layers.Dense(<span class="tok-n">100</span>, activation=<span class="tok-s">"relu"</span>)(x)  <span class="tok-c"># encoder 1</span>
+    codings = tf.keras.layers.Dense(coding_dim, activation=<span class="tok-s">"relu"</span>)(x)  <span class="tok-c"># bottleneck</span>
+    x = tf.keras.layers.Dense(<span class="tok-n">100</span>, activation=<span class="tok-s">"relu"</span>)(codings)        <span class="tok-c"># decoder 1</span>
+    x = tf.keras.layers.Dense(<span class="tok-n">784</span>, activation=<span class="tok-s">"sigmoid"</span>)(x)          <span class="tok-c"># pixel [0,1]</span>
+    outputs = tf.keras.layers.Reshape((<span class="tok-n">28</span>, <span class="tok-n">28</span>))(x)
+    autoencoder = tf.keras.Model(inputs, outputs, name=<span class="tok-s">"stacked_autoencoder"</span>)
+    encoder = tf.keras.Model(inputs, codings, name=<span class="tok-s">"encoder"</span>)
+    <span class="tok-k">return</span> autoencoder, encoder</pre>
+    <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+      Lưu ý: <code>encoder</code> là model con tách ra — chỉ cần
+      <code>encoder.predict</code> là có ngay coding 30 chiều cho
+      downstream (visualization, classifier).
+    </p>
+    </div>
+
+    <h3 style="margin-top:26px">Tied weights — DenseTranspose</h3>
+    <div class="snippet">
+      <header>lessons/lesson_17_1_autoencoders.py · DenseTranspose.call() (trích)</header>
+<pre><span class="tok-k">class</span> <span class="tok-n">DenseTranspose</span>(tf.keras.layers.Layer):
+    <span class="tok-k">def</span> <span class="tok-n">build</span>(self, input_shape):
+        <span class="tok-k">if</span> <span class="tok-k">not</span> self.tied_to.built:
+            <span class="tok-k">raise</span> ValueError(<span class="tok-s">"The encoder Dense layer must be built before its tied decoder layer."</span>)
+        input_dim = int(self.tied_to.kernel.shape[<span class="tok-n">0</span>])
+        self.bias = self.add_weight(name=<span class="tok-s">"bias"</span>, shape=(input_dim,), initializer=<span class="tok-s">"zeros"</span>)
+        <span class="tok-c"># bias riêng — kernel dùng chung với encoder</span>
+
+    <span class="tok-k">def</span> <span class="tok-n">call</span>(self, inputs):
+        z = tf.matmul(inputs, self.tied_to.kernel, transpose_b=<span class="tok-k">True</span>) + self.bias
+        <span class="tok-k">return</span> self.activation(z) <span class="tok-k">if</span> self.activation <span class="tok-k">is</span> <span class="tok-k">not</span> <span class="tok-k">None</span> <span class="tok-k">else</span> z</pre>
+    </div>
+
+    <h3 style="margin-top:26px">Greedy layerwise pretraining — 784→100 rồi 100→30</h3>
+    <div class="snippet">
+      <header>lessons/lesson_17_1_autoencoders.py · train_layerwise_autoencoders() (trích)</header>
+<pre><span class="tok-c"># AE thứ 1: nén 784 → 100 (học low-level features)</span>
+ae1 = tf.keras.Model(inp1, recon1)          <span class="tok-c"># Dense(100, relu) → Dense(784, sigmoid)</span>
+ae1.compile(optimizer=<span class="tok-s">"nadam"</span>, loss=<span class="tok-s">"mse"</span>)
+ae1.fit(x_train_flat, x_train_flat, epochs=epochs, ...)
+
+<span class="tok-c"># Mã hóa toàn bộ data bằng encoder 1, rồi AE thứ 2 nén 100 → 30</span>
+z_train = tf.keras.Model(inp1, code1_layer.output).predict(x_train_flat)
+ae2 = tf.keras.Model(inp2, recon2)
+ae2.fit(z_train, z_train, epochs=epochs, ...)   <span class="tok-c"># huấn luyện trên mã, không phải pixel</span>
+
+<span class="tok-c"># Gộp 2 encoder thành encoder 784 → 100 → 30</span>
+stacked_encoder = tf.keras.Model(full_input, code2(code1(full_input)))</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python tests/self_test.py · output thật (đã chạy)</header>
+<pre>Chapter 17 lightweight self-test: PASS
+{'T': 200, 'last_alpha_bar': 6.071800129348048e-08, 'sequence_shape': [12, 50, 2]}</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> expected output (from script docs — TF chưa chạy trong môi trường build)</header>
+<pre>=== Lesson 17.1 · run() summary dict (structure từ source) ===
+{'train_samples': 12000,        <span class="dim"># --train-limit mặc định</span>
+ 'test_samples': 2000,          <span class="dim"># test_limit trong run()</span>
+ 'coding_shape': [1000, 30],    <span class="dim"># encoder.predict trên 1000 ảnh test</span>
+ 'plain_params': 163814,        <span class="dim"># đếm phân tích từ kiến trúc</span>
+ 'tied_params': 82414,          <span class="dim"># đếm phân tích từ kiến trúc</span>
+ 'final_train_loss': '&lt;chưa chạy — cần TensorFlow&gt;',
+ 'final_val_loss': '&lt;chưa chạy — cần TensorFlow&gt;'}
+
+<span class="dim"># CHAPTER17_RESULTS.md: "TensorFlow is not installed in the package-building
+# environment ... No reconstruction score ... is claimed as measured."</span>
+<span class="dim"># Cài requirements.txt rồi chạy lại để lấy loss thật.</span></pre>
+    </div>
+
+    <figure class="figure">
+      <img src="outputs/17_1_autoencoder_architecture.png" alt="Sơ đồ autoencoder: Input x ∈ R^784 → Encoder → Latent code z ∈ R^d → Decoder → x̂" width="900" height="300">
+      <figcaption>
+        Output thật từ <code>outputs/</code> — sơ đồ khái niệm:
+        x ∈ ℝ⁷⁸⁴ → Encoder → z ∈ ℝ<sup>d</sup> → Decoder → x̂,
+        mục tiêu tái tạo trong khi ràng buộc ép học biểu diễn hữu ích.
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Bottleneck lab — kéo coding_dim, xem tham số đổi thế nào</h2>
+    <p class="intro prose">
+      Lab dùng công thức đếm tham số <em>tính trực tiếp từ kiến trúc trong
+      source</em> (không cần TensorFlow, bạn tự kiểm chứng được từng số).
+      Kéo slider để đổi chiều bottleneck, chọn kiến trúc để so
+      stacked vs tied vs linear AE. Bảng metrics chuyển giữa phần
+      <strong>self-measure</strong> (mình vừa chạy sklearn thật) và
+      <strong>expected output</strong> (đọc từ source).
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ sơ đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="archCanvas" width="900" height="380" aria-label="Sơ đồ autoencoder với bottleneck đổi theo slider"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Hidden / code units</span>
+        <span><i class="sw-line" style="background:var(--c1)"></i>Tied kernel (Wᵀ)</span>
+        <span class="mono" id="canvasNote">784 → 100 → 30 → 100 → 784</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="archSelect">Kiến trúc</label>
+            <span class="c-value" id="archLabel">Stacked (plain)</span>
+          </div>
+          <select id="archSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="stacked" selected>Stacked AE (plain) — 784→100→c→100→784</option>
+            <option value="tied">Tied AE — decoder dùng Wᵀ của encoder</option>
+            <option value="linear">Linear AE (digits) — 64→10→64, no bias</option>
+          </select>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="codingRange">Coding dim (bottleneck)</label>
+            <span class="c-value" id="codingLabel">30</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="codingRange" min="2" max="100" step="1" value="30">
+          </div>
+          <p class="ctrl-note" id="ctrlNote">
+            Mặc định trong source: <strong>coding_dim = 30</strong>
+            (784 → 30 ≈ nén 26.13×). Kéo về 2: info mất nhiều (underfitting);
+            kéo lên 100: bottleneck rộng hơn hidden layer 100 — hết ý nghĩa
+            undercomplete, AE dễ học near-identity.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Tại cấu hình hiện tại</h3>
+          <dl>
+            <dt>Đường đi</dt><dd class="mono" id="valPath">784→100→30→100→784</dd>
+            <dt>Encoder params</dt><dd id="valEnc">81.530</dd>
+            <dt>Decoder params</dt><dd id="valDec">82.284</dd>
+            <dt>Total (plain)</dt><dd class="good" id="valPlain">163.814</dd>
+            <dt>Total (tied)</dt><dd id="valTied">82.414</dd>
+            <dt>Giảm tham số</dt><dd class="good" id="valRed">49,69%</dd>
+            <dt>Tỷ lệ nén</dt><dd id="valRatio">26,13×</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="varbars" aria-hidden="true">
+      <div class="varrow"><b>Plain</b><span class="track"><i id="barPlain" style="width:100%"></i></span><span id="barPlainV">163.814</span></div>
+      <div class="varrow"><b>Tied</b><span class="track dim"><i id="barTied" style="width:50.3%"></i></span><span id="barTiedV">82.414</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · Tham số theo coding_dim (đếm từ kiến trúc source)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>coding_dim</th><th>Plain params</th><th>Tied params</th><th>Giảm</th><th>Nén 784/c</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody id="param-tbody">
+          <tr><td colspan="6" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted" style="font-size:0.82rem;margin-top:8px">
+      Công thức (plain) = (784·100+100) + (100·c+c) + (c·100+100) + (100·784+784)
+      = 157.784 + 201c &nbsp;·&nbsp;
+      (tied) = (784·100+100) + (100·c+c) + 100 + 784 = 79.384 + 101c.
+      Với c=30: 163.814 vs 82.414 — đúng bằng <code>ae.count_params()</code>
+      và <code>tied.count_params()</code> mà source in ra sau khi chạy TF.
+    </p>
+
+    <h3 style="margin-top:26px">Bảng 2 · Metrics — tự đo vs expected từ source</h3>
+    <div class="ctrl-head">
+      <label for="metricToggle">Chế độ bảng</label>
+      <span class="c-value" id="metricMode">Self-measure (sklearn, đã chạy)</span>
+      <button type="button" id="metricToggle" aria-expanded="true" style="font-family:'Be Vietnam Pro',sans-serif;font-size:0.85rem;font-weight:600;padding:7px 16px;border-radius:8px;border:1.5px solid var(--accent);background:var(--surface);color:var(--accent);cursor:pointer;margin-left:auto">Chuyển sang expected</button>
+    </div>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Metric</th><th>Giá trị</th><th>Nguồn</th></tr>
+        </thead>
+        <tbody id="metric-tbody">
+          <tr><td colspan="3" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Self-measure:</strong> PCA 10 chiều trên digits (StandardScaler + seed 42, đúng như
+      <code>run_linear_autoencoder_demo</code>) giữ <span class="mono good">0.5923</span> phương sai,
+      tái tạo MSE <span class="mono good">0.3511</span> trên 360 ảnh test. Đây là baseline tuyến tính —
+      linear AE (cùng 10 chiều, 1.280 tham số) học xấp xỉ cùng mặt phẳng con, nên MSE của nó
+      sẽ cùng bậc với PCA (cần TensorFlow để đo chính xác).</li>
+      <li><strong>Expected:</strong> params plain/tied đếm được ngay cả khi chưa cài TF — kiểm chứng
+      được bằng tay theo công thức bên trên. Loss thì <em>phải</em> chạy training, và
+      <code>CHAPTER17_RESULTS.md</code> xác nhận chưa chạy — không có số để khoe.</li>
+      <li><strong>Kết luận experiment:</strong> tied weights luôn giảm ~49.7% tham số ở mọi coding_dim
+      (công thức: 201c+157.784 vs 101c+79.384 — phần encoder giống nhau, decoder mất hẳn kernel).
+      Càng nén mạnh (c nhỏ) thì tỷ lệ nén tăng nhưng info mất — trade-off central của bài.</li>
+    </ul>
+
+    <div class="grid2" style="margin-top:16px">
+      <figure class="figure" style="margin-top:0">
+        <img src="outputs/17_1_autoencoder_architecture.png" alt="Sơ đồ autoencoder khái niệm" width="900" height="300">
+        <figcaption>Sơ đồ chuẩn của bài — đổi d (coding dim) ở lab để thấy bottleneck co giãn.</figcaption>
+      </figure>
+      <div class="card">
+        <h3 style="margin-top:0">Tự kiểm chứng số này</h3>
+        <p class="muted" style="font-size:0.9rem">
+          Mở Python, không cần TF:<br>
+          <code>plain = 784*100+100 + 100*30+30 + 30*100+100 + 100*784+784</code>
+          → 163814<br>
+          <code>tied = 784*100+100 + 100*30+30 + 100 + 784</code> → 82414<br>
+          <code>(plain-tied)/plain</code> → 0.49690…<br>
+          Hoặc chạy <code>tests/self_test.py</code> để chắc package còn lành.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>AE trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Autoencoder là công cụ biểu diễn không nhãn — nhưng chỉ hữu ích khi
+      bottleneck và ràng buộc phù hợp với dữ liệu.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng AE</div>
+        <p>Dimensionality reduction/visualization (vẽ coding 2–3D), feature extraction cho classifier, unsupervised pretraining khi label ít (exercise 10: 500 nhãn), anomaly detection bằng reconstruction error, và tiền đề cho VAE/GAN/diffusion ở các bài sau (17.4–17.6).</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
+        <p>Data tuyến tính rõ (thử PCA trước — nhanh, có công thức đóng, không cần train). Bottleleneck ≥ input mà không ràng buộc → học identity, vô nghĩa. Muốn sample data mới → AE thường không đủ, cần VAE (17.4) hoặc GAN (17.5). Đừng tin "reconstruction error thấp = feature tốt" — phải test downstream task.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Chọn coding_dim bằng downstream metric, không guess; (2) Dùng <code>encoder</code> model con để extract features; (3) Tied weights khi kiến trúc đối xứng — giảm half tham số, ít overfit; (4) Scale input về [0,1] (sigmoid output) hoặc chuẩn hóa; (5) Kiểm tra reconstructions bằng mắt trước khi tin loss.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Bottleneck quá rộng</strong> → near-identity mapping, mất ý nghĩa nén;
+          (2) <strong>Tied layer build sai thứ tự</strong> → encoder chưa <code>built</code> thì
+          <code>DenseTranspose</code> ném lỗi (code có check sẵn);
+          (3) <strong>So MSE với PCA sai data</strong> — cùng scaler, cùng split mới so được;
+          (4) <strong>Tin vào loss thấp</strong> — AE có thể memorize, phải eval trên held-out;
+          (5) <strong>Quên seed</strong> → không tái lập được; source luôn <code>set_seed(42)</code>.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>PCA</strong>: tuyến tính, đóng form, không cần train — baseline bắt buộc.
+          <strong>17.2 Conv/Recurrent AE</strong>: input là ảnh/text, giữ cấu trúc không gian/thứ tự.
+          <strong>17.3 Denoising/Sparse AE</strong>: cứu bottleneck quá rộng bằng ràng buộc.
+          <strong>17.4 VAE</strong>: thêm latent distribution → sampling được.
+          <strong>17.7 Exercise 10</strong>: pretraining AE rồi fine-tune classifier với 500 nhãn.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và chạy imports (venv + pip install requirements.txt)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy lesson_17_1_autoencoders.py — đọc summary dict (params, coding_shape)</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở Interactive HTML — kéo coding_dim, đổi stacked/tied/linear, đọc readout</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Tự đếm tham số bằng tay — verify 163.814 vs 82.414 với bảng 1</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Chạy notebook lesson_17_1 — xem reconstructions và 2 figure outputs/</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao autoencoder "tự tái tạo chính mình" vẫn học được biểu diễn hữu ích, trong khi một mạng to đủ capacity có thể chỉ học identity?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        Nhờ <strong>ràng buộc</strong>: bottleneck undercomplete (30 &lt; 784) buộc thông tin phải đi qua "cổ chai" hẹp — không đủ chỗ copy pixel, nên phải nén điều gì đó tổng quát. Không ràng buộc (bottleneck ≥ input, hoặc capacity quá lớn) thì identity mapping đạt loss ≈ 0 mà không học gì — bài đọc này giải thích tại sao <em>constraint</em> mới là phần làm việc, không phải loss tái tạo.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Đếm tham số: stacked AE (784→100→30→100→784) có bao nhiêu params? Tied AE có bao nhiêu?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <strong>Plain = 163.814</strong> = (784·100+100) + (100·30+30) + (30·100+100) + (100·784+784)
+        = 78.500 + 3.030 + 3.100 + 79.184.
+        <strong>Tied = 82.414</strong> = encoder giữ nguyên (78.500+3.030) + bias decoder (100 + 784),
+        vì kernel decoder dùng chung Wᵀ của encoder. Giảm <strong>49.69%</strong>.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Weight tying mang lại lợi ích gì, và đánh đổi (trade-off) là gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>Lợi ích:</strong> giảm ~half tham số (163.814 → 82.414) → ít overfit, train nhanh hơn, và ép tính đối xứng encode/decode (biểu diễn "thuần khiết" hơn). <strong>Trade-off:</strong> decoder không còn kernel riêng → giảm độ tự do biểu diễn; chỉ hợp với kiến trúc đối xứng (dense AE). Conv AE (17.2) cũng có thể tied nhưng phải transpose kernel cẩn thận.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Linear AE và PCA liên hệ với nhau thế nào? Số nào trong bài chứng minh điều đó?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Với data đã center, AE tuyến tính (không bias, activation tuyến tính ở lớp code) học đúng mặt phẳng con tối ưu — tức là PCA. Trong bài: cùng digits, cùng scaler, cùng 10 chiều → <strong>PCA test MSE = 0.3511</strong>, explained variance <strong>0.5923</strong>. Linear AE (64→10→64, 1.280 tham số) nhắm cùng nghiệm; chạy TF để so số AE — nếu lệch lớn là do optimizer chưa hội tụ, không phải do "AE khác PCA về lý thuyết".
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Greedy layerwise pretraining làm gì, và vì sao thời nay ít dùng hơn?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        Huấn luyện lần lượt từng AE nông (784→100, rồi 100→30 trên mã của lớp trước), rồi gộp encoder lại — đây là <em>unsupervised pretraining</em> cho mạng sâu, rất có ích khi label ít và tối ưu còn thô (thời BN/ReLU chưa phổ biến). Nay ít dùng vì: (1) optimizer tốt hơn (Adam/Nadam) + kỹ thuật huấn luyện sâu đã giải quyết phần lớn; (2) data lớn hơn; (3) pretraining nay chuyển sang self-supervised/LLM. Vẫn còn giá trị khi label cực ít — xem exercise 10 (17.7).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Tại sao source tách ra <code>encoder = Model(inputs, codings)</code> thay vì chỉ dùng autoencoder hoàn chỉnh?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        Vì downstream cần <strong>mã</strong> chứ không cần bản tái tạo: visualization (giảm coding xuống 2–3D), feature cho classifier, anomaly detection (so sánh codes). Tách model con cho <code>encoder.predict(x)</code> → mảng (n, 30) ngay, không phải xây hàm phụ. Đây cũng chính là cách tái sử dụng encoder để pretrain classifier (exercise 10 trong 17.7).
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao phải nén — không thể cứ feed nguyên 784 chiều vào mô hình downstream?</summary>
+      <div class="soc-a">Vì 784 chiều chứa nhiều nhiễu và tương quan (pixel cạnh nhau gần như trùng). Nén xuống 30 chiều (26.13×) ép mô hình bỏ nhiễu, giữ yếu tố sinh dữ liệu — vừa giảm chi phí tính, vừa cho biểu diễn ổn định hơn để downstream dùng. <strong>Tự kiểm chứng:</strong> so classification accuracy dùng 784 pixel thô vs 30 coding — coding thường thắng khi label ít.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của "tied weights" là gì — đúng hơn là chia sẻ gì?</summary>
+      <div class="soc-a">Chia sẻ <em>kernel</em>: decoder dùng đúng ma trận W của encoder đã transpose (Wᵀ), chỉ có bias riêng. Nói cách khác: bài toán học chỉ còn một bộ tham số encoder, decoder là "bóng chiếu" của nó. Về biểu diễn: nó đặt constraint đối xứng — encoding và decoding "nghịch đảo của nhau" theo nghĩa tuyến tính.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify tied AE thật sự dùng chung kernel, không phải copy?</summary>
+      <div class="soc-a">(1) Đếm params: tied.count_params() = 82.414 &lt; plain 163.814 — nếu copy riêng thì bằng nhau; (2) Đọc source: <code>tf.matmul(inputs, self.tied_to.kernel, transpose_b=True)</code> — tham chiếu object, không clone; (3) Thử đổi encoder kernel sau khi build và forward lại — output decoder đổi theo (nếu là copy thì không).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu kéo coding_dim lên 784 (không nén) thì điều gì xảy ra?</summary>
+      <div class="soc-a">Bottleneck hết vai trò — AE có thể học near-identity mapping, loss thấp nhưng biểu diễn vô nghĩa (mỗi chiều code ≈ một pixel). Đây là <em>overcomplete</em> AE: muốn dùng thì phải thêm ràng buộc khác (sparsity, denoising — đúng hướng của bài 17.3). Trong lab: kéo slider lên 100+, đọc <code>ctrlNote</code> và thấy tỷ lệ nén tụt về ~7.8×.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Tied vs plain — đổi lấy gì và mất gì?</summary>
+      <div class="soc-a">Đổi: giảm 49.69% tham số (163.814 → 82.414), ít overfit, regularization miễn phí. Mất: decoder không còn kernel riêng → không thể "sửa riêng" chiều giải mã; nếu data thực sự cần encode/decode không đối xứng thì tied kém hơn. Thực hành: chạy cả hai với cùng seed, so val_loss — nếu tied gần bằng plain thì nên dùng (nhỏ hơn mà chất lượng giữ).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>AE có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) <strong>Near-identity</strong> khi bottleneck rộng + capacity to; (2) <strong>Memorize</strong> — loss train thấp, test reconstructions dở (phải nhìn ảnh held-out); (3) <strong>Sai loss/activation</strong>: input [0,1] mà output linear thay vì sigmoid → ảnh tối/mờ; (4) <strong>So sánh thiếu công bằng</strong> với PCA (không cùng scaler/split); (5) <strong>Hy vọng sai</strong>: reconstruction error thấp ≠ feature tốt cho downstream.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết biểu diễn AE "tốt"?</summary>
+      <div class="soc-a">(1) Nhìn reconstructions trên test set (figure <code>17_1_reconstructions.png</code> sau khi chạy); (2) Downstream: train classifier trên coding, so với raw pixels/PCA; (3) Visualization 2D/3D của coding xem nhóm class có tách không; (4) So MSE với cùng-setup PCA (bài này: 0.3511 ở 10 chiều digits); (5) Anomaly detection: điểm bất thường có reconstruction error cao hơn không.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ 17.1 với các bài còn lại của chương 17?</summary>
+      <div class="soc-a"><strong>17.2</strong> đổi dense → conv/recurrent khi input có cấu trúc; <strong>17.3</strong> thêm denoising/sparse để cứu overcomplete AE; <strong>17.4</strong> VAE — biến latent thành phân phối để sampling; <strong>17.5–17.6</strong> GAN/DDPM — cùng bài toán sinh dữ liệu, khác cơ chế; <strong>17.7 exercise 10</strong> dùng AE pretrain cho classifier với 500 nhãn; <strong>exercise 10–12</strong> là bài tập code cuối chương. Encoder–decoder ở đây là mô hình nền của tất cả.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng AE vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Anomaly detection</strong>: log/ảnh bất thường → reconstruction error cao (production hay dùng); (2) <strong>Feature extraction</strong> cho recommender/tabular khi label ít; (3) <strong>Compression</strong> semantic (nén ảnh nhúng 30 chiều thay vì JPEG); (4) <strong>Denoising</strong> ảnh/audio (17.3); (5) <strong>Generative</strong> — VAE/GAN/Diffusion downstream của AE (17.4–17.6). Nhớ: đánh giá luôn bằng downstream task, không chỉ loss.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng <code>lesson_17_1_autoencoders.py</code>
+        — trong Notebook: (1) chạy <code>build_stacked_autoencoder</code> và
+        <code>build_tied_autoencoder</code>, in <code>count_params()</code> — so với
+        163.814 / 82.414 trong lab; (2) train 5 epochs, vẽ 10 reconstructions
+        cạnh original (tái lập figure outputs); (3) chạy
+        <code>run_linear_autoencoder_demo</code> — so MSE linear AE với PCA 0.3511;
+        (4) (khám phá) đổi coding_dim ∈ {5, 30, 100}, so val_loss và reconstructions —
+        bottleneck nào là điểm ngọt?
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>AE học biểu diễn qua việc tự tái tạo</strong> — ràng buộc bottleneck (30 &lt; 784) mới là phần buộc học, không phải loss.</li>
+      <li><strong>Stacked AE kiến trúc chuẩn</strong> — 784→100→30→100→784, sigmoid output cho pixel [0,1], MSE + nadam, seed 42.</li>
+      <li><strong>Tied weights = W_decoder = W_encoderᵀ</strong> — 163.814 → 82.414 tham số (giảm 49.69%), decoder chỉ giữ bias.</li>
+      <li><strong>Linear AE ≈ PCA</strong> — cùng setup digits 10 chiều: PCA MSE 0.3511, explained variance 0.5923 (baseline tuyến tính).</li>
+      <li><strong>Layerwise pretraining</strong> — 784→100 rồi 100→30, gốc của transfer learning không nhãn; nay ít dùng nhưng exercise 10 vẫn chứng minh giá trị với 500 nhãn.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>autoencoder</dt><dd>Mạng học f (encoder) và g (decoder) để g(f(x)) ≈ x — không dùng nhãn; biểu diễn nằm ở bottleneck.</dd></div>
+      <div><dt>bottleneck / coding</dt><dd>Lớp giữa hẹp (bài: 30 chiều thay vì 784) — ép nén; <code>encoder.predict</code> trả về chính nó.</dd></div>
+      <div><dt>undercomplete</dt><dd>AE có coding_dim &lt; input_dim — ràng buộc tối giản buộc học biểu diễn thay vì identity.</dd></div>
+      <div><dt>tied weights</dt><dd>Decoder dùng kernel đã transpose của encoder (Wᵀ), chỉ train bias riêng — giảm 49.69% tham số ở bài này.</dd></div>
+      <div><dt>stacked autoencoder</dt><dd>AE nhiều lớp (784→100→30→100→784); stacked theo layerwise = huấn luyện từng AE nông rồi ghép.</dd></div>
+      <div><dt>greedy layerwise pretraining</dt><dd>Train AE lớp 1, encode data, train AE lớp 2 trên mã đó — tiền training không nhãn cho mạng sâu.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 17 · Lesson 17.1 — Autoencoders: Efficient Representations &amp; Tied Weights</span>
+    <span class="mono">seed=42 · 784→100→30→100→784 · 163.814 → 82.414 params</span>
+  </div>
+</footer>
+
+<script type="application/json" id="lesson-data">{"meta":{"lesson":"17.1","title":"Autoencoders: efficient representations, stacked AEs, tied weights","source":"lessons/lesson_17_1_autoencoders.py","note":"param counts derived analytically from source architecture; PCA metrics measured with sklearn seed=42"},"arch":{"input":784,"hidden":100,"default_coding":30,"img":[28,28],"optimizer":"nadam","loss":"mse","seed":42},"grid":[5,10,16,20,30,50,64,100],"measured":[{"m":"digits shape (n, dim)","v":"1797 × 64","s":"sklearn load_digits()"},{"m":"train / test split","v":"1437 / 360","s":"train_test_split(test_size=0.2, random_state=42)"},{"m":"PCA explained variance (10 comp)","v":"0.5923","s":"PCA(n_components=10, random_state=42) on scaled train"},{"m":"PCA test MSE (recon)","v":"0.3511","s":"mean_squared_error(X_test, pca.inverse_transform(...))"},{"m":"Linear AE params (64→10→64)","v":"1280","s":"64*10 + 10*64, use_bias=False"},{"m":"tests/self_test.py","v":"PASS","s":"real run in build environment"}],"expected":[{"m":"train_samples / test_samples","v":"12000 / 2000","s":"source: run(train_limit=12000), test_limit=2000"},{"m":"coding_shape","v":"[1000, 30]","s":"encoder.predict(x_test[:1000])"},{"m":"plain_params","v":"163814","s":"analytic count of build_stacked_autoencoder(30)"},{"m":"tied_params","v":"82414","s":"analytic count of build_tied_autoencoder(30)"},{"m":"final_train_loss / final_val_loss","v":"chưa chạy (TF unavailable)","s":"CHAPTER17_RESULTS.md: training not executed"},{"m":"layerwise / epochs / batch","v":"784→100→30 · 5 · 128","s":"source defaults (train_layerwise: epochs=3)"}]}</script>
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab bottleneck: canvas sơ đồ AE + slider coding_dim + readout ══ */
+(() => {
+  const DATA = JSON.parse(document.getElementById("lesson-data").textContent);
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const fmt = n => n.toLocaleString("vi-VN");
+
+  /* đếm tham số — công thức suy trực tiếp từ source */
+  function counts(mode, c) {
+    if (mode === "linear") {
+      const d = 64, lc = 10;
+      return { path: "64→10→64", dims: [d, lc, d], enc: d * lc, dec: lc * d,
+               plain: d * lc + lc * d, tied: d * lc, linear: true };
+    }
+    const d = 784, h = 100;
+    const enc = d * h + h + h * c + c;
+    const decPlain = c * h + h + h * d + d;
+    const decTied = h + d;
+    return { path: `${d}→${h}→${c}→${h}→${d}`, dims: [d, h, c, h, d],
+             enc, dec: decPlain, plain: enc + decPlain, tied: enc + decTied, linear: false };
+  }
+
+  /* ── Canvas: sơ đồ các lớp, chiều tỉ lệ sqrt ── */
+  function draw() {
+    const mode = $("archSelect").value;
+    const c = mode === "linear" ? 10 : Number($("codingRange").value);
+    const K = counts(mode, c);
+    const cv = $("archCanvas"), ctx = cv.getContext("2d");
+    const W = cv.width, H = cv.height;
+    ctx.clearRect(0, 0, W, H);
+
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const c1 = cssVar("--c1") || "#ff7f0e";
+    const fg = cssVar("--fg") || "#151922";
+    const surface = cssVar("--surface") || "#fff";
+
+    const n = K.dims.length;
+    const boxW = 118, gap = (W - 100 - n * boxW) / (n - 1);
+    const maxS = Math.sqrt(Math.max(...K.dims));
+    const maxH = 190;
+
+    ctx.font = "600 13px 'Space Grotesk', system-ui";
+    ctx.textAlign = "center";
+
+    for (let i = 0; i < n; i++) {
+      const x = 50 + i * (boxW + gap);
+      const hgt = Math.max(34, Math.sqrt(K.dims[i]) / maxS * maxH);
+      const y = H / 2 - hgt / 2 + 8;
+      const isCode = (n === 5 && i === 2) || (n === 3 && i === 1);
+
+      ctx.fillStyle = isCode ? c1 : c0;
+      ctx.globalAlpha = isCode ? 0.9 : 0.16;
+      ctx.fillRect(x, y, boxW, hgt);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = isCode ? c1 : c0;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x, y, boxW, hgt);
+
+      ctx.fillStyle = fg;
+      ctx.fillText(String(K.dims[i]), x + boxW / 2, y + hgt / 2 + 5);
+
+      ctx.fillStyle = mutedCol;
+      ctx.font = "11px 'Be Vietnam Pro', system-ui";
+      const role = i === 0 ? "input" : i === n - 1 ? "output" : isCode ? "coding z" : "hidden";
+      ctx.fillText(role, x + boxW / 2, y + hgt + 18);
+      ctx.font = "600 13px 'Space Grotesk', system-ui";
+
+      if (i < n - 1) {
+        const x2 = 50 + (i + 1) * (boxW + gap);
+        ctx.strokeStyle = mutedCol;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(x + boxW + 3, H / 2 + 8);
+        ctx.lineTo(x2 - 8, H / 2 + 8);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(x2 - 8, H / 2 + 8);
+        ctx.lineTo(x2 - 15, H / 2 + 4);
+        ctx.lineTo(x2 - 15, H / 2 + 12);
+        ctx.closePath();
+        ctx.fillStyle = mutedCol;
+        ctx.fill();
+      }
+    }
+
+    /* tied: nối encoder ↔ decoder bằng kernel dùng chung */
+    if (mode === "tied") {
+      const x1 = 50 + 1 * (boxW + gap) + boxW / 2;
+      const x2 = 50 + 3 * (boxW + gap) + boxW / 2;
+      ctx.strokeStyle = c1;
+      ctx.setLineDash([6, 5]);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x1, H / 2 + 8);
+      ctx.bezierCurveTo(x1 + 60, H - 26, x2 - 60, H - 26, x2, H / 2 + 8);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = c1;
+      ctx.font = "600 12px 'Space Grotesk', system-ui";
+      ctx.fillText("W_decoder = W_encoderᵀ (dùng chung kernel)", W / 2, H - 14);
+    } else if (mode === "linear") {
+      ctx.fillStyle = mutedCol;
+      ctx.font = "12px 'Be Vietnam Pro', system-ui";
+      ctx.fillText("use_bias=False · activation tuyến tính ≈ PCA trên data đã center", W / 2, H - 14);
+    } else {
+      ctx.fillStyle = mutedCol;
+      ctx.font = "12px 'Be Vietnam Pro', system-ui";
+      ctx.fillText("MSE · sigmoid output [0,1] · optimizer nadam · seed 42", W / 2, H - 14);
+    }
+    ctx.fillStyle = mutedCol;
+    ctx.textAlign = "left";
+    ctx.font = "bold 13px system-ui";
+    ctx.fillText(`${mode} · ${K.path} · params=${fmt(K.plain)}`, 16, 22);
+    ctx.textAlign = "center";
+  }
+
+  /* ── Bảng params theo coding_dim ── */
+  function renderParamTable() {
+    const tb = $("param-tbody");
+    tb.innerHTML = "";
+    const mode = $("archSelect").value;
+    const cur = mode === "linear" ? 10 : Number($("codingRange").value);
+    const dims = [...new Set([...DATA.grid, cur])].sort((a, b) => a - b);
+    dims.forEach(c => {
+      const K = counts("stacked", c);
+      const red = 100 * (K.plain - K.tied) / K.plain;
+      const note = c === cur ? "<span class='good'>đang chọn</span>"
+        : c === 30 ? "mặc định source" : "";
+      const tr = document.createElement("tr");
+      if (c === cur) tr.style.background = "var(--surface-2)";
+      tr.innerHTML =
+        `<td class="num">${c}</td>` +
+        `<td class="num">${fmt(K.plain)}</td>` +
+        `<td class="num">${fmt(K.tied)}</td>` +
+        `<td class="num good">${red.toFixed(2)}%</td>` +
+        `<td class="num">${(784 / c).toFixed(2)}×</td>` +
+        `<td class="muted">${note}</td>`;
+      tb.appendChild(tr);
+    });
+  }
+
+  /* ── Bảng metrics: self-measure ↔ expected ── */
+  let metricMode = "measured";
+  function renderMetricTable() {
+    const tb = $("metric-tbody");
+    tb.innerHTML = "";
+    DATA[metricMode].forEach(row => {
+      const tr = document.createElement("tr");
+      const good = metricMode === "measured" ? "good" : "";
+      tr.innerHTML =
+        `<td>${row.m}</td>` +
+        `<td class="num ${good}">${row.v}</td>` +
+        `<td class="muted" style="font-size:0.8rem">${row.s}</td>`;
+      tb.appendChild(tr);
+    });
+    $("metricMode").textContent = metricMode === "measured"
+      ? "Self-measure (sklearn, đã chạy)" : "Expected output (từ source)";
+    $("metricToggle").textContent = metricMode === "measured"
+      ? "Chuyển sang expected" : "Chuyển sang self-measure";
+    $("metricToggle").setAttribute("aria-expanded", "true");
+  }
+  $("metricToggle").addEventListener("click", () => {
+    metricMode = metricMode === "measured" ? "expected" : "measured";
+    renderMetricTable();
+  });
+
+  /* ── Update theo control ── */
+  function update() {
+    const mode = $("archSelect").value;
+    const labelMap = { stacked: "Stacked (plain)", tied: "Tied weights", linear: "Linear AE (digits)" };
+    $("archLabel").textContent = labelMap[mode];
+
+    const slider = $("codingRange");
+    const isLinear = mode === "linear";
+    slider.disabled = isLinear;
+    const c = isLinear ? 10 : Number(slider.value);
+    $("codingLabel").textContent = isLinear ? "10 (cố định)" : String(c);
+
+    const K = counts(mode, c);
+    const red = K.plain > 0 ? 100 * (K.plain - K.tied) / K.plain : 0;
+    const ratio = isLinear ? (64 / 10) : (784 / c);
+
+    $("valPath").textContent = K.path;
+    $("valEnc").textContent = fmt(K.enc);
+    $("valDec").textContent = fmt(K.dec);
+    $("valPlain").textContent = fmt(K.plain);
+    $("valTied").textContent = fmt(K.tied);
+    $("valRed").textContent = red.toFixed(2).replace(".", ",") + "%";
+    $("valRatio").textContent = ratio.toFixed(2).replace(".", ",") + "×";
+    $("canvasNote").textContent = K.path;
+
+    $("barPlain").style.width = "100%";
+    $("barTied").style.width = (100 * K.tied / K.plain).toFixed(1) + "%";
+    $("barPlainV").textContent = fmt(K.plain);
+    $("barTiedV").textContent = fmt(K.tied);
+
+    let msg;
+    if (isLinear) {
+      msg = "Linear AE 64→10→64 (digits): 1.280 tham số, không bias — với data đã center thì nghiệm gần PCA. Bài tự đo PCA cùng setup: MSE 0.3511, explained variance 0.5923.";
+    } else if (mode === "tied") {
+      msg = `Tied: decoder chỉ còn ${fmt(K.tied - K.enc)} bias (100 + 784), kernel dùng chung Wᵀ. Giảm ${red.toFixed(2).replace(".", ",")}% so với plain ${fmt(K.plain)} — cùng chiều code ${c}.`;
+    } else if (c < 15) {
+      msg = `coding_dim=${c} — nén rất mạnh (${ratio.toFixed(1)}×), nhưng info dễ mất: reconstruction sẽ mờ, downstream có thể underfit. Thử so val_loss với c=30.`;
+    } else if (c >= 100) {
+      msg = `coding_dim=${c} — bằng/gấp hidden 100, bottleneck hết vai trò undercomplete: AE dễ học near-identity. Muốn giữ c lớn thì cần ràng buộc thêm (sparse/denoising — bài 17.3).`;
+    } else if (c === 30) {
+      msg = "coding_dim=30 — mặc định của source (784→30 ≈ 26.13×). Đây là cấu hình tạo outputs/ và summary dict (plain 163.814, tied 82.414).";
+    } else {
+      msg = `coding_dim=${c} — nén ${ratio.toFixed(2)}×, plain ${fmt(K.plain)} params. Cường độ nén vừa: so sánh reconstructions với c=30 để cảm nhận trade-off.`;
+    }
+    $("interpret").textContent = msg;
+
+    draw();
+    renderParamTable();
+  }
+
+  $("archSelect").addEventListener("change", update);
+  $("codingRange").addEventListener("input", update);
+  renderMetricTable();
+  update();
+  window.addEventListener("resize", draw);
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu + nút bảng metrics ── */
+document.querySelectorAll(".reveal-btn[data-answer]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l171-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l171-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>

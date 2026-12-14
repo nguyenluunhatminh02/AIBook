@@ -1,0 +1,1661 @@
+<meta charset="utf-8">
+<title>Prioritized Experience Replay</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='5' cy='5' r='2' fill='%231f77b4'/><circle cx='11' cy='6' r='2' fill='%23ff7f0e'/><circle cx='7' cy='11' r='2' fill='%232ca02c'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 18.13 về Prioritized Experience Replay (PER): proportional sampling theo TD error, importance weights, alpha/beta/epsilon, buffer PER compact, so sánh uniform vs PER, Monte Carlo verification, bài DQN chương 18. Hay còn gọi là bài PER proportional, bài importance sampling, lesson 18.13.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/8.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "PER proportional": bar chart 8 bars P(i),
+   sliders α/β, select mode (proportional/uniform), Monte Carlo
+   1000 draw, bảng 8 rows + bảng sweep α, frame First Principles
+   + Socratic 9 tầng. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 18.13</span>
+    <span class="name">Prioritized Experience Replay</span>
+    <span class="file mono">12_prioritized_experience_replay.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 18 · Reinforcement Learning phần 13</span>
+    <h1>Prioritized Experience Replay (PER)</h1>
+    <p class="lead">
+      Replay buffer sample đều (bài 18.9) là lãng phí: phần lớn transition
+      đã có TD error nhỏ, còn transition "chưa học được" thì bị bỏ sót.
+      Bài này viết <strong>proportional PER</strong> — sample theo
+      p<sub>i</sub> = (|δ<sub>i</sub>| + ε)<sup>α</sup> — và thêm
+      <strong>importance weight</strong> w = (N·P(i))<sup>−β</sup> để
+      chỉnh lại bias. Trong buffer demo 8 phần tử, transition có TD error
+      lớn nhất được sample với xác suất <strong>0.3504</strong> — gấp
+      <strong>10.46×</strong> transition nhỏ nhất (0.0335).
+    </p>
+    <ul class="chips">
+      <li>Proportional PER</li>
+      <li>p = (|δ| + ε)^α</li>
+      <li>Importance weights</li>
+      <li>β 0.4 → 1.0</li>
+      <li>α = 0.6 · ε = 1e-6</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao sample đều là lãng phí?</h2>
+    <p class="intro prose">
+      Học theo Chapter 18 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần DQN — prioritized experience replay.
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> giống như học bài — phần bài đã thuộc thì làm lại 10 lần cũng không tiến bộ, còn phần bài sai thì nên làm lại nhiều lần. Uniform replay làm ngược: sample đều mọi trải nghiệm.</p>
+<p><strong>Bài này học gì:</strong> Prioritized Experience Replay — tại sao cần, công thức proportional sampling và importance weights hoạt động thế nào, khi nào dùng, khi nào không.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được α, β, ε; tự chạy buffer PER và đọc được output; biết cách tune và tránh bias khi dùng PER trong DQN.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+replay = phát lại (học lại trải nghiệm cũ) ·
+priority = mức độ ưu tiên ·
+TD error = sai số học (khác biệt giữa ước lượng hiện tại và giá trị đích) ·
+importance sampling = hiệu chỉnh theo mức độ quan trọng.</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">DQN bài 18.9 (08_dqn_cartpole_basic.py) sample đều mọi transition trong replay buffer — nhưng phần lớn TD error đã nhỏ vì network đã học tốt. Transition hiếm với |TD| lớn bị sample rất ít, network học chậm đúng ở chỗ khó nhất.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">PER tăng sample efficiency bằng cách ưu tiên trải nghiệm "chưa học được". Hiểu α/β/importance weight để tự tune buffer, đọc được code PER trong bài 18.14 (Double + Dueling + PER), và giải thích được vì sao DQN trên Atari cần PER.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Uniform replay trong <code>common.py</code> (ReplayBuffer): <code>rng.choice</code> không trọng số — mỗi transition xác suất 1/N như nhau, không lưu priority, không correction. Đơn giản nhưng wasted samples.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v">Uniform bỏ lỡ high-TD transitions (bài này: id 7 có p = 0.3504 nhưng uniform chỉ 0.125). Ngược lại, PER thuần không correction thì bias — học kỳ vọng theo phân bố p thay vì phân bố đều. Cần cặp: <em>ưu tiên (α)</em> + <em>importance sampling correction (β)</em>.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Uniform replay vs Prioritized replay</h3>
+    <div class="fx">
+      <span class="lbl">Uniform (bài 18.9): P(i) = 1/N — PER: P(i) = pᵢ / Σⱼ pⱼ</span>
+      mỗi transition một xác suất bằng nhau &nbsp;·&nbsp;
+      PER sample theo priority — transition "chưa học được" được gặp lại nhiều hơn
+    </div>
+    <ul class="vars">
+      <li><strong>Uniform</strong>: không bias, rất dễ implement — nhưng lãng phí khi phân bố TD error lệch mạnh</li>
+      <li><strong>PER</strong>: sample tập trung vào high |TD| — nhưng đổi lại phải <em>chỉnh bias</em> bằng importance weights</li>
+      <li>Buffer demo (capacity=8): TD errors <code>[0.1, 0.2, 0.3, 0.4, 0.5, 1.0, 2.0, 5.0]</code> → xác suất <strong>0.0335 → 0.3504</strong></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Proportional prioritization — công thức</h3>
+    <div class="fx">
+      <span class="lbl">pᵢ = (|δᵢ| + ε)^α &nbsp;→&nbsp; P(i) = pᵢ / Σⱼ pⱼ</span>
+      δᵢ = TD error của transition i &nbsp;·&nbsp;
+      ε = 1e-6 (tránh p = 0) &nbsp;·&nbsp;
+      α ∈ [0, 1]
+    </div>
+    <ul class="vars">
+      <li><strong>α = 0</strong>: mọi pᵢ bằng nhau → về uniform (xác suất 0.125 cho cả 8 phần tử)</li>
+      <li><strong>α = 1</strong>: ưu tiên đầy đủ theo |δ| — trong demo: 0.0105 → 0.5263 (ratio 50×)</li>
+      <li><strong>α = 0.6</strong> (mặc định script): cân bằng — ratio max/min = <strong>10.46×</strong>, khớp output thật</li>
+      <li>Experience <strong>mới</strong> vào buffer nhận priority = <em>max priority hiện tại</em> (hoặc 1.0 nếu buffer rỗng) — để được sample sớm ít nhất một lần</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Importance sampling (IS) weights</h3>
+    <div class="fx">
+      <span class="lbl">wᵢ = (N · P(i))<sup>−β</sup> / max(w)</span>
+      β = 0 → không chỉnh (bias cao, variance thấp) &nbsp;·&nbsp;
+      β = 1 → chỉnh hoàn toàn (bias ≈ 0, variance cao)
+    </div>
+    <ul class="vars">
+      <li><strong>Vì sao cần:</strong> PER sample theo p → gradient bị thiên vị. IS weight nhân vào loss để ước lượng đúng kỳ vọng theo phân bố đều</li>
+      <li><strong>Chuẩn hoá max</strong> (script: <code>weights /= weights.max()</code>) để w ≤ 1 — ổn định gradient</li>
+      <li>Output thật (seed=42): sample <code>[7, 5, 7, 7, 2]</code> → weights <strong>[0.509, 0.749, 0.509, 0.509, 1.0]</strong> — id7 (p cao nhất, bị sample 3 lần) bị <em>down-weight</em>, id2 (hiếm nhất trong batch) được boost lên 1.0</li>
+      <li><strong>β anneal 0.4 → 1.0</strong>: đầu training chấp nhận bias để học nhanh (variance thấp), sau đó chỉnh dần khi network đã ổn định</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Trong script này:</strong> <code>PrioritizedReplayBuffer(capacity=10_000,
+      alpha=0.6, epsilon=1e-6)</code> — <code>add()</code> ghi max priority,
+      <code>sample(batch_size, beta=0.4)</code> trả (experiences, indices,
+      weights, probabilities), <code>update_priorities()</code> ghi
+      |TD| + ε. Demo dùng capacity=8 để in ra được bảng xác suất đầy đủ.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Script này <strong>chỉ cần NumPy</strong> — không TensorFlow, không
+      Gymnasium, chạy trong vài giây. Mọi số trong trang được lấy từ
+      output thật của <code>12_prioritized_experience_replay.py</code>
+      (seed cố định, chạy thật trong môi trường này).
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter18_reinforcement_learning_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install "numpy>=1.24"            <span class="dim"># lab này chỉ cần numpy</span>
+python 12_prioritized_experience_replay.py</pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_18_13.html</code><span>Trang bạn đang đọc — lab PER proportional</span></li>
+      <li><code>12_prioritized_experience_replay.py</code><span>Source chính: buffer PER compact (56 dòng)</span></li>
+      <li><code>13_double_dueling_dqn_per_cartpole.py</code><span>Bài kế tiếp (18.14): Double + Dueling + PER</span></li>
+      <li><code>common.py</code><span>Uniform ReplayBuffer — đối chứng với PER</span></li>
+      <li><code>08_dqn_cartpole_basic.py</code><span>Bài 18.9: DQN với uniform replay (nền tảng)</span></li>
+      <li><code>requirements.txt</code><span>numpy, matplotlib, tensorflow, gymnasium</span></li>
+      <li><code>README.md</code><span>Curriculum Chapter 18 — thứ tự 00 → 17</span></li>
+      <li><code>outputs/</code><span>Lesson này không sinh figure/CSV (script chỉ in 4 dòng)</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">sample() — proportional sampling + IS weights</h3>
+    <div class="snippet">
+      <header>12_prioritized_experience_replay.py · sample() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">sample</span>(self, batch_size, beta=<span class="tok-n">0.4</span>, rng=<span class="tok-k">None</span>):
+    <span class="tok-k">if</span> <span class="tok-k">not</span> <span class="tok-n">0</span> &lt; batch_size &lt;= len(self.data):
+        <span class="tok-k">raise</span> ValueError(<span class="tok-s">'invalid batch_size'</span>)
+    rng = rng <span class="tok-k">or</span> np.random.default_rng()
+    active = self.priorities[:len(self.data)]
+    scaled = np.power(active + self.epsilon, self.alpha)   <span class="tok-c"># p_i = (|δ|+ε)^α</span>
+    probabilities = scaled / scaled.sum()                  <span class="tok-c"># P(i) = p_i / Σ p_j</span>
+    indices = rng.choice(len(self.data), size=batch_size, replace=<span class="tok-k">True</span>, p=probabilities)
+    weights = np.power(len(self.data) * probabilities[indices], -beta)  <span class="tok-c"># (N·P)^-β</span>
+    weights /= weights.max()                               <span class="tok-c"># chuẩn hoá max → w ≤ 1</span>
+    <span class="tok-k">return</span> [self.data[i] <span class="tok-k">for</span> i <span class="tok-k">in</span> indices], indices, weights.astype(np.float32), probabilities</pre>
+    </div>
+
+    <h3 style="margin-top:26px">add() &amp; update_priorities() — giữ priority luôn phản ánh TD error</h3>
+    <div class="snippet">
+      <header>12_prioritized_experience_replay.py · add() + update_priorities() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">add</span>(self, experience):
+    max_priority = self.priorities.max() <span class="tok-k">if</span> self.data <span class="tok-k">else</span> <span class="tok-n">1.0</span>   <span class="tok-c"># item mới = max priority</span>
+    <span class="tok-k">if</span> len(self.data) &lt; self.capacity:
+        self.data.append(experience)
+    <span class="tok-k">else</span>:
+        self.data[self.next_idx] = experience               <span class="tok-c"># ghi đè vòng (ring buffer)</span>
+    self.priorities[self.next_idx] = max_priority
+    self.next_idx = (self.next_idx + <span class="tok-n">1</span>) % self.capacity
+
+<span class="tok-k">def</span> <span class="tok-n">update_priorities</span>(self, indices, td_errors):
+    <span class="tok-k">for</span> idx, error <span class="tok-k">in</span> zip(indices, td_errors):
+        self.priorities[int(idx)] = abs(float(error)) + self.epsilon   <span class="tok-c"># |δ| + ε</span></pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 12_prioritized_experience_replay.py · output thật</header>
+<pre>Sampled IDs: [7, 5, 7, 7, 2]
+Indices: [7 5 7 7 2]
+Importance weights: [0.509 0.749 0.509 0.509 1.   ]
+Sampling probabilities: [0.0335 0.0508 0.0648 0.077  0.088  0.1334 0.2022 0.3504]</pre>
+    </div>
+    <p class="muted" style="font-size:0.85rem;margin-top:8px">
+      Chạy thật trong môi trường này (seed=42, capacity=8, α=0.6, β=0.4,
+      TD errors <code>[0.1, 0.2, 0.3, 0.4, 0.5, 1.0, 2.0, 5.0]</code>).
+      Lưu ý id 7 (p = 0.3504) xuất hiện 3/5 lần, id 0 (p = 0.0335) không
+      được sample lần nào — đúng như phân bố.
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Lab PER — kéo α, β và xem phân bố sample đổi theo</h2>
+    <p class="intro prose">
+      Lab dùng đúng TD errors của script (8 phần tử, ε = 1e-6). Kéo
+      <strong>α</strong> để thấy phân bố xác suất sample thay đổi (α=0 →
+      uniform 0.125; α=0.6 → khớp output thật), kéo <strong>β</strong> để
+      thấy importance weight đổi, chuyển mode sang uniform để so sánh,
+      rồi bấm Monte Carlo để đối chứng empirical frequency với p<sub>i</sub>.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="perCanvas" width="800" height="460" aria-label="Bar chart xác suất sample của 8 transition"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Sampling probability P(i)</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Transition có p cao nhất</span>
+        <span class="mono" id="canvasNote">α=0.6 · proportional</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="alphaSlider">α — mức phân phối ưu tiên</label>
+            <span class="c-value" id="alphaLabel">0.60</span>
+          </div>
+          <input type="range" id="alphaSlider" min="0" max="1" step="0.05" value="0.6" style="width:100%">
+          <p class="ctrl-note">
+            <strong>α = 0</strong>: uniform (0.125 cả 8) ·
+            <strong>α = 0.6</strong>: mặc định script — p từ 0.0335 tới 0.3504 (10.46×) ·
+            <strong>α = 1</strong>: ưu tiên hoàn toàn theo |δ| (0.0105 → 0.5263, 50×).
+          </p>
+
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="betaSlider">β — mức importance-sampling correction</label>
+            <span class="c-value" id="betaLabel">0.40</span>
+          </div>
+          <input type="range" id="betaSlider" min="0" max="1" step="0.05" value="0.4" style="width:100%">
+          <p class="ctrl-note">
+            β = 0 → w đều bằng 1 (không chỉnh bias) · β = 0.4 → mặc định
+            script · β = 1 → chỉnh hoàn toàn (w nhỏ nhất ≈ 0.096 ở chế độ
+            proportional với α = 0.6).
+          </p>
+
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="modeSelect">Sampling mode</label>
+            <span class="c-value" id="modeLabel">proportional</span>
+          </div>
+          <select id="modeSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="proportional" selected>Proportional PER — p ∝ (|δ|+ε)^α</option>
+            <option value="uniform">Uniform replay (bài 18.9) — p = 1/N</option>
+          </select>
+          <p class="ctrl-note">
+            Chuyển sang <strong>uniform</strong> để thấy buffer của bài 18.9
+            sample thế nào: 0.125 cho cả 8, weight đều 1.0 — không phân biệt
+            transition "đã học" và "chưa học".
+          </p>
+
+          <button type="button" id="mcBtn" class="reveal-btn" style="margin-top:14px">Monte Carlo · 1000 lượt draw</button>
+          <p class="ctrl-note" id="mcNote">Chưa chạy — bấm nút để so sánh empirical frequency với p<sub>i</sub>.</p>
+        </div>
+
+        <div class="readout">
+          <h3>Phân bố hiện tại</h3>
+          <dl>
+            <dt>p cao nhất</dt><dd class="good" id="valPmax">—</dd>
+            <dt>p thấp nhất</dt><dd id="valPmin">—</dd>
+            <dt>Ratio max/min</dt><dd id="valRatio">—</dd>
+            <dt>w của id 7 (β hiện tại)</dt><dd id="valW7">—</dd>
+            <dt>Tổng Σ p<sub>i</sub></dt><dd id="valSum">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · 8 transition theo α / β / mode hiện tại</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>id</th><th>TD error (priority)</th><th>p<sub>i</sub></th><th>w<sub>i</sub> (β hiện tại)</th><th>Empirical freq (nếu đã chạy MC)</th></tr>
+        </thead>
+        <tbody id="per-tbody">
+          <tr><td colspan="5" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted" style="font-size:0.82rem;margin-top:8px">
+      p<sub>i</sub> và w<sub>i</sub> tính lại theo đúng công thức của
+      <code>sample()</code> với input thật (α=0.6 cho p khớp output tới 4
+      chữ số). Script chuẩn hoá max <em>trong batch sampled</em>; bảng này
+      chuẩn hoá trên toàn bộ 8 phần tử để so sánh — cùng công thức
+      (N·P(i))<sup>−β</sup>.
+    </p>
+
+    <h3 style="margin-top:26px">Bảng 2 · Sweep α = 0 → 1 (tính lại theo công thức)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>α</th><th>p(id 0) = 0.1</th><th>p(id 7) = 5.0</th><th>Ratio max/min</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody id="sweep-tbody">
+          <tr><td colspan="5" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="defn" style="border-left-color:var(--c0);margin-top:18px">
+      <strong>Anchor output thật (seed=42, α=0.6, β=0.4):</strong>
+      Sampled IDs <span class="mono">[7, 5, 7, 7, 2]</span> ·
+      Importance weights <span class="mono">[0.509, 0.749, 0.509, 0.509, 1.0]</span> ·
+      Sampling probabilities <span class="mono">[0.0335, 0.0508, 0.0648, 0.077, 0.088, 0.1334, 0.2022, 0.3504]</span>.
+      Kéo α về 0.6 và β về 0.4 để bảng 1 khớp anchor.
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Bảng 1</strong>: id 7 (TD = 5.0) có p = 0.3504 nhưng w thấp
+      (<span class="mono good">0.3911</span> ở β=0.4) — bị <em>down-weight</em>
+      vì sample nhiều; id 0 (TD = 0.1) p = 0.0335 nhưng w cao nhất
+      (<span class="mono good">1.0000</span>) — được boost. Đây chính là
+      importance sampling correction.</li>
+      <li><strong>Bảng 2</strong>: α=0 → ratio 1.00 (uniform); α=0.6 → 10.46
+      (khớp output thật); α=1 → 50.0 (ưu tiên tối đa, dễ overfit vào TD error
+      nhiễu). α=0.6 là lựa chọn mặc định của sách và của script.</li>
+      <li><strong>Monte Carlo</strong>: empirical frequency (1000 lượt draw,
+      Math.random) sẽ hội tụ quanh p<sub>i</sub> — đối chứng trực tiếp
+      rng.choice(p=probabilities) của script (khác seed nên không khớp từng
+      con số cụ thể).</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>PER trong pipeline training thực tế</h2>
+    <p class="intro prose">
+      PER là nâng cấp sample efficiency cho replay-based algorithms —
+      chỉ đáng thêm complexity khi phân bố TD error lệch rõ.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng PER</div>
+        <p>Buffer lớn (Atari, 1M transitions) nơi transition "khó" hiếm; DQN cần sample efficiency; kết hợp Double + Dueling (bài 18.14). Khi phân bố TD error lệch mạnh — phần lớn sample đã "dễ", high-|δ| bị bỏ sót.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
+        <p>Buffer nhỏ, TD error đồng đều (uniform đã đủ); môi trường đơn giản kiểu tabular; team chưa có infra log priority. PER thêm variance + code path bug (priority không update, weight không nhân vào loss) — chi phí có thể lớn hơn benefit.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) α ≈ 0.6; (2) β bắt đầu 0.4, anneal dần tới 1.0; (3) ε = 1e-6 tránh p = 0; (4) item mới nhận max priority; (5) sum-tree / segment tree khi capacity lớn (script dùng rng.choice O(N) — đủ cho demo); (6) log histogram priority để theo dõi.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên importance weight</strong> → gradient bias theo phân bố ưu tiên;
+          (2) <strong>Không update priority sau mỗi TD</strong> → sample theo priority cũ;
+          (3) <strong>priority = 0</strong> (thiếu ε) → transition không bao giờ được sample;
+          (4) <strong>Dùng TD có dấu thay vì |δ|</strong> → priority âm/bất thường (script dùng <code>abs</code>);
+          (5) <strong>β để 0.4 vĩnh viễn</strong> → bias không bao giờ được chỉnh hết;
+          (6) <strong>Chuẩn hoá weight sai batch</strong> → w &gt; 1, gradient nổ.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>Uniform replay (18.9)</strong>: đơn giản, unbiased, wasted samples.
+          <strong>Proportional PER (bài này)</strong>: p ∝ (|δ|+ε)^α, dễ implement.
+          <strong>Rank-based PER</strong> (trong sách): priority theo rank — robust với outlier TD.
+          <strong>Double + Dueling + PER (18.14)</strong>: ghép cả ba trên CartPole.
+          <strong>Prioritized buffer trong common.py?</strong> — không có; uniform nằm ở đó để đối chứng.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup venv + pip install numpy, chạy 12_prioritized_experience_replay.py</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Đọc code PrioritizedReplayBuffer — add / sample / update_priorities</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở lab — kéo α từ 0 tới 1, xem bảng p<sub>i</sub> và bar chart đổi theo</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Đổi β và chuyển mode uniform — đọc bảng importance weight</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Bấm Monte Carlo 1000 lượt — so empirical frequency với p<sub>i</sub></label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao uniform replay (bài 18.9) bị coi là lãng phí sample?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        Uniform cho mọi transition xác suất <strong>1/N như nhau</strong> — không phân biệt transition "đã học xong" (|δ| nhỏ) và "chưa học được" (|δ| lớn). Trong buffer thực tế phần lớn TD error đã nhỏ → phần lớn sample wasted, còn high-|δ| transition (cần học nhất) thì bị sample ít. PER giải quyết bằng p<sub>i</sub> ∝ (|δ<sub>i</sub>|+ε)<sup>α</sup> — demo: id 7 (δ=5.0) có p=0.3504 so với 0.125 uniform, id 0 (δ=0.1) chỉ 0.0335.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> α = 0 và α = 1 cho kết quả gì? Vì sao script chọn α = 0.6?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <strong>α = 0</strong>: (|δ|+ε)<sup>0</sup> = 1 cho mọi i → phân bố uniform (0.125 cả 8) — không khác gì replay bình thường. <strong>α = 1</strong>: ưu tiên đầy đủ theo |δ| — demo cho p từ 0.0105 tới 0.5263 (ratio 50×), dễ bị chi phối bởi TD error nhiễu/outlier. <strong>α = 0.6</strong> (mặc định sách &amp; script): cân bằng — ratio 10.46×, ưu tiên transition khó mà không để một sample "bùng nổ" dominate buffer.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Vì sao PER cần importance weights? Công thức là gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        PER sample theo phân bố <strong>p</strong> chứ không phải phân bố đều → expectation của gradient bị <strong>biased</strong>. Importance sampling nhân weight w<sub>i</sub> = (N·P(i))<sup>−β</sup> / max(w) vào loss để bù lại: item sample nhiều bị down-weight, item hiếm bị up-weight. Trong output thật: batch [7,5,7,7,2] → weights [0.509, 0.749, 0.509, 0.509, 1.0] — id 7 (p=0.3504, sample 3 lần) có w thấp, id 2 (hiếm nhất batch) được boost lên 1.0. Chuẩn hoá max để w ≤ 1, giữ gradient ổn định.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> β là gì? Vì sao train thường anneal β từ 0.4 lên 1.0?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <strong>β</strong> là mức độ importance-sampling correction: β=0 → w đều bằng 1 (không chỉnh — bias cao nhưng variance thấp), β=1 → chỉnh hoàn toàn (bias≈0 nhưng variance cao vì weight lệch mạnh). <strong>Anneal 0.4 → 1.0</strong>: đầu training network còn yếu, TD error nhiễu → chấp nhận bias để học ổn định; về sau network đã chắc → chỉnh hết bias. Script cho β làm tham số của <code>sample()</code> (mặc định 0.4) nên caller tự điều chỉnh từng bước train.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Experience mới vừa được add vào buffer thì nhận priority bao nhiêu? Vì sao?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        Nhận <strong>max priority hiện tại</strong> trong buffer (hoặc <strong>1.0</strong> nếu buffer còn rỗng) — xem <code>add()</code>: <code>max_priority = self.priorities.max() if self.data else 1.0</code>. Lý do: transition mới chưa có TD error (chưa từng train network trên nó) → đặt = max để nó <em>được sample sớm ít nhất một lần</em>, sau đó <code>update_priorities()</code> sẽ ghi lại |δ|+ε thật. Nếu đặt priority = 0 thì nó không bao giờ được sample (trừ khi có ε).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Trong output thật, id 7 bị sample 3 lần nhưng weight lại thấp (0.509) — vì sao?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        Vì <strong>w = (N·P(i))<sup>−β</sup> / max</strong> — exponent âm nên P(i) càng lớn thì w càng nhỏ. Id 7 có p=0.3504 (cao nhất) → bị sample nhiều → phải <em>down-weight</em> để không dominate gradient; id 2 (p=0.0648, hiếm nhất trong batch) có w lớn nhất (1.0). Đây là essence của IS correction: bù lại việc PER sample thiên vị về high-|δ|, khôi phục lại kỳ vọng theo phân bố đều.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao uniform replay lại lãng phí sample trong DQN?</summary>
+      <div class="soc-a">Vì network học tiến bộ không đều: sau vài epoch, phần lớn transition đã có |δ| nhỏ (network dự đoán đúng) — sample chúng lại hầu như không thêm thông tin mới. Nhưng uniform vẫn đều tay 1/N cho chúng, trong khi transition "chưa học được" (|δ| lớn, hiếm) thì bị sample ít. <strong>Tự kiểm chứng:</strong> train DQN vài chục episode, log histogram |δ| — sẽ thấy phân bố lệch mạnh về 0, đúng giả định PER khai thác.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của proportional PER là gì?</summary>
+      <div class="soc-a">Chuyển TD error thành xác suất sample: <strong>p<sub>i</sub> = (|δ<sub>i</sub>|+ε)<sup>α</sup></strong>, rồi chuẩn hoá P(i) = p<sub>i</sub>/Σp<sub>j</sub>. Đó là một biến đổi đơn điệu có tham số: α điều khiển "mức độ thiên vị" của sampling — từ uniform (α=0) tới full-priority (α=1). Cấu trúc bên trong chỉ là mảng priorities + mảng data (ring buffer), không cần neural net nào.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao tính đúng p<sub>i</sub> và w<sub>i</sub> theo script?</summary>
+      <div class="soc-a">Ba bước trong <code>sample()</code>: (1) <code>scaled = np.power(active + epsilon, alpha)</code> → p<sub>i</sub>; (2) <code>probabilities = scaled / scaled.sum()</code> → P(i); (3) <code>weights = np.power(N * probabilities[indices], -beta)</code> rồi <code>weights /= weights.max()</code>. Verify: với TD <code>[0.1,…,5.0]</code>, α=0.6, ε=1e-6 → probs <code>[0.0335 … 0.3504]</code>; seed=42, batch=5, β=0.4 → weights <code>[0.509 0.749 0.509 0.509 1.]</code>. Chạy lại script là đối chứng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu α = 1 và TD error có outlier (δ = 100) thì chuyện gì xảy ra?</summary>
+      <div class="soc-a">p của outlier nuốt gần như toàn bộ phân bố (α=1: p ∝ |δ| trực tiếp) → buffer chỉ sample đúng transition đó, network overfit vào một trải nghiệm nhiễu (ví dụ terminal reward bất thường). Đây là lý do α &lt; 1 và có ε: α=0.6 làm mềm (power 0.6 nén khoảng cách), ε=1e-6 tránh p=0. Rank-based PER (trong sách) còn robust hơn vì chỉ dùng <em>rank</em>, không dùng giá trị δ tuyệt đối.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Importance weight — đánh đổi bias vs variance thế nào?</summary>
+      <div class="soc-a">Không weight (β=0): gradient unbiased? Không — bị <strong>bias</strong> theo p, nhưng variance thấp. Weight full (β=1): bias≈0 nhưng weight lệch (0.096 → 1.0 trong demo) làm <strong>variance</strong> của gradient tăng. Anneal β: bắt đầu biased-but-stable, dần unbiased-when-stable. Đây là classic bias–variance trade-off, cùng họ với exploration (18.5) và target network (18.10).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>PER có thể thất bại/bug thế nào?</summary>
+      <div class="soc-a">(1) Quên nhân w vào loss → bias không được correction; (2) Quên <code>update_priorities</code> sau khi tính TD → sample theo priority cũ (giống uniform giả danh); (3) priority=0 không ε → transition chết trong buffer; (4) Dùng δ có dấu thay vì <code>abs(δ)</code> → priority âm, <code>rng.choice(p=...)</code> báo lỗi; (5) β để cố định 0.4 → bias tồn tại mãi; (6) buffer lớn mà sample O(N) mỗi bước (script) → bottleneck, cần sum-tree O(log N).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao verify buffer PER đúng?</summary>
+      <div class="soc-a">(1) <strong>Fixed seed</strong>: chạy <code>12_…py</code> với seed=42 phải ra đúng <code>[7,5,7,7,2]</code> và probs <code>[0.0335 … 0.3504]</code>; (2) <strong>α=0 → uniform</strong>: probs = 0.125 cả 8 (test nhanh); (3) <strong>Σ p<sub>i</sub> = 1</strong> và p<sub>i</sub> &gt; 0 luôn (nhờ ε); (4) <strong>w ≤ 1</strong> sau chuẩn hoá max; (5) <strong>update_priorities</strong> đúng bằng |δ|+ε — unit test với 1 phần tử; (6) Monte Carlo 1000 lượt: empirical → p<sub>i</sub> (lab ở trên).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ PER với các bài còn lại của chương 18?</summary>
+      <div class="soc-a">18.9 (08) uniform replay — điểm xuất phát; 18.10 (09) target network giải quyết instability khác (moving target); script 10 (Double DQN) sửa overestimation; 18.12 (11) Dueling tách V/A; <strong>18.14 (13)</strong> ghép Double + Dueling + PER trên CartPole — PER là mảnh ghép sample-efficiency; 18.5 (04) exploration cũng là "ưu tiên phần chưa biết" — PER ưu tiên theo TD error thay vì đếm lượt thăm. Sách: Schaul et al. 2015 (PER paper).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng PER vào training thực tế thế nào?</summary>
+      <div class="soc-a">(1) Bắt đầu với α=0.6, β=0.4 anneal linear về 1.0 theo tiến trình train; (2) Log histogram priority + weight để theo dõi phân bố; (3) Nâng cấp sum-tree khi capacity &gt; 10⁵; (4) Ưu tiên ghép với Double + Dueling (bài 18.14) thay vì PER đơn lẻ; (5) Nếu môi trường TD error đã đều (task đơn giản) — đừng thêm PER, giữ uniform cho dễ debug. <strong>Production check:</strong> so learning curve PER vs uniform cùng seed — chỉ ship khi lợi ích nhất quán.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> trong Notebook:
+        (1) copy <code>PrioritizedReplayBuffer</code> từ
+        <code>12_prioritized_experience_replay.py</code>, viết test
+        α=0 → probs bằng 0.125 và Σp = 1;
+        (2) với TD errors demo, vẽ curve p<sub>i</sub> theo α ∈ [0, 1]
+        (4 curve cho id 0, 2, 5, 7) — so với Bảng 2;
+        (3) chạy Monte Carlo 10 000 lượt draw ở α=0.6, so empirical với
+        <code>[0.0335 … 0.3504]</code> (sai số &lt; 0.01);
+        (4) (khám phá) thay <code>rng.choice</code> bằng sum-tree
+        — so 1000 lần sample với p giống hệt, nhưng nhanh hơn bao nhiêu
+        với capacity = 100 000?
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>PER sample theo p = (|δ|+ε)<sup>α</sup></strong> — demo 8 phần tử: 0.0335 → 0.3504, ratio 10.46× ở α=0.6; α=0 là uniform.</li>
+      <li><strong>Importance weight w = (N·P)<sup>−β</sup> / max</strong> — chỉnh bias của sampling thiên vị; output thật: [0.509, 0.749, 0.509, 0.509, 1.0] cho batch [7,5,7,7,2].</li>
+      <li><strong>Priority lifecycle</strong> — item mới = max priority (hoặc 1.0), sau đó update = |δ| + ε; ε=1e-6 giữ p &gt; 0.</li>
+      <li><strong>α và β là hai nút tune</strong> — α cân bằng ưu tiên (0.6), β cân bằng bias/variance (0.4 → 1.0 anneal).</li>
+      <li><strong>PER là mảnh ghép</strong> — cùng Double DQN (script 10) + Dueling (18.12) thành pipeline ở 18.14 (13_double_dueling_dqn_per_cartpole.py).</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>prioritized experience replay (PER)</dt><dd>Replay buffer sample transition theo priority thay vì đều — ở đây proportional: P(i) ∝ (|δ<sub>i</sub>|+ε)<sup>α</sup>.</dd></div>
+      <div><dt>TD error (δ)</dt><dd>Sai số temporal-difference: r + γ·max Q(s′) − Q(s). |δ| lớn = network "chưa học đúng" transition đó → priority lớn.</dd></div>
+      <div><dt>α (alpha)</dt><dd>Tham số phân phối ưu tiên ∈ [0, 1]: 0 = uniform, 1 = full priority. Script mặc định 0.6.</dd></div>
+      <div><dt>importance sampling (IS) weight</dt><dd>w = (N·P(i))<sup>−β</sup> / max(w) — nhân vào loss để unbiased hoá gradient khi sample theo p. Luôn ≤ 1 sau chuẩn hoá.</dd></div>
+      <div><dt>β (beta)</dt><dd>Mức correction của IS: 0 = không chỉnh, 1 = chỉnh hết. Anneal 0.4 → 1.0 trong quá trình train.</dd></div>
+      <div><dt>sum-tree</dt><dd>Cây nhị phân tổng cho sample theo cumulative probability O(log N) — dùng khi buffer lớn; script demo dùng <code>rng.choice(p=…)</code> O(N), đủ cho teaching.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 18 · Lesson 18.13 — Prioritized Experience Replay</span>
+    <span class="mono">α=0.6 · β=0.4 · ε=1e-6 · capacity=8 · p 0.0335 → 0.3504</span>
+  </div>
+</footer>
+
+<script type="application/json" id="lesson-data">{"meta":{"lesson":"18.13","title":"Prioritized Experience Replay","source":"12_prioritized_experience_replay.py","seed":42,"capacity_demo":8,"alpha":0.6,"beta":0.4,"epsilon":1e-6},"demo":{"priorities":[0.1,0.2,0.3,0.4,0.5,1.0,2.0,5.0],"probabilities":[0.0335,0.0508,0.0648,0.077,0.088,0.1334,0.2022,0.3504],"sampled_ids":[7,5,7,7,2],"importance_weights":[0.509,0.749,0.509,0.509,1.0]},"alpha_sweep":[{"alpha":0.0,"p0":0.125,"p7":0.125,"ratio":1.0,"note":"uniform"},{"alpha":0.3,"p0":0.0692,"p7":0.2239,"ratio":3.23,"note":""},{"alpha":0.6,"p0":0.0335,"p7":0.3504,"ratio":10.46,"note":"mặc định script — khớp output thật"},{"alpha":1.0,"p0":0.0105,"p7":0.5263,"ratio":50.0,"note":"full priority"}]}</script>
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab PER: bar chart p_i + sliders α/β + mode + Monte Carlo ══ */
+(() => {
+  const DATA = JSON.parse(document.getElementById("lesson-data").textContent);
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const PRIOS = DATA.demo.priorities;
+  const N = PRIOS.length;
+  const EPS = DATA.demo.epsilon;
+
+  let mcFreq = null; // empirical frequency sau Monte Carlo
+
+  function computeProbs(alpha, mode) {
+    if (mode === "uniform") return new Array(N).fill(1 / N);
+    const scaled = PRIOS.map(p => Math.pow(p + EPS, alpha));
+    const sum = scaled.reduce((a, b) => a + b, 0);
+    return scaled.map(v => v / sum);
+  }
+
+  function computeWeights(probs, beta) {
+    const w = probs.map(p => Math.pow(N * p, -beta));
+    const mx = Math.max(...w);
+    return w.map(v => v / mx);
+  }
+
+  /* ── Bar chart: 8 bars P(i) ── */
+  function draw(alpha, mode, probs) {
+    const c = $("perCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height, pad = 46, padTop = 40, padBottom = 54;
+    ctx.clearRect(0, 0, W, H);
+
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const c1 = cssVar("--c1") || "#ff7f0e";
+    const fg = cssVar("--fg") || "#151922";
+    const pmax = Math.max(...probs);
+    const top = Math.max(pmax * 1.15, 0.01);
+
+    /* lưới ngang */
+    ctx.strokeStyle = lineCol; ctx.lineWidth = 1;
+    ctx.fillStyle = mutedCol; ctx.font = "11px system-ui"; ctx.textAlign = "right";
+    for (let g = 0; g <= 4; g++) {
+      const y = padTop + g * (H - padTop - padBottom) / 4;
+      ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(W - pad, y); ctx.stroke();
+      const v = top * (1 - g / 4);
+      ctx.fillText(v.toFixed(3), pad - 6, y + 4);
+    }
+
+    /* bars */
+    const bw = (W - 2 * pad) / N;
+    const maxIdx = probs.indexOf(pmax);
+    for (let i = 0; i < N; i++) {
+      const h = (probs[i] / top) * (H - padTop - padBottom);
+      const x = pad + i * bw + bw * 0.18;
+      const y = H - padBottom - h;
+      ctx.fillStyle = i === maxIdx ? c1 : c0;
+      ctx.globalAlpha = i === maxIdx ? 1 : 0.75;
+      ctx.fillRect(x, y, bw * 0.64, h);
+      ctx.globalAlpha = 1;
+      /* value */
+      ctx.fillStyle = fg; ctx.font = "bold 11px system-ui"; ctx.textAlign = "center";
+      if (h > 22) ctx.fillText(probs[i].toFixed(4), x + bw * 0.32, y - 5);
+      /* label id */
+      ctx.fillStyle = mutedCol; ctx.font = "12px system-ui";
+      ctx.fillText("id " + i, x + bw * 0.32, H - padBottom + 16);
+      /* TD value */
+      ctx.font = "10px system-ui";
+      ctx.fillText("δ=" + PRIOS[i], x + bw * 0.32, H - padBottom + 30);
+    }
+
+    /* title */
+    ctx.fillStyle = mutedCol; ctx.font = "bold 13px system-ui"; ctx.textAlign = "left";
+    ctx.fillText(`mode=${mode} · α=${alpha.toFixed(2)} · p_max=${pmax.toFixed(4)} (id ${maxIdx})`, pad, 22);
+  }
+
+  /* ── Bảng 1: 8 rows ── */
+  function renderPerTable(probs, weights) {
+    const tb = $("per-tbody");
+    tb.innerHTML = "";
+    PRIOS.forEach((pr, i) => {
+      const tr = document.createElement("tr");
+      const emp = mcFreq ? `<span class="mono">${mcFreq[i].toFixed(3)}</span>` : `<span class="muted">—</span>`;
+      const hi = probs[i] === Math.max(...probs) ? ` <span class="good">max</span>` : "";
+      tr.innerHTML =
+        `<td class="num">${i}</td>` +
+        `<td class="num">${pr.toFixed(1)}</td>` +
+        `<td class="num">${probs[i].toFixed(4)}${hi}</td>` +
+        `<td class="num">${weights[i].toFixed(4)}</td>` +
+        `<td>${emp}</td>`;
+      tb.appendChild(tr);
+    });
+  }
+
+  /* ── Bảng 2: α sweep (dữ liệu gốc từ source) ── */
+  function renderSweepTable() {
+    const tb = $("sweep-tbody");
+    tb.innerHTML = "";
+    DATA.alpha_sweep.forEach(row => {
+      const tr = document.createElement("tr");
+      const note = row.note ? `<span class="good">${row.note}</span>` : "";
+      tr.innerHTML =
+        `<td class="num">${row.alpha.toFixed(1)}</td>` +
+        `<td class="num">${row.p0.toFixed(4)}</td>` +
+        `<td class="num">${row.p7.toFixed(4)}</td>` +
+        `<td class="num">${row.ratio.toFixed(2)}×</td>` +
+        `<td class="muted">${note}</td>`;
+      tb.appendChild(tr);
+    });
+  }
+
+  /* ── Update toàn bộ theo control ── */
+  function update() {
+    const alpha = parseFloat($("alphaSlider").value);
+    const beta = parseFloat($("betaSlider").value);
+    const mode = $("modeSelect").value;
+
+    $("alphaLabel").textContent = alpha.toFixed(2);
+    $("betaLabel").textContent = beta.toFixed(2);
+    $("modeLabel").textContent = mode;
+    $("canvasNote").textContent = `α=${alpha.toFixed(2)} · ${mode}`;
+
+    const probs = computeProbs(alpha, mode);
+    const weights = computeWeights(probs, beta);
+
+    const pmax = Math.max(...probs), pmin = Math.min(...probs);
+    $("valPmax").textContent = pmax.toFixed(4) + " (id " + probs.indexOf(pmax) + ")";
+    $("valPmin").textContent = pmin.toFixed(4) + " (id " + probs.indexOf(pmin) + ")";
+    $("valRatio").textContent = (pmax / pmin).toFixed(2) + "×";
+    $("valW7").textContent = weights[7].toFixed(4);
+    $("valSum").textContent = probs.reduce((a, b) => a + b, 0).toFixed(4);
+
+    let msg;
+    if (mode === "uniform") {
+      msg = "Uniform replay (bài 18.9): mọi p_i = 0.125, weight đều 1.0 — không phân biệt transition 'đã học' và 'chưa học'. α/β không ảnh hưởng ở mode này.";
+    } else if (Math.abs(alpha - 0.6) < 1e-9) {
+      msg = "α=0.6 — mặc định script: p từ 0.0335 (id 0, δ=0.1) tới 0.3504 (id 7, δ=5.0), ratio 10.46×. Khớp output thật từng chữ số.";
+    } else if (alpha === 0) {
+      msg = "α=0: (|δ|+ε)^0 = 1 → phân bố uniform 0.125 cả 8 — PER trở về replay bình thường.";
+    } else if (alpha >= 1) {
+      msg = "α=1: ưu tiên đầy đủ theo |δ| — id 7 chiếm 0.5263 (ratio 50×). Nguy cơ bị TD error outlier chi phối buffer.";
+    } else {
+      msg = `α=${alpha.toFixed(2)}: ratio max/min = ${(pmax / pmin).toFixed(2)}× — nằm giữa uniform (1×) và full priority (50×).`;
+    }
+    $("interpret").textContent = msg;
+
+    draw(alpha, mode, probs);
+    renderPerTable(probs, weights);
+  }
+
+  /* ── Monte Carlo 1000 lượt draw ── */
+  function runMonteCarlo() {
+    const alpha = parseFloat($("alphaSlider").value);
+    const mode = $("modeSelect").value;
+    const probs = computeProbs(alpha, mode);
+    const TRIES = 1000;
+    const counts = new Array(N).fill(0);
+    for (let t = 0; t < TRIES; t++) {
+      let r = Math.random(), acc = 0;
+      for (let i = 0; i < N; i++) {
+        acc += probs[i];
+        if (r < acc || i === N - 1) { counts[i]++; break; }
+      }
+    }
+    mcFreq = counts.map(c => c / TRIES);
+    const maxErr = Math.max(...mcFreq.map((f, i) => Math.abs(f - probs[i])));
+    $("mcNote").innerHTML = `Đã chạy ${TRIES} lượt draw (Math.random — không phải seed=42). Sai số lớn nhất |empirical − p_i| = <strong>${maxErr.toFixed(4)}</strong> — hội tụ quanh p_i. <em>Không seed nên không khớp từng con số với rng.choice của script.</em>`;
+    update();
+  }
+
+  $("alphaSlider").addEventListener("input", update);
+  $("betaSlider").addEventListener("input", update);
+  $("modeSelect").addEventListener("change", update);
+  $("mcBtn").addEventListener("click", runMonteCarlo);
+  renderSweepTable();
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  if (!btn.dataset.answer) return;
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l1813-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l1813-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>

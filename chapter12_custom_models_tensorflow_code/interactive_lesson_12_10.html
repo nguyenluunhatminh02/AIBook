@@ -1,0 +1,1718 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>12.10 · Fashion MNIST Custom Training Loop</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='7' fill='%231f77b4'/><path d='M5 8.5 L7 10.5 L11 5.5' stroke='%23fff' stroke-width='1.8' fill='none' stroke-linecap='round'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 12.10 về Fashion MNIST Custom Training Loop: custom training loop thủ công, GradientTape, tf.data pipeline, Fashion MNIST 55k/5k/10k split, reset_state metrics, from_logits=True, SparseCategoricalCrossentropy, Nadam optimizer, train/validation/test evaluation, model.save keras, exercise-style custom loop chương 12 TensorFlow. Hay còn gọi là bài training loop Fashion MNIST, bài custom loop phân loại ảnh, lesson 12.10.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+
+/* ── Design plan ─────────────────────────────────────────────
+   Lesson 12.10: Fashion MNIST Custom Training Loop.
+   Kế thừa token Chapter 12 + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Loop walkthrough": slider batch-size
+   (16–512) + select epoch {1,2,3} + select phase
+   {train,valid,test} → canvas data-split bar + step cadence,
+   readout steps/batches/log-lines/shuffle; bảng data split +
+   custom loop vs fit(). Frame First Principles + Socratic 9
+   tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+</style>
+</head>
+<body>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 12.10</span>
+    <span class="name">Fashion MNIST Custom Training Loop</span>
+    <span class="file mono">10_fashion_mnist_custom_training_loop.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 12 · Custom Models and Training with TensorFlow phần 10</span>
+    <h1>Fashion MNIST Custom Training Loop</h1>
+    <p class="lead">
+      Bài tập kiểu chương: tự tay viết vòng lặp train/validation trên
+      <strong>Fashion MNIST</strong> — <code>tf.GradientTape</code>,
+      <code>tf.data</code> pipeline, metrics <code>reset_state()</code>,
+      rồi evaluate trên test set. Đây là bài tổng hợp mọi kỹ thuật
+      custom loop đã học trong chương 12.
+    </p>
+    <ul class="chips">
+      <li>tf.GradientTape</li>
+      <li>tf.data.Dataset</li>
+      <li>SparseCategoricalCrossentropy(from_logits=True)</li>
+      <li>Nadam(lr=0.001)</li>
+      <li>reset_state() + update_state()</li>
+      <li>outputs/fashion_mnist_custom_loop.keras</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao phải viết custom loop trên Fashion MNIST?</h2>
+    <p class="intro prose">
+      Học theo Chapter 12 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần Chapter exercise-style custom loop.
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> <code>model.fit()</code> như đi theo tour du lịch có sẵn lịch trình — tiện nhưng bạn không đổi được từng bước. Custom loop như tự lái xe: bạn quyết định mỗi "trạm" (forward → loss → gradient → update → metric) làm gì, log ở đâu, validate khi nào.</p>
+<p><strong>Bài này học gì:</strong> Tập hợp cả chương 12 thành một vòng lặp hoàn chỉnh trên Fashion MNIST: load data → chia train/valid → <code>tf.data</code> pipeline → train với GradientTape → validate → test → save model.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> tự viết được custom training loop cho classification, hiểu tại sao phải <code>reset_state()</code> mỗi epoch, và biết khi nào nên dùng loop thay vì <code>fit()</code>.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+training loop = vòng lặp huấn luyện (lặp lại bước train nhiều epoch) ·
+validation = tập kiểm định (đo performance trên data chưa thấy để chọn epoch) ·
+logits = giá trị thô trước khi softmax (mạng chưa normalize) ·
+from_logits=True = báo loss rằng input đã là logits, loss tự tính softmax.</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Muốn train model phân loại ảnh Fashion MNIST với logic riêng: log chi tiết mỗi 100 steps, validate sau mỗi epoch, evaluate trên test — nhưng <code>model.fit()</code> không cho control từng bước. Cần viết thủ công.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Custom loop là kỹ năng nền cho mọi training phức tạp: multi-optimizer (bài 12.08), custom metric streaming (bài 12.04), gradient accumulation, hoặc research loop riêng. Hiểu loop → hiểu <code>fit()</code> hoạt động bên dưới.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Dùng <code>model.compile()</code> + <code>model.fit()</code> — nhanh gọn nhưng ít control. Hoặc copy-paste loop từ tutorial mà không hiểu <code>reset_state()</code>, <code>training=True/False</code>, <code>from_logits</code> — bug âm thầm.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>fit()</em> ẩn mọi thứ (shuffle, metric aggregation, validation) — khó debug khi có bug. <em>Custom loop</em> dài hơn, dễ sai hơn (quên reset metric, sai from_logits, thiếu regularization loss) — nhưng bắt buộc khi cần control tối đa.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Custom training loop — 1 step</h3>
+    <div class="fx">
+      <span class="lbl">1 training step = forward → loss → gradients → apply → metrics</span>
+      with tf.GradientTape() as tape: &nbsp;
+      logits = model(X_batch, training=True) &nbsp;·&nbsp;
+      loss = mean(loss_fn(y, logits)) + sum(model.losses) &nbsp;·&nbsp;
+      grads = tape.gradient(loss, trainable_vars) &nbsp;·&nbsp;
+      optimizer.apply_gradients(zip(grads, trainable_vars))
+    </div>
+    <ul class="vars">
+      <li><strong>GradientTape</strong>: ghi lại mọi phép tính có thể differentiate trong scope <code>with</code></li>
+      <li><strong>training=True</strong>: bật dropout/batchnorm (nếu có); training=False khi validate/test</li>
+      <li><strong>model.losses</strong>: regularization losses (L1/L2) — cộng vào main loss nếu có</li>
+      <li><strong>from_logits=True</strong>: SparseCategoricalCrossentropy tự softmax — không dùng Activation("softmax") trước loss</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Data pipeline — Fashion MNIST split</h3>
+    <div class="fx">
+      <span class="lbl">60.000 train full → 55.000 train + 5.000 valid (lấy 5000 cuối) · 10.000 test</span>
+      X_train = X_full[:-5000] &nbsp;·&nbsp; X_valid = X_full[-5000:] &nbsp;·&nbsp;
+      normalize /255.0 → float32 &nbsp;·&nbsp;
+      shuffle(buffer=min(n,10000), seed=42) → batch(64) → prefetch(AUTOTUNE)
+    </div>
+    <ul class="vars">
+      <li><strong>set_random_seed(42)</strong>: reproducibility — cùng seed → cùng kết quả</li>
+      <li><strong>shuffle buffer = min(len(train), 10000)</strong>: không shuffle toàn bộ 55k trong RAM, chỉ buffer 10k</li>
+      <li><strong>prefetch(AUTOTUNE)</strong>: chuẩn bị batch tiếp theo song song với train step hiện tại</li>
+      <li><strong>--limit-train</strong>: cắt tập train cho smoke run nhanh (ví dụ 2000 mẫu)</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> Custom loop chỉ đáng viết khi bạn cần control
+      mà <code>fit()</code> không cho (multi-optimizer, custom logging, gradient
+      accumulation). Còn lại — README chương 12 khuyên: <em>"Prefer fit()
+      unless you need the control demonstrated in labs 07, 08, and 10."</em>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — script dùng
+      TensorFlow/Keras nên cần <code>pip install -r requirements.txt</code>
+      (tensorflow&gt;=2.15, numpy&gt;=1.24). Fashion MNIST tải qua
+      <code>tf.keras.datasets</code> lần đầu (cần internet). Terminal dưới là
+      <strong>expected output (from script docs)</strong> — không chạy thật trong
+      trang này.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter12_custom_models_tensorflow_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 10_fashion_mnist_custom_training_loop.py --epochs 3 --batch-size 64   <span class="dim"># cần TensorFlow</span>
+python 10_fashion_mnist_custom_training_loop.py --epochs 1 --limit-train 2000  <span class="dim"># smoke run</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_12_10.html</code><span>Trang bạn đang đọc — lab Loop walkthrough</span></li>
+      <li><code>10_fashion_mnist_custom_training_loop.py</code><span>Script chính — custom loop Fashion MNIST</span></li>
+      <li><code>outputs/fashion_mnist_custom_loop.keras</code><span>Model đã save (sinh khi chạy script)</span></li>
+      <li><code>requirements.txt</code><span>tensorflow&gt;=2.15, numpy&gt;=1.24</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">1. Model builder + loss helper</h3>
+    <div class="snippet">
+      <header>10_fashion_mnist_custom_training_loop.py · build_model() + loss_for_batch()</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">build_model</span>():
+    <span class="tok-k">return</span> tf.keras.Sequential([
+        tf.keras.layers.Input(shape=(<span class="tok-n">28</span>, <span class="tok-n">28</span>)),
+        tf.keras.layers.Flatten(),
+        tf.keras.layers.Dense(<span class="tok-n">300</span>, activation=<span class="tok-s">"relu"</span>),
+        tf.keras.layers.Dense(<span class="tok-n">100</span>, activation=<span class="tok-s">"relu"</span>),
+        tf.keras.layers.Dense(<span class="tok-n">10</span>),  <span class="tok-c"># logits</span>
+    ])
+
+<span class="tok-k">def</span> <span class="tok-n">loss_for_batch</span>(loss_fn, y_true, logits, model):
+    main_loss = tf.reduce_mean(loss_fn(y_true, logits))
+    <span class="tok-k">if</span> model.losses:
+        <span class="tok-k">return</span> main_loss + tf.add_n(model.losses)
+    <span class="tok-k">return</span> main_loss</pre>
+    <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+      Dense(10) xuất <strong>logits</strong> (chưa softmax) — khớp
+      <code>from_logits=True</code>. <code>loss_for_batch</code> cộng
+      regularization losses nếu model có (bài này không có, nhưng pattern chuẩn).
+    </p>
+    </div>
+
+    <h3 style="margin-top:26px">2. Data pipeline — tf.data</h3>
+    <div class="snippet">
+      <header>10_fashion_mnist_custom_training_loop.py · main() data prep (trích)</header>
+<pre>tf.keras.utils.set_random_seed(<span class="tok-n">42</span>)
+(X_full, y_full), (X_test, y_test) = tf.keras.datasets.fashion_mnist.load_data()
+X_train, y_train = X_full[:-<span class="tok-n">5000</span>], y_full[:-<span class="tok-n">5000</span>]
+X_valid, y_valid = X_full[-<span class="tok-n">5000</span>:], y_full[-<span class="tok-n">5000</span>]
+X_train = X_train.astype(<span class="tok-s">"float32"</span>) / <span class="tok-n">255.0</span>
+<span class="tok-c"># ... normalize valid/test tương tự</span>
+
+train_ds = (
+    tf.data.Dataset.from_tensor_slices((X_train, y_train))
+    .shuffle(<span class="tok-k">min</span>(<span class="tok-k">len</span>(X_train), <span class="tok-n">10000</span>), seed=<span class="tok-n">42</span>)
+    .batch(args.batch_size)
+    .prefetch(tf.data.AUTOTUNE)
+)
+valid_ds = tf.data.Dataset.from_tensor_slices((X_valid, y_valid)).batch(args.batch_size).prefetch(tf.data.AUTOTUNE)
+test_ds = tf.data.Dataset.from_tensor_slices((X_test, y_test)).batch(args.batch_size).prefetch(tf.data.AUTOTUNE)</pre>
+    <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+      Split 55.000/5.000 (lấy 5000 cuối của 60.000 train). Shuffle chỉ trong
+      buffer 10.000 với seed=42. Prefetch để GPU/CPU không chờ batch.
+    </p>
+    </div>
+
+    <h3 style="margin-top:26px">3. Training step — GradientTape</h3>
+    <div class="snippet">
+      <header>10_fashion_mnist_custom_training_loop.py · train loop (trích)</header>
+<pre>optimizer = tf.keras.optimizers.Nadam(learning_rate=<span class="tok-n">0.001</span>)
+loss_fn = tf.keras.losses.SparseCategoricalCrossentropy(from_logits=<span class="tok-k">True</span>, reduction=<span class="tok-s">"none"</span>)
+train_loss = tf.keras.metrics.Mean(name=<span class="tok-s">"train_loss"</span>)
+train_accuracy = tf.keras.metrics.SparseCategoricalAccuracy(name=<span class="tok-s">"train_accuracy"</span>)
+
+<span class="tok-k">for</span> epoch <span class="tok-k">in</span> <span class="tok-k">range</span>(<span class="tok-n">1</span>, args.epochs + <span class="tok-n">1</span>):
+    train_loss.reset_state()
+    train_accuracy.reset_state()
+    <span class="tok-k">for</span> step, (X_batch, y_batch) <span class="tok-k">in</span> <span class="tok-k">enumerate</span>(train_ds, start=<span class="tok-n">1</span>):
+        <span class="tok-k">with</span> tf.GradientTape() <span class="tok-k">as</span> tape:
+            logits = model(X_batch, training=<span class="tok-k">True</span>)
+            loss = loss_for_batch(loss_fn, y_batch, logits, model)
+        gradients = tape.gradient(loss, model.trainable_variables)
+        optimizer.apply_gradients(<span class="tok-k">zip</span>(gradients, model.trainable_variables))
+        train_loss.update_state(loss)
+        train_accuracy.update_state(y_batch, logits)
+        <span class="tok-k">if</span> step % <span class="tok-n">100</span> == <span class="tok-n">0</span>:
+            <span class="tok-k">print</span>(<span class="tok-s">f"Epoch {epoch} step {step} - "</span>
+                  <span class="tok-s">f"loss={train_loss.result().numpy():.4f} "</span>
+                  <span class="tok-s">f"accuracy={train_accuracy.result().numpy():.4f}"</span>)</pre>
+    <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+      Log mỗi 100 steps. Metrics <code>Mean</code> và
+      <code>SparseCategoricalAccuracy</code> tích lũy qua các batch, reset mỗi
+      epoch. <code>reduction="none"</code> trả về loss per-sample —
+      <code>reduce_mean</code> bằng tay.
+    </p>
+    </div>
+
+    <h3 style="margin-top:26px">4. Validation + test + save</h3>
+    <div class="snippet">
+      <header>10_fashion_mnist_custom_training_loop.py · validation/test (trích)</header>
+<pre>valid_loss.reset_state()
+valid_accuracy.reset_state()
+<span class="tok-k">for</span> X_batch, y_batch <span class="tok-k">in</span> valid_ds:
+    logits = model(X_batch, training=<span class="tok-k">False</span>)
+    loss = tf.reduce_mean(loss_fn(y_batch, logits))
+    valid_loss.update_state(loss)
+    valid_accuracy.update_state(y_batch, logits)
+
+<span class="tok-k">print</span>(<span class="tok-s">f"Epoch {epoch}/{args.epochs} - "</span>
+      <span class="tok-s">f"train_loss={train_loss.result().numpy():.4f} "</span>
+      <span class="tok-s">f"train_acc={train_accuracy.result().numpy():.4f} "</span>
+      <span class="tok-s">f"val_loss={valid_loss.result().numpy():.4f} "</span>
+      <span class="tok-s">f"val_acc={valid_accuracy.result().numpy():.4f}"</span>)
+
+<span class="tok-c"># Sau loop: evaluate test set rồi save</span>
+<span class="tok-k">print</span>(<span class="tok-s">f"Test loss={test_loss.result().numpy():.4f}, accuracy={test_accuracy.result().numpy():.4f}"</span>)
+model.save(<span class="tok-s">"outputs/fashion_mnist_custom_loop.keras"</span>)</pre>
+    <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+      Validation dùng <code>training=False</code> (không update weights, không
+      dropout). Test chạy 1 lần sau cùng. Save ra
+      <code>outputs/fashion_mnist_custom_loop.keras</code>.
+    </p>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> expected output (from script docs)</header>
+<pre><span class="dim"># Script cần TensorFlow — output dưới đây mô tả CẤU TRÚC log theo docstring/f-string,
+# không phải số liệu cụ thể (chưa chạy thật trong môi trường này).</span>
+
+<span class="dim"># Với --epochs 3 --batch-size 64 (mặc định): mỗi epoch in log mỗi 100 steps</span>
+Epoch 1 step 100 - loss=<span class="dim">...</span> accuracy=<span class="dim">...</span>
+Epoch 1 step 200 - loss=<span class="dim">...</span> accuracy=<span class="dim">...</span>
+<span class="dim">...</span>
+Epoch 1/3 - train_loss=<span class="dim">...</span> train_acc=<span class="dim">...</span> val_loss=<span class="dim">...</span> val_acc=<span class="dim">...</span>
+Epoch 2 step 100 - loss=<span class="dim">...</span> accuracy=<span class="dim">...</span>
+<span class="dim">...</span>
+Epoch 2/3 - train_loss=<span class="dim">...</span> train_acc=<span class="dim">...</span> val_loss=<span class="dim">...</span> val_acc=<span class="dim">...</span>
+Epoch 3 step 100 - loss=<span class="dim">...</span> accuracy=<span class="dim">...</span>
+<span class="dim">...</span>
+Epoch 3/3 - train_loss=<span class="dim">...</span> train_acc=<span class="dim">...</span> val_loss=<span class="dim">...</span> val_acc=<span class="dim">...</span>
+Test loss=<span class="dim">...</span>, accuracy=<span class="dim">...</span>
+<span class="dim"># Model saved → outputs/fashion_mnist_custom_loop.keras</span></pre>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Loop walkthrough — data split &amp; step cadence</h2>
+    <p class="intro prose">
+      Lab trực quan hóa cấu trúc training loop: kéo slider
+      <strong>batch size</strong> để thấy số steps mỗi epoch thay đổi; chọn
+      <strong>epoch</strong> và <strong>phase</strong> (train/valid/test) để
+      xem dataset tương ứng. Readout tính steps/batches từ dataset thật
+      (55.000 / 5.000 / 10.000) — không bịa số liệu metric.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="loopCanvas" width="800" height="460" aria-label="Fashion MNIST data split và training step cadence"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Train 55.000</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Valid 5.000</span>
+        <span><i class="sw-dot" style="background:var(--success)"></i>Test 10.000</span>
+        <span class="mono" id="canvasNote">batch=64 · epoch=3</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="batchSlider">Batch size</label>
+            <span class="c-value" id="batchLabel">batch = 64</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="batchSlider" min="16" max="512" step="16" value="64" aria-label="Batch size">
+          </div>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="epochSelect">Epoch (in log)</label>
+            <span class="c-value" id="epochLabel">epoch = 3</span>
+          </div>
+          <div class="slider-row">
+            <select id="epochSelect" aria-label="Chọn epoch" style="flex:1;min-width:0;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font-family:'JetBrains Mono',monospace;font-size:0.88rem">
+              <option value="1">Epoch 1</option>
+              <option value="2">Epoch 2</option>
+              <option value="3" selected>Epoch 3</option>
+            </select>
+          </div>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="phaseSelect">Phase</label>
+            <span class="c-value" id="phaseLabel">train</span>
+          </div>
+          <div class="slider-row">
+            <select id="phaseSelect" aria-label="Chọn phase" style="flex:1;min-width:0;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font-family:'JetBrains Mono',monospace;font-size:0.88rem">
+              <option value="train" selected>Train (GradientTape, training=True)</option>
+              <option value="valid">Valid (training=False, sau mỗi epoch)</option>
+              <option value="test">Test (training=False, 1 lần cuối)</option>
+            </select>
+          </div>
+          <p class="ctrl-note">
+            <strong>batch = 64</strong> (mặc định script):
+            steps/epoch = ceil(55.000 / 64) = <span class="mono">860</span>.
+            Log mỗi 100 steps → 8 dòng/epoch. Tăng batch → fewer steps,
+            gradient ít ồn hơn (trung bình nhiều mẫu) nhưng mỗi step nặng hơn.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>At current (batch, epoch, phase)</h3>
+          <dl>
+            <dt>Phase</dt><dd id="valPhase">—</dd>
+            <dt>Samples</dt><dd id="valSamples">—</dd>
+            <dt>Batches / steps</dt><dd class="good" id="valBatches">—</dd>
+            <dt>Log lines (epoch)</dt><dd class="warn" id="valLogs">—</dd>
+            <dt>Shuffle buffer</dt><dd id="valShuffle">—</dd>
+            <dt>Epoch print</dt><dd id="valPrint">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · Data split &amp; pipeline (từ source)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Split</th><th>Samples</th><th>Nguồn</th><th>pipeline</th><th>training flag</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="mono">Train</td>
+            <td class="num">55.000</td>
+            <td class="muted">X_full[:-5000]</td>
+            <td class="mono">shuffle(10k) → batch → prefetch</td>
+            <td class="mono">training=True</td>
+          </tr>
+          <tr>
+            <td class="mono">Valid</td>
+            <td class="num">5.000</td>
+            <td class="muted">X_full[-5000:]</td>
+            <td class="mono">batch → prefetch</td>
+            <td class="mono">training=False</td>
+          </tr>
+          <tr>
+            <td class="mono">Test</td>
+            <td class="num">10.000</td>
+            <td class="muted">y_test từ load_data()</td>
+            <td class="mono">batch → prefetch</td>
+            <td class="mono">training=False</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 2 · Custom loop vs model.fit()</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Tiêu chí</th><th>Custom loop (bài này)</th><th>model.fit()</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Control từng step</td>
+            <td><span class="good">Tối đa</span> — tape scope, log cadence, metric reset</td>
+            <td class="muted">Ẩn trong fit()</td>
+          </tr>
+          <tr>
+            <td>Độ dài code</td>
+            <td class="muted">Dài (~100 dòng), dễ sai</td>
+            <td><span class="good">Rất ngắn</span> — compile + fit</td>
+          </tr>
+          <tr>
+            <td>Multi-optimizer</td>
+            <td><span class="good">Dễ</span> (xem 12.08)</td>
+            <td class="muted">Khó / hack</td>
+          </tr>
+          <tr>
+            <td>Validation tự động</td>
+            <td class="muted">Tự viết mỗi epoch</td>
+            <td><span class="good">validation_data=</span> sẵn</td>
+          </tr>
+          <tr>
+            <td>Khi nào dùng</td>
+            <td class="muted">Research, multi-optimizer, custom logging</td>
+            <td><span class="good">Mặc định production</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Bảng 1</strong>: Train 55.000 mẫu shuffle trong buffer 10.000 (seed=42); valid/test chỉ batch + prefetch, <code>training=False</code> để không cập nhật weights hay bật dropout.</li>
+      <li><strong>Bảng 2</strong>: Custom loop cho control tối đa nhưng dài và dễ sai; <code>fit()</code> là mặc định nếu bạn không cần control (README chương 12).</li>
+      <li><strong>Batch size ảnh hưởng steps</strong>: batch=64 → 860 steps/epoch; batch=512 → 108 steps/epoch. Cùng số mẫu, khác số lần update weights.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Custom loop trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Fashion MNIST lab là bài tập tổng hợp — pattern tương tự áp dụng cho
+      mọi dataset classification với custom training requirements.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào viết custom loop</div>
+        <p>Cần multi-optimizer (bài 12.08), gradient accumulation, custom logging cadence, hoặc training logic mà fit() không hỗ trợ. Fashion MNIST exercise giúp luyện pattern trước khi áp dụng vào project thật.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG cần</div>
+        <p>Training chuẩn single-optimizer → dùng compile + fit(). Research nhanh → fit() với callbacks. Chỉ viết loop khi control quan trọng hơn sự ngắn gọn và an toàn của fit().</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) set_random_seed trước load data; (2) reset_state() mỗi epoch cho mọi metric; (3) training=False khi validate/test; (4) from_logits=True khớp Dense(10) không softmax; (5) prefetch(AUTOTUNE) cho pipeline; (6) save model sau loop.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên reset_state()</strong> → metric tích lũy từ epoch trước, train_acc sai;
+          (2) <strong>Softmax rồi from_logits=True</strong> → loss sai (double softmax);
+          (3) <strong>training=True khi validate</strong> → dropout bật, kết quả không ổn định;
+          (4) <strong>Quên model.losses</strong> → regularization bị bỏ qua;
+          (5) <strong>Shuffle toàn bộ 55k</strong> thay vì buffer 10k → OOM trên máy yếu;
+          (6) <strong>Log mọi step</strong> thay vì mỗi 100 → terminal ngập.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Liên hệ với anh em cùng chương</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>12.07</strong> Custom training loop regression — cùng pattern GradientTape, khác task.
+          <strong>12.08</strong> Two optimizers — tách optimizer cho wide/deep path.
+          <strong>12.09</strong> tf.function + AutoGraph — accelerate loop (xem 12.11).
+          <strong>12.11</strong> tf.function training epoch — compile cả epoch thành graph.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường (venv + pip install requirements.txt)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy script 10 (mặc định hoặc smoke --limit-train 2000) — verify log train/valid/test</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở Interactive HTML — kéo batch size, chọn epoch/phase, đọc readout</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Xem 2 bảng — data split pipeline + custom loop vs fit()</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Tự sửa script: thêm dropout layer, quan sát train/valid gap</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao Dense(10) cuối không có activation softmax nhưng loss dùng from_logits=True?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <code>SparseCategoricalCrossentropy(from_logits=True)</code> tự áp softmax bên trong khi tính loss — ổn định hơn (log-sum-exp trick) so với softmax trước rồi cross-entropy. Nếu đã softmax rồi mà vẫn from_logits=True → double softmax, sai gradient. Pattern chuẩn: logits thô → loss với from_logits=True.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Vì sao mỗi epoch phải gọi train_loss.reset_state() và train_accuracy.reset_state()?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        Metric Keras (<code>Mean</code>, <code>SparseCategoricalAccuracy</code>) là <strong>stateful</strong> — tích lũy qua các <code>update_state()</code> cho đến khi reset. Nếu không reset mỗi epoch, epoch 2 sẽ tính accuracy trên tổng hợp epoch 1+2 → số sai. <code>reset_state()</code> xóa accumulator; <code>result()</code> trả giá trị tích lũy hiện tại.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Validation loop dùng training=False — tại sao không phải True?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <code>training=False</code>: (1) tắt dropout (nếu có) → kết quả deterministic; (2) batchnorm dùng running stats thay vì batch stats. Lưu ý: việc GradientTape không ghi và không có gradient update là do loop validation không dùng <code>GradientTape</code> / <code>apply_gradients</code> — không phải do <code>training=False</code>. Validation chỉ <em>đo</em>, không <em>train</em>. Nếu training=True, validation accuracy sẽ ồn và có thể leak information.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> loss_for_batch() cộng model.losses — tại sao cần? Bài này có dùng không?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <code>model.losses</code> chứa regularization losses (L1/L2 từ kernel_regularizer) mà Keras tách riêng khỏi main loss. Nếu không cộng, regularization bị bỏ qua → model không được phạt khi weights lớn. Trong bài này model Sequential không có regularizer → <code>model.losses</code> rỗng, hàm trả main_loss alone. Nhưng pattern <code>if model.losses: return main_loss + tf.add_n(model.losses)</code> là chuẩn cho mọi loop.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Shuffle buffer = min(len(train), 10000) — vì sao không shuffle toàn bộ 55.000?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <code>tf.data.Dataset.shuffle(buffer_size)</code> giữ buffer trong RAM và sampling từ đó — buffer lớn = nhiều RAM hơn. Buffer 10.000 vẫn đủ diversity cho mini-batch (64 mẫu) với seed=42. Shuffle toàn bộ 55k: RAM cao hơn, benefit marginal cho training. <code>min(len, 10000)</code> an toàn cả khi <code>--limit-train 2000</code> (buffer = 2000).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Liên hệ bài này với 12.09/12.11 — tf.function tăng tốc loop thế nào?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        Python loop mỗi step: eager execution → overhead Python/TF boundary mỗi batch. <code>@tf.function</code> (bài 12.09) trace loop thành graph → chạy nguyên epoch trong graph, giảm overhead. Bài 12.11 compile cả training epoch thành <code>tf.function</code>. Bài này giữ eager để dễ debug và hiểu từng bước — sau đó optimize bằng tf.function khi cần speed.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Socratic — 9 tầng hỏi</h3>
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao phải viết custom loop thay vì model.fit()?</summary>
+      <div class="soc-a">Khi cần control mà fit() không cho: multi-optimizer (12.08), gradient accumulation, custom log cadence (mỗi 100 steps), hoặc research training logic. <strong>Tự kiểm chứng:</strong> thử bắt fit() in log mỗi đúng 100 steps với cùng định dạng — sẽ cần custom callback, còn custom loop free. README chương 12: prefer fit() trừ khi cần control.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của một training step trong loop này?</summary>
+      <div class="soc-a">5 phase: (1) <code>with GradientTape</code> → forward <code>model(X, training=True)</code>; (2) tính loss (mean + regularization); (3) <code>tape.gradient(loss, vars)</code> → gradients; (4) <code>optimizer.apply_gradients</code> → update weights; (5) <code>metric.update_state</code> → tích lũy train_loss/acc. Lặp với mỗi batch, log mỗi 100 steps.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao validation không làm thay đổi weights?</summary>
+      <div class="soc-a">Validation loop: (1) không có <code>GradientTape</code> → không gradient; (2) không <code>apply_gradients</code> → không update; (3) <code>training=False</code> → dropout tắt, batchnorm dùng running stats. Chỉ <code>update_state</code> trên metric — đọc result, không ghi model. Sau valid, weights giữ nguyên cho epoch tiếp.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu quên reset_state() mỗi epoch thì sao?</summary>
+      <div class="soc-a">Metric <code>Mean</code>/<code>SparseCategoricalAccuracy</code> tích lũy vô hạn. Epoch 2 sẽ có train_acc = accuracy của (epoch1 + epoch2 samples) → sai lệch so với epoch thực. Valid cũng vậy — val_acc epoch 3 phản ánh cả 3 epoch. <strong>Tự kiểm chứng:</strong> comment reset_state, so sánh log — sẽ thấy accuracy "đóng băng" gần như không đổi.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Custom loop vs model.fit() đánh đổi gì?</summary>
+      <div class="soc-a"><strong>Custom loop:</strong> control tối đa (tape scope, log, metric) nhưng dài (~100 dòng), dễ sai (6 bẫy phía engineering), harder maintain. <strong>fit():</strong> ngắn, battle-tested, callbacks sẵn — nhưng ẩn internals. Chọn theo needs: production standard → fit(); research/multi-opt → custom loop.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Custom loop có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) Quên reset_state → metric sai; (2) Softmax + from_logits=True → double softmax; (3) training=True khi validate → dropout leak; (4) Bỏ model.losses → regularization miss; (5) Shuffle toàn bộ data → OOM; (6) Log mọi step → spam; (7) Sai split (quên normalize /255) → loss không hội tụ. Fix: đọc source bài này từng dòng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết loop train đúng?</summary>
+      <div class="soc-a">(1) Train_loss giảm dần qua epoch (log mỗi 100 steps); (2) Train_acc tăng, val_acc gần train_acc (không gap lớn = không overfit); (3) Test accuracy cuối ≈ val_acc cuối (không test leak); (4) Smoke run <code>--limit-train 2000 --epochs 1</code> chạy nhanh, không crash; (5) Reproducibility: cùng seed=42 → cùng log.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ với 12.07/12.08/12.09/12.11?</summary>
+      <div class="soc-a"><strong>12.07</strong> regression loop — cùng GradientTape pattern, khác loss/metrics. <strong>12.08</strong> two optimizers — tách optimizer cho wide/deep. <strong>12.09</strong> tf.function — accelerate loop thành graph. <strong>12.11</strong> compile epoch thành tf.function. Bài 12.10 = tổng hợp: data pipeline + full train/valid/test + save — cầu nối từ "hiểu từng step" sang "tune performance".</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng custom loop vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Research</strong>: custom loss/metrics/logic mà fit() không support; (2) <strong>Multi-GPU/multi-optimizer</strong>: control optimizer riêng (12.08); (3) <strong>Gradient accumulation</strong>: effective batch lớn với GPU nhỏ; (4) <strong>Custom logging</strong>: tích hợp WandB/MLflow chi tiết. Production standard: fit() + callbacks — custom loop là exception, không phải default.</div>
+      </details>
+    </div>
+
+    <h3 style="margin-top:30px">Mini project</h3>
+    <div class="defn" style="border-left-color:var(--success)">
+      <strong>Bài tập:</strong> Mở rộng script 10 — (1) thêm
+      <code>tf.keras.layers.Dropout(0.2)</code> trước Dense(300); (2) in thêm
+      gradient norm mỗi 100 steps (observe qua <code>tf.clip_by_global_norm</code>);
+      (3) đổi optimizer sang <code>Adam</code> hoặc <code>SGD(momentum=0.9)</code>,
+      so sánh val_acc sau 3 epochs; (4) thêm early stopping thủ công: break khi
+      val_acc không tăng 2 epoch liên tiếp. So sánh kết quả với baseline script.
+    </div>
+
+    <h3 style="margin-top:30px">5 takeaways</h3>
+    <ul class="takeaways">
+      <li><strong>Training step chuẩn</strong>: GradientTape → forward(training=True) → loss(+regularization) → gradients → apply → metrics.update_state.</li>
+      <li><strong>reset_state() mỗi epoch</strong>: metric Keras stateful — quên reset = tích lũy sai qua epoch.</li>
+      <li><strong>training=False khi valid/test</strong>: tắt dropout, không update weights — chỉ đo, không train.</li>
+      <li><strong>from_logits=True</strong>: khớp Dense(10) thô → loss tự softmax (ổn định hơn softmax trước).</li>
+      <li><strong>Prefetch + shuffle buffer</strong>: tf.data pipeline hiệu quả — không cần shuffle toàn bộ dataset trong RAM.</li>
+    </ul>
+
+    <div class="glossary">
+      <div><dt>GradientTape</dt><dd>API TensorFlow ghi lại phép tính để tự động differentiated — scope <code>with</code> xác định vùng tape active.</dd></div>
+      <div><dt>from_logits</dt><dd>Flag báo loss input là logits thô (chưa softmax) — loss tự tính softmax ổn định (log-sum-exp).</dd></div>
+      <div><dt>reset_state()</dt><dd>Xóa accumulator của stateful metric — gọi mỗi epoch để metric bắt đầu tích lũy lại từ 0.</dd></div>
+      <div><dt>tf.data.Dataset</dt><dd>API pipeline dữ liệu TensorFlow: from_tensor_slices → shuffle → batch → prefetch, tối ưu I/O song song.</dd></div>
+      <div><dt>Nadam</dt><dd>Optimizer Adam + Nesterov momentum — learning rate 0.001 trong bài, thường hội tụ nhanh hơn Adam thường.</dd></div>
+      <div><dt>training flag</dt><dd>Bool <code>model(x, training=True/False)</code> — True bật dropout/batchnorm train mode, False dùng inference mode.</dd></div>
+    </div>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 12 · Lesson 12.10 — Fashion MNIST Custom Training Loop</span>
+    <span class="mono">55k/5k/10k split · batch=64 · epochs=3 · nadam lr=0.001 · seed=42 · Dense(300,relu)→Dense(100,relu)→Dense(10)</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+(() => {
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  /* Dataset sizes from source (fashion_mnist: 60000 train full, 10000 test) */
+  const TRAIN_N = 55000;  /* X_full[:-5000] */
+  const VALID_N = 5000;   /* X_full[-5000:] */
+  const TEST_N = 10000;   /* y_test from load_data() */
+  const SHUFFLE_BUF = 10000; /* min(len(train), 10000) */
+  const LOG_EVERY = 100;     /* step % 100 == 0 */
+  const DEFAULT_EPOCHS = 3;
+
+  function draw() {
+    const batch = parseInt($("batchSlider").value, 10);
+    const epoch = parseInt($("epochSelect").value, 10);
+    const phase = $("phaseSelect").value;
+    const c = $("loopCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height, pad = 50;
+    ctx.clearRect(0, 0, W, H);
+
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const c1 = cssVar("--c1") || "#ff7f0e";
+    const success = cssVar("--success") || "#24734d";
+    const surface = cssVar("--surface") || "#fff";
+    const fg = cssVar("--fg") || "#151922";
+
+    const total = TRAIN_N + VALID_N + TEST_N; /* 70000 */
+    const trainSteps = Math.ceil(TRAIN_N / batch);
+    const validBatches = Math.ceil(VALID_N / batch);
+    const testBatches = Math.ceil(TEST_N / batch);
+    const logLines = Math.floor(trainSteps / LOG_EVERY);
+
+    /* ── Top: stacked data-split bar ── */
+    const barY = 60, barH = 36, barX = pad, barW = W - 2 * pad;
+    const trainW = (TRAIN_N / total) * barW;
+    const validW = (VALID_N / total) * barW;
+    const testW = (TEST_N / total) * barW;
+
+    /* highlight active phase with stroke */
+    const phaseIdx = phase === "train" ? 0 : phase === "valid" ? 1 : 2;
+    const segs = [
+      { x: barX, w: trainW, col: c0, label: "Train 55.000" },
+      { x: barX + trainW, w: validW, col: c1, label: "Valid 5.000" },
+      { x: barX + trainW + validW, w: testW, col: success, label: "Test 10.000" }
+    ];
+    segs.forEach((s, i) => {
+      ctx.fillStyle = s.col;
+      ctx.globalAlpha = i === phaseIdx ? 1.0 : 0.35;
+      ctx.fillRect(s.x, barY, s.w, barH);
+      ctx.globalAlpha = 1.0;
+      if (i === phaseIdx) {
+        ctx.strokeStyle = fg;
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(s.x, barY, s.w, barH);
+      }
+    });
+    ctx.fillStyle = mutedCol;
+    ctx.font = "12px 'JetBrains Mono', monospace";
+    ctx.textAlign = "left";
+    ctx.fillText("Fashion MNIST data split (70.000 total)", pad, barY - 14);
+    /* labels under bar */
+    ctx.textAlign = "center";
+    segs.forEach(s => {
+      ctx.fillStyle = mutedCol;
+      ctx.fillText(s.label, s.x + s.w / 2, barY + barH + 16);
+    });
+
+    /* ── Bottom: step cadence timeline for selected epoch ── */
+    const tlY = 200, tlH = 50;
+    ctx.fillStyle = mutedCol;
+    ctx.textAlign = "left";
+    ctx.font = "12px 'JetBrains Mono', monospace";
+    const phaseName = phase === "train" ? "Train epoch " + epoch + " — steps + log cadence"
+                    : phase === "valid" ? "Valid epoch " + epoch + " — " + validBatches + " batches (training=False)"
+                    : "Test (1 lần cuối) — " + testBatches + " batches (training=False)";
+    ctx.fillText(phaseName, pad, tlY - 14);
+
+    /* background track */
+    ctx.fillStyle = lineCol;
+    ctx.fillRect(barX, tlY, barW, tlH);
+
+    if (phase === "train") {
+      /* draw train steps as vertical ticks; highlight log points every 100 */
+      const steps = trainSteps;
+      const tickW = Math.max(1, barW / steps);
+      ctx.fillStyle = c0;
+      ctx.globalAlpha = 0.35;
+      ctx.fillRect(barX, tlY, barW, tlH);
+      ctx.globalAlpha = 1.0;
+      /* log markers */
+      ctx.fillStyle = c1;
+      for (let s = LOG_EVERY; s <= steps; s += LOG_EVERY) {
+        const x = barX + ((s - 0.5) / steps) * barW;
+        ctx.fillRect(x - 1.5, tlY, 3, tlH);
+      }
+      /* axis labels */
+      ctx.fillStyle = mutedCol;
+      ctx.textAlign = "center";
+      ctx.fillText("step 1", barX + 20, tlY + tlH + 16);
+      ctx.fillText("step " + steps, barX + barW - 30, tlY + tlH + 16);
+      ctx.textAlign = "left";
+      ctx.fillText("orange ticks = log mỗi " + LOG_EVERY + " steps → " + logLines + " dòng/epoch", pad, tlY + tlH + 38);
+    } else {
+      /* valid/test: show batch tiles */
+      const batches = phase === "valid" ? validBatches : testBatches;
+      const col = phase === "valid" ? c1 : success;
+      ctx.fillStyle = col;
+      ctx.globalAlpha = 0.7;
+      const tileW = barW / batches;
+      for (let i = 0; i < batches; i++) {
+        ctx.fillRect(barX + i * tileW + 1, tlY, Math.max(2, tileW - 2), tlH);
+      }
+      ctx.globalAlpha = 1.0;
+      ctx.fillStyle = mutedCol;
+      ctx.textAlign = "center";
+      ctx.fillText("batch 1", barX + 30, tlY + tlH + 16);
+      ctx.fillText("batch " + batches, barX + barW - 30, tlY + tlH + 16);
+      ctx.textAlign = "left";
+      ctx.fillText("mỗi tile = 1 batch · training=False · không update weights", pad, tlY + tlH + 38);
+    }
+
+    /* ── Readout values ── */
+    $("valPhase").textContent = phase;
+    $("valSamples").textContent = phase === "train" ? "55.000" : phase === "valid" ? "5.000" : "10.000";
+    $("valBatches").textContent = phase === "train" ? trainSteps + " steps" : (phase === "valid" ? validBatches : testBatches) + " batches";
+    $("valLogs").textContent = phase === "train" ? logLines + " dòng" : "—";
+    $("valShuffle").textContent = phase === "train" ? "10.000" : "—";
+    $("valPrint").textContent = phase === "train" ? "step % 100" : "1 dòng cuối epoch";
+
+    $("batchLabel").textContent = "batch = " + batch;
+    $("epochLabel").textContent = "epoch = " + epoch;
+    $("phaseLabel").textContent = phase;
+    $("canvasNote").textContent = "batch=" + batch + " · epoch=" + epoch + " · " + phase;
+
+    let msg;
+    if (phase === "train") {
+      msg = "batch=" + batch + " → train 55.000 mẫu chia thành " + trainSteps + " steps/epoch. Log mỗi 100 steps → " + logLines + " dòng. GradientTape ghi tape trong mỗi step, optimizer Nadam(lr=0.001) update weights. Seed=42 → shuffle buffer 10.000 deterministic.";
+    } else if (phase === "valid") {
+      msg = "Valid 5.000 mẫu → " + validBatches + " batches/epoch (batch=" + batch + "). training=False: không GradientTape, không update weights — chỉ metric.update_state(). Reset valid metric mỗi epoch trước loop.";
+    } else {
+      msg = "Test 10.000 mẫu → " + testBatches + " batches (batch=" + batch + "). Chạy 1 lần SAU training loop, training=False. In \"Test loss=..., accuracy=...\" rồi save outputs/fashion_mnist_custom_loop.keras.";
+    }
+    $("interpret").textContent = msg;
+  }
+
+  $("batchSlider").addEventListener("input", draw);
+  $("epochSelect").addEventListener("change", draw);
+  $("phaseSelect").addEventListener("change", draw);
+  draw();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l1210-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l1210-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+</body>
+</html>

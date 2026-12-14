@@ -1,0 +1,1704 @@
+<meta charset="utf-8">
+<title>Denoising &amp; Sparse Autoencoders — Lesson 17.3</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='5' cy='5' r='2' fill='%231f77b4'/><circle cx='11' cy='6' r='2' fill='%23ff7f0e'/><circle cx='7' cy='11' r='2' fill='%232ca02c'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 17.3 về Denoising and Sparse Autoencoders: denoising AE dropout 0.5 và GaussianNoise 0.25, sparse AE với L1 1e-4 và KL-divergence sparsity ρ=0.1 β=5e-3, KLDivergenceRegularizer, coding_fraction_below_0.05, Fashion-MNIST, identity mapping, Chapter 17 Hands-On Machine Learning">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 9.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Corruption & sparsity studio": select 4
+   biến thể {dae_dropout, dae_gaussian, sparse_l1, sparse_kl}
+   + slider mức nhiễu → canvas mô phỏng corrupt 28×28 (dropout
+   mask / Gaussian, seed 42) + readout cấu hình + metric cards;
+   toggle bảng cấu hình ↔ bảng kết quả expected (3 key in ra).
+   Frame 4 hàng + Socratic 9 tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 17.3</span>
+    <span class="name">Denoising &amp; Sparse Autoencoders</span>
+    <span class="file mono">lesson_17_3_denoising_sparse.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 17 · Autoencoders, GANs &amp; Diffusion Models phần 3</span>
+    <h1>Denoising and Sparse Autoencoders</h1>
+    <p class="lead">
+      Autoencoder thuần có thể học <em>identity mapping</em> — bấm nén rồi
+      giải nén, nhớ nguyên input, không học được gì. Bài này ép nó học biểu
+      diễn thực sự bằng hai kẹp: (1) <strong>corruption</strong> — cho input
+      bẩn bằng <code>Dropout(0.5)</code> hoặc <code>GaussianNoise(0.25)</code>
+      rồi buộc reconstruct lại bản <em>sạch</em>; (2) <strong>sparsity</strong>
+      — phạt coding layer bằng <code>L1 (1e-4)</code> hoặc
+      <strong>KL divergence</strong> kéo mean activation về
+      <code>ρ = 0.1</code> với <code>β = 5e-3</code>.
+    </p>
+    <ul class="chips">
+      <li>Dropout p=0.5</li>
+      <li>GaussianNoise σ=0.25</li>
+      <li>L1 1e-4</li>
+      <li>KL ρ=0.1, β=5e-3</li>
+      <li>coding 30 / 300</li>
+      <li>Fashion-MNIST · MSE · nadam</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao AE cần "hư hại" input và "kẹp" coding?</h2>
+    <p class="intro prose">
+      Học theo Chapter 17 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần denoising và sparse autoencoders — hai cách
+      regularization buộc autoencoder học feature thay vì học cách ghi nhớ.
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> học thuộc lòng một cuốn sách bị rách trang (denoising) và viết bài rút gọn chỉ giữ ý chính (sparsity) — cả hai đều buộc bạn hiểu nội dung, không thể chép nguyên văn.</p>
+<p><strong>Bài này học gì:</strong> Denoising AE (dropout / Gaussian noise input) và sparse AE (L1 + KL-divergence sparsity) — cơ chế, siêu tham số, cách đo, và khi nào dùng.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được corruption vs regularization, tự chạy script, và đọc được metric <code>coding_fraction_below_0.05</code>.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+autoencoder = bộ mã tự giải (bóp nhỏ rồi tái dựng) ·
+noise = nhiễu (dữ liệu bị làm hỏng) ·
+sparse = thưa (ít giá trị khác 0) ·
+regularization = kẹp kỷ luật (trừng phạt mô hình quá tự do).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Autoencoder huấn luyện bằng reconstruction loss trên dữ liệu <em>sạch</em> có thể học identity mapping — nén rồi giải nén đúng y nguyên, coding layer luôn "bật" dày đặc, không học được feature hữu ích cho downstream (classification, retrieval, anomaly detection).</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Hai kẹp này là chuẩn ngành: <em>denoising</em> cho feature robust với nhiễu (nền cho Exercise 10 trong 17.7 — pretraining encoder rồi transfer), <em>sparse</em> cho coding layer interpretable và tiết kiệm. Hiểu KL sparsity ở đây cũng là nền cho <strong>KL loss của VAE (17.4)</strong>.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Chỉ dùng undercomplete bottleneck (17.1) — thu nhỏ <code>coding_dim</code> cho tới khi mất thông tin (underfitting), hoặc dropout chung chung bên ngoài không nhắm vào coding layer. Cách đó không tạo được representation robust với nhiễu hay thưa (sparse).</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v">Bottleneck quá nhỏ → mất thông tin; dropout chung chung → không ép được phân bố activation. <em>Denoising</em> nhắm đúng vào input (corrupt rồi dựng lại), <em>L1/KL</em> nhắm đúng vào coding layer — kể cả khi coding rộng (300 chiều) vẫn ép được sparsity.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Denoising — corrupt input, target vẫn là bản sạch</h3>
+    <div class="fx">
+      <span class="lbl">x̃ = corrupt(x) · loss = MSE(x, f(x̃)) — target là x sạch, input là x̃ bẩn</span>
+      dropout: x̃ = m ⊙ x, m ~ Bernoulli(1−p), p = 0.5 &nbsp;·&nbsp;
+      gaussian: x̃ = clip(x + ε, 0, 1), ε ~ N(0, σ²), σ = 0.25
+    </div>
+    <ul class="vars">
+      <li>Script có 2 builder: <code>build_denoising_autoencoder(noise_type="dropout"|"gaussian", coding_dim=30)</code> — corruption nằm <em>trước</em> encoder, kiến trúc còn lại giống AE thường (784 → 100 → 30 → 100 → 784, sigmoid output)</li>
+      <li><code>Dropout(0.5)</code> chỉ active lúc <strong>train</strong>; <code>GaussianNoise(0.25)</code> cũng chỉ áp khi training. Để có cặp bẩn/sạch ổn định khi visualise, script tự corrupt bằng <code>np.random.default_rng(42)</code> trên 12 ảnh test đầu (mask <code>rng.random ≥ 0.5</code>, hoặc <code>clip(x + N(0, 0.25), 0, 1)</code>)</li>
+      <li>Loss <code>mse</code>, optimizer <code>nadam</code> — y hệt AE thường; điểm khác duy nhất là lớp corruption ở input</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Sparse AE — hai kiểu phạt trên coding layer</h3>
+    <div class="fx">
+      <span class="lbl">KL sparsity — kéo mean activation q về target ρ = 0.1</span>
+      q<sub>j</sub> = mean<sub>i</sub>(h<sub>ij</sub>) &nbsp;·&nbsp;
+      KL(ρ‖q) = Σ<sub>j</sub> [ ρ·log(ρ/q<sub>j</sub>) + (1−ρ)·log((1−ρ)/(1−q<sub>j</sub>)) ] &nbsp;·&nbsp;
+      penalty = β · Σ<sub>j</sub> KL(ρ‖q<sub>j</sub>), β = 5e-3
+    </div>
+    <ul class="vars">
+      <li>Script viết <code>KLDivergenceRegularizer(weight=5e-3, target=0.1)</code> (register_keras_serializable) gắn vào <code>activity_regularizer</code> của <code>Dense(coding_dim=300, activation="sigmoid")</code></li>
+      <li><code>q</code> được clip vào <code>[ε, 1−ε]</code> (ε = <code>tf.keras.backend.epsilon()</code>) để <code>log</code> không lỗi số — chi tiết quan trọng khi tự viết lại</li>
+      <li>Khác VAE (17.4): ở đây KL trỏ về <strong>phân phối Bernoulli cố định ρ</strong>, không phải prior N(0, 1); và penalty tính trên <em>batch mean</em> của activation, không lấy sample latent</li>
+    </ul>
+
+    <div class="fx" style="margin-top:14px">
+      <span class="lbl">L1 sparsity — phạt tổng |h_j|</span>
+      ActivityRegularization(l1 = 1e-4) ngay sau coding layer sigmoid &nbsp;·&nbsp;
+      penalty = 1e-4 · Σ<sub>j</sub> |h<sub>j</sub>|
+    </div>
+    <ul class="vars">
+      <li><code>build_sparse_l1_autoencoder(coding_dim=300, l1_weight=1e-4)</code> — encoder là Sequential(Flatten → Dense(100, relu) → Dense(300, sigmoid) → ActivityRegularization), decoder đối xứng 784 → sigmoid</li>
+      <li>Sigmoid + L1 → nhiều unit bị đẩy về gần 0 → activation thưa; <code>run()</code> mặc định train <strong>sparse KL</strong>, builder L1 có sẵn và được notebook <code>lesson_17_3_denoising_sparse.ipynb</code> dùng riêng</li>
+      <li>Đo sparsity: <code>float(np.mean(activations &lt; 0.05))</code> trên 1000 ảnh test đầu — in ra key <code>coding_fraction_below_0.05</code></li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> <code>run()</code> mặc định chạy
+      <strong>1 process, 2 model</strong>: DAE (dropout) trước, sparse KL sau,
+      cùng <code>train_limit=12000, epochs=5, batch=128, validation_split=0.1,
+      seed=42</code>. Muốn đổi nhiễu: <code>--noise-type gaussian</code> khi
+      chạy trực tiếp module. Muốn đo sparsity: đọc
+      <code>outputs/17_3_sparse_history.json</code> và key in ra cuối cùng.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy qua launcher của chương
+      (hoặc chạy trực tiếp module với <code>python -m</code>). Lưu ý:
+      <strong>TensorFlow chưa được cài trong môi trường build</strong> — trang
+      này chỉ trích định dạng output theo source, không có số đo thực
+      (<code>CHAPTER17_RESULTS.md</code>).
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter17_complete
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+python run_chapter17.py --lesson 17.3 --train-limit 12000 --epochs 5   <span class="dim"># DAE dropout + sparse KL</span>
+python -m lessons.lesson_17_3_denoising_sparse --noise-type gaussian   <span class="dim"># DAE GaussianNoise</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_17_3.html</code><span>Trang bạn đang đọc — lab corruption &amp; sparsity studio</span></li>
+      <li><code>lessons/lesson_17_3_denoising_sparse.py</code><span>3 builder + run(): DAE và sparse AE</span></li>
+      <li><code>notebooks/lesson_17_3_denoising_sparse.ipynb</code><span>Notebook: DAE + sparse L1 + sparse KL (3 epoch)</span></li>
+      <li><code>outputs/17_3_noisy_inputs.png</code><span>12 ảnh test bị corrupt (rời, chưa có trong repo)</span></li>
+      <li><code>outputs/17_3_denoised_outputs.png</code><span>Reconstruction từ noisy inputs</span></li>
+      <li><code>outputs/17_3_denoising_history.json</code><span>History DAE (loss/val_loss per epoch)</span></li>
+      <li><code>outputs/17_3_sparse_history.json</code><span>History sparse KL AE</span></li>
+      <li><code>common.py</code><span>get_tf, load_fashion_mnist, set_seed, plot_image_grid, save_history</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Denoising builder — 2 biến thể nhiễu</h3>
+    <div class="snippet">
+      <header>lessons/lesson_17_3_denoising_sparse.py · build_denoising_autoencoder() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">build_denoising_autoencoder</span>(noise_type=<span class="tok-s">"dropout"</span>, coding_dim=<span class="tok-n">30</span>):
+    inp = tf.keras.layers.Input(shape=(<span class="tok-n">28</span>, <span class="tok-n">28</span>), name=<span class="tok-s">"clean_image"</span>)
+    <span class="tok-k">if</span> noise_type == <span class="tok-s">"dropout"</span>:
+        x = tf.keras.layers.Flatten()(inp)
+        x = tf.keras.layers.Dropout(<span class="tok-n">0.5</span>)(x)               <span class="tok-c"># mask 50% neuron khi train</span>
+    <span class="tok-k">elif</span> noise_type == <span class="tok-s">"gaussian"</span>:
+        x = tf.keras.layers.GaussianNoise(<span class="tok-n">0.25</span>)(inp)      <span class="tok-c"># ε ~ N(0, 0.25²)</span>
+        x = tf.keras.layers.Flatten()(x)
+    x = tf.keras.layers.Dense(<span class="tok-n">100</span>, activation=<span class="tok-s">"relu"</span>)(x)
+    code = tf.keras.layers.Dense(coding_dim, activation=<span class="tok-s">"relu"</span>, name=<span class="tok-s">"codings"</span>)(x)
+    x = tf.keras.layers.Dense(<span class="tok-n">100</span>, activation=<span class="tok-s">"relu"</span>)(code)
+    x = tf.keras.layers.Dense(<span class="tok-n">784</span>, activation=<span class="tok-s">"sigmoid"</span>)(x)
+    out = tf.keras.layers.Reshape((<span class="tok-n">28</span>, <span class="tok-n">28</span>))(x)
+    <span class="tok-k">return</span> tf.keras.Model(inp, out, name=<span class="tok-s">f"denoising_ae_{noise_type}"</span>)</pre>
+    <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+      Điểm khác AE thường (17.1): chỉ thêm 1 lớp corruption ở input — kiến
+      trúc 784 → 100 → 30 → 100 → 784 và loss MSE không đổi.
+    </p>
+    </div>
+
+    <h3 style="margin-top:26px">KL regularizer — trái tim của sparse AE</h3>
+    <div class="snippet">
+      <header>lessons/lesson_17_3_denoising_sparse.py · KLDivergenceRegularizer (trích)</header>
+<pre><span class="tok-k">class</span> <span class="tok-n">KLDivergenceRegularizer</span>(tf.keras.regularizers.Regularizer):
+    <span class="tok-k">def</span> <span class="tok-n">__init__</span>(<span class="tok-k">self</span>, weight, target):
+        <span class="tok-k">self</span>.weight, <span class="tok-k">self</span>.target = float(weight), float(target)   <span class="tok-c"># 5e-3, 0.1</span>
+    <span class="tok-k">def</span> <span class="tok-n">__call__</span>(<span class="tok-k">self</span>, activations):
+        eps = tf.keras.backend.epsilon()
+        q = tf.clip_by_value(tf.reduce_mean(activations, axis=<span class="tok-n">0</span>), eps, <span class="tok-n">1</span> - eps)  <span class="tok-c"># q_j = mean batch</span>
+        p = tf.cast(<span class="tok-k">self</span>.target, q.dtype)                        <span class="tok-c"># ρ = 0.1</span>
+        kl = p * tf.math.log(p / q) + (<span class="tok-n">1</span> - p) * tf.math.log((<span class="tok-n">1</span> - p) / (<span class="tok-n">1</span> - q))
+        <span class="tok-k">return</span> <span class="tok-k">self</span>.weight * tf.reduce_sum(kl)                   <span class="tok-c"># β · Σ KL</span></pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> expected output (from script docs) — chưa chạy thật</header>
+<pre><span class="dim"># TensorFlow không có trong môi trường build → script CHƯA được run ở đây.
+# Dưới đây là định dạng output theo source (fit verbose=2 + print dict cuối).</span>
+
+Epoch 1/5 - &lt;batches&gt;/&lt;batches&gt; - &lt;s&gt;s - loss: &lt;float&gt; - val_loss: &lt;float&gt;
+...
+Epoch 5/5 - &lt;batches&gt;/&lt;batches&gt; - &lt;s&gt;s - loss: &lt;float&gt; - val_loss: &lt;float&gt;
+<span class="dim"># (x2 — model DAE trước, sparse KL sau)</span>
+{'denoising_final_val_loss': &lt;float&gt;,
+ 'sparse_val_loss': &lt;float&gt;,
+ 'coding_fraction_below_0.05': &lt;float&gt;}   <span class="dim"># = mean(h &lt; 0.05) trên 1000 ảnh test</span></pre>
+    </div>
+
+    <p class="muted" style="font-size:0.85rem;margin-top:10px">
+      Không có figure nào cho 17.3 trong <code>outputs/</code> của repo
+      (chỉ có 17_1, 17_4, 17_5, 17_6) — <code>17_3_noisy_inputs.png</code>
+      và <code>17_3_denoised_outputs.png</code> sẽ được tạo sau khi bạn chạy
+      script với TensorFlow.
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Corruption &amp; sparsity studio — 4 biến thể, 1 bảng cấu hình</h2>
+    <p class="intro prose">
+      Lab dùng đúng siêu tham số trong <code>lesson_17_3_denoising_sparse.py</code>.
+      Chọn biến thể để canvas mô phỏng cách corrupt input 28×28 (dropout mask
+      hay Gaussian, đúng cơ chế dòng 81–84 của script) và đọc cấu hình
+      readout. Nút toggle chuyển giữa <strong>bảng cấu hình</strong> và
+      <strong>bảng kết quả expected output</strong> (script in 3 key metric —
+      TensorFlow chưa chạy nên chưa có số đo).
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="corruptCanvas" width="800" height="380" aria-label="Mô phỏng corrupt input 28x28 theo biến thể"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Pixel sáng (glyph minh hoạ)</span>
+        <span><i class="sw-dot" style="background:var(--danger)"></i>Bị corrupt / mất</span>
+        <span class="mono" id="canvasNote">Glyph procedural 28×28 — minh hoạ, không phải ảnh Fashion-MNIST thật</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="variantSelect">Biến thể model</label>
+            <span class="c-value" id="variantLabel">DAE + dropout</span>
+          </div>
+          <select id="variantSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="dae_dropout" selected>Denoising AE + Dropout (p=0.5)</option>
+            <option value="dae_gaussian">Denoising AE + GaussianNoise (σ=0.25)</option>
+            <option value="sparse_l1">Sparse AE + L1 (1e-4)</option>
+            <option value="sparse_kl">Sparse AE + KL (ρ=0.1, β=5e-3)</option>
+          </select>
+          <div class="ctrl-head" style="margin-top:14px">
+            <label for="noiseRange">Mức nhiễu (chỉ DAE)</label>
+            <span class="c-value" id="noiseValue">p = 0.50</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="noiseRange" min="0" max="0.9" step="0.05" value="0.5" aria-label="Mức nhiễu">
+            <span class="mono" id="noiseBadge" style="font-size:0.75rem;color:var(--success)">đúng script</span>
+          </div>
+          <p class="ctrl-note" id="ctrlNote">
+            <strong>Dropout 0.5</strong> (mặc định script): mask 50% neuron sau
+            Flatten khi train. Hạ slider về 0 để thấy input gần như nguyên bản.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Cấu hình biến thể hiện tại</h3>
+          <dl>
+            <dt>Corruption</dt><dd id="valNoise">Dropout(0.5)</dd>
+            <dt>coding_dim</dt><dd id="valCoding">30</dd>
+            <dt>Penalty</dt><dd id="valReg">— (corruption thay penalty)</dd>
+            <dt>Đo bằng</dt><dd id="valMetric">MSE val_loss</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="metrics">
+      <div class="metric"><b id="mNoise">0.50</b><span>Mức nhiễu / dropout p (siêu tham số)</span></div>
+      <div class="metric"><b id="mCoding">30</b><span>coding_dim của biến thể</span></div>
+      <div class="metric"><b id="mReg">—</b><span>Penalty weight (source)</span></div>
+    </div>
+
+    <div style="margin-top:22px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <h3 style="margin:0">Bảng so sánh 4 biến thể</h3>
+      <button type="button" class="copy-btn" id="tableToggle" aria-expanded="false" style="margin-left:0;padding:6px 14px;font-size:0.8rem">Xem bảng kết quả (expected)</button>
+    </div>
+
+    <div class="tbl-wrap" id="tableConfig">
+      <table class="preds">
+        <thead>
+          <tr><th>Biến thể</th><th>Noise / Regularizer</th><th>coding_dim</th><th>Penalty (source)</th><th>Nơi gắn</th><th>Metric theo dõi</th></tr>
+        </thead>
+        <tbody>
+          <tr id="row-dae_dropout"><td class="mono">DAE + dropout</td><td class="mono">Dropout(0.5)</td><td class="num">30</td><td class="muted">—</td><td>sau Flatten</td><td>MSE val_loss</td></tr>
+          <tr id="row-dae_gaussian"><td class="mono">DAE + gaussian</td><td class="mono">GaussianNoise(0.25)</td><td class="num">30</td><td class="muted">—</td><td>trước Flatten</td><td>MSE val_loss</td></tr>
+          <tr id="row-sparse_l1"><td class="mono">Sparse L1</td><td class="muted">không</td><td class="num">300</td><td class="mono">l1 = 1e-4</td><td>ActivityRegularization</td><td>MSE + Σ|h|</td></tr>
+          <tr id="row-sparse_kl"><td class="mono">Sparse KL</td><td class="muted">không</td><td class="num">300</td><td class="mono">β = 5e-3, ρ = 0.1</td><td>activity_regularizer</td><td>fraction h &lt; 0.05</td></tr>
+        </tbody>
+      </table>
+      <p class="muted" style="font-size:0.8rem;margin-top:8px">
+        <code>run()</code> train <strong>DAE (dropout) + sparse KL</strong>;
+        builder gaussian và L1 có sẵn, được chọn bằng
+        <code>--noise-type</code> / notebook.
+      </p>
+    </div>
+
+    <div class="tbl-wrap" id="tableResults" hidden>
+      <table class="preds">
+        <thead>
+          <tr><th>Key in ra (cuối run)</th><th>Ý nghĩa theo source</th><th>Giá trị (expected output)</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="mono">denoising_final_val_loss</td><td><code>history.history["val_loss"][-1]</code> của DAE</td><td class="mono muted">&lt;float&gt; — chưa chạy</td></tr>
+          <tr><td class="mono">sparse_val_loss</td><td><code>hs.history["val_loss"][-1]</code> của sparse KL</td><td class="mono muted">&lt;float&gt; — chưa chạy</td></tr>
+          <tr><td class="mono">coding_fraction_below_0.05</td><td><code>mean(activations &lt; 0.05)</code> trên 1000 ảnh test</td><td class="mono muted">&lt;float&gt; — chưa chạy</td></tr>
+        </tbody>
+      </table>
+      <p class="muted" style="font-size:0.8rem;margin-top:8px">
+        TensorFlow chưa cài trong môi trường build → không có số đo thật
+        (<code>CHAPTER17_RESULTS.md</code>). Chạy
+        <code>python run_chapter17.py --lesson 17.3</code> để điền 3 giá trị
+        này, rồi đối chiếu tại đây.
+      </p>
+    </div>
+
+    <h3 style="margin-top:26px">Cấu hình training dùng chung (từ run() và notebook)</h3>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem">
+      <li><code>run()</code>: train_limit=12000, epochs=5, batch_size=128, validation_split=0.1, seed=42, optimizer=nadam, loss=mse</li>
+      <li>Notebook: train_limit=10000, epochs=3, corrupt 10 ảnh đầu, đo sparsity trên <code>x_test[:256]</code></li>
+      <li>Dataset: Fashion-MNIST qua <code>load_fashion_mnist()</code> — scale về float32 [0, 1], tải cache 1 lần khi chạy đầu tiên</li>
+    </ul>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc lab:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>DAE</strong>: corruption nằm ở <em>input</em> — coding_dim 30 (nhỏ, undercomplete). Hạ mức nhiễu về 0 → task gần như identity, loss dễ hơn nhưng feature kém robust hơn.</li>
+      <li><strong>Sparse</strong>: không corrupt input — penalty nằm trên <em>coding layer</em> 300 chiều. L1 phạt Σ|h| trực tiếp; KL phạt khoảng cách giữa phân phối batch-mean và Bernoulli(ρ).</li>
+      <li><strong>Liên hệ 17.6 (DDPM)</strong>: denoising AE học "hồi phục nhiễu" từng bước — diffusion model làm điều đó lặp lại T lần với nhiễu có lịch trình. Hiểu corruption ở đây là hiểu hạt giống của 17.6.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Denoising &amp; sparse AE trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Hai constraint này thường đi cùng nhau trong pretraining: corrupt để
+      feature robust, sparse để representation tiết kiệm và interpretable.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng Denoising AE</div>
+        <p>Feature robust với nhiễu đầu vào (sensor noisy, image artifacts). Pretraining encoder không nhãn rồi transfer sang classifier với ít label (Exercise 10 trong 17.7). Làm sạch dữ liệu (denoising cho ảnh / tín hiệu) và là tiền đề khái niệm cho diffusion model (17.6).</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào dùng Sparse AE</div>
+        <p>Overcomplete coding (coding_dim lớn) mà không muốn identity map — L1/KL ép mỗi unit có "công việc". Representation thưa → interpretable (unit gắn với feature rõ), dễ downstream (classification, retrieval). KL sparsity kiểm soát được mật độ trung bình ρ thay vì đoán weight.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Corrupt <em>trong</em> model (Dropout/GaussianNoise layer) thay vì corrupt tay ngoài — gradient đi đúng; (2) Visualise cặp noisy→denoised để kiểm tra model có học gì không; (3) Đo sparsity thật: fraction h &lt; 0.05 trên held-out; (4) Tăng β/l1 dần, theo dõi val_loss; (5) Seed cố định (42) để tái lập.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Corrupt cả train lẫn eval sai</strong> — dropout tắt khi predict; muốn cặp bẩn ổn định phải tự corrupt bằng RNG như script;
+          (2) <strong>Penalty quá lớn</strong> → val_loss tăng, coding chết (tất cả ~0) — β=5e-3 / l1=1e-4 là giá trị khởi đầu đã được chọn;
+          (3) <strong>Đo sparsity trên batch train</strong> — phải trên held-out (script dùng 1000 ảnh test);
+          (4) <strong>Quên sigmoid output</strong> → pixel ngoài [0,1], MSE vô nghĩa;
+          (5) <strong>Confuse KL của VAE với KL sparsity</strong> — 17.4 trỏ về N(0,1), bài này trỏ về Bernoulli(ρ).
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em chương 17</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>17.1</strong>: AE cơ bản, undercomplete/stacked — không có corruption/penalty.
+          <strong>17.2</strong>: conv/recurrent AE cho cấu trúc dữ liệu.
+          <strong>17.4</strong>: VAE — KL về prior Gaussian, dùng reparameterization để sample.
+          <strong>17.6</strong>: DDPM — denoising lặp T lần với lịch trình nhiễu.
+          <strong>17.7 Exercise 10</strong>: denoising pretraining vs scratch với 500 label.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và cài requirements.txt (TensorFlow)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy python run_chapter17.py --lesson 17.3 — quan sát 2 model train</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở lab — đổi 4 biến thể, xem canvas corrupt + readout cấu hình</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Toggle bảng kết quả — đối chiếu 3 key với output terminal thật</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Xem outputs/17_3_noisy_inputs.png và 17_3_denoised_outputs.png</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Denoising AE khác gì AE thường (17.1)? Vì sao loss vẫn tính trên bản sạch?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        Khác đúng <strong>1 lớp corruption ở input</strong> (Dropout 0.5 sau Flatten, hoặc GaussianNoise 0.25 trước Flatten); kiến trúc và loss MSE không đổi. Loss tính trên bản <em>sạch</em> vì mục tiêu là <strong>hồi phục</strong> — model phải học khái niệm (shape, structure) từ partial/noisy input thay vì học cách copy nguyên pixel. Nếu target cũng bẩn, model chỉ cần bắt chước nhiễu.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Dropout(0.5) trong DAE khác gì dropout regularization bình thường?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <strong>Cùng cơ chế</strong> (mask 50% neuron, sinh mới mỗi batch, chỉ lúc train) nhưng <strong>khác mục đích</strong>: dropout thường = regularization chống overfitting; ở đây nó là <strong>nguồn nhiễu chủ động</strong> (input corruption) để model tập "sửa lỗi". Vì dropout tắt khi inference, script tự tạo cặp bẩn bằng RNG seed=42 để visualise (dòng 81–84) — không dựa vào lớp dropout lúc predict.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> KL sparsity trong bài này trỏ về phân phối nào? Khác gì KL của VAE (17.4)?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        Trỏ về <strong>Bernoulli cố định ρ = 0.1</strong>: penalty = β·Σ[ρ log(ρ/q) + (1−ρ) log((1−ρ)/(1−q))], với q = mean activation theo batch, β = 5e-3. VAE (17.4) trỏ về <strong>prior N(0, 1)</strong> trên latent vector và dùng nó để sample. Ở đây không sample — chỉ kéo mật độ trung bình của coding units về ρ.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Metric <code>coding_fraction_below_0.05</code> đo điều gì? Giá trị "tốt" nên gần bao nhiêu?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Đo <strong>fraction coding activations &lt; 0.05</strong> trên 1000 ảnh test đầu — tức là bao nhiêu unit gần như "tắt". Target ρ = 0.1 nghĩa là model muốn ~10% unit bật ở mức meaningful, phần còn lại gần 0 → metric này nên <strong>lớn và ổn định</strong> (nhiều unit bị đẩy về 0). Nếu ~0 nghĩa là penalty không đủ (β/l1 quá nhỏ); nếu ~1 nghĩa là model chết (penalty quá lớn, coding không còn thông tin).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Vì sao sparse AE dùng sigmoid ở coding layer thay vì relu (như DAE)?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <strong>Sigmoid</strong> đẩy activation vào [0, 1] — đúng miền mà KL sparsity với ρ ∈ (0,1) và <code>mean &lt; 0.05</code> định nghĩa. ReLU có thể output lớn không giới hạn → mean không phải "probability-like", metric &lt; 0.05 vô nghĩa, và L1 phạt giá trị lớn sẽ kill gradient. sigmoid + L1 = nhiều unit về đúng vùng gần 0 một cách mềm (không chết hẳn như ReLU).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Kết nối denoising AE với DDPM (17.6) là gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>Cùng ý tưởng "học đảo nhiễu"</strong>: DAE học 1 bước — corrupt(x) → x. DDPM học <strong>T bước</strong> với lịch trình nhiễu (cosine schedule trong 17.6): model dự đoán ε tại mỗi timestep, reverse dần từ Gaussian thuần về data. Denoising AE là ví dụ đơn giản nhất của "score matching" ý niệm — dùng noise prediction để hội tụ về phân phối dữ liệu.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao AE thường học được identity mapping?</summary>
+      <div class="soc-a">Reconstruction loss đơn giản là bài toán <strong>học hàm f: x → x</strong> — với capacity đủ lớn, lời giải trivial nhất là identity (hoặc autoencoder "ghi nhớ" từng sample). Không có gì ép information qua bottleneck phải <em>hữu ích</em> — chỉ ép nó <em>đủ</em>. Denoising đổi bài toán thành f(corrupt(x)) → x: identity không còn là lời giải (input đã mất thông tin), model <em>bắt buộc</em> học khái niệm để bù lại. Sparse đổi cách khác: giữ bài toán nhưng phạt phân bố activation — identity map sẽ bật quá nhiều unit → phạt nặng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của KL sparsity là gì?</summary>
+      <div class="soc-a">Đo khoảng cách <strong>KL giữa phân phối Bernoulli(ρ) cố định và phân phối Bernoulli(q_j)</strong> với q_j = mean activation của unit j trên batch. Khi q_j → ρ, phạt → 0.β = 5e-3 quyết định "mạnh bao nhiêu". Đây là <strong>information bottleneck theo nghĩa hẹp</strong>: ép coding layer trông giống prior thưa — mỗi unit chỉ bật khi thực sự có tín hiệu. Khác L1: L1 phạt độ lớn từng giá trị, KL phạt <em>thống kê batch</em> (mean), nên KL kiểm soát được mật độ tổng thể.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify DAE học được gì?</summary>
+      <div class="soc-a">(1) So <strong>MSE trên noisy input vs clean input</strong>: DAE phải reconstruct tốt hơn khi input bẩn so với AE thường (cùng cấu hình, không corruption); (2) Visualise cặp <code>17_3_noisy_inputs.png</code> → <code>17_3_denoised_outputs.png</code>: pixel dropout được "điền lại" hợp lý, không phải copy mask; (3) Đọc <code>17_3_denoising_history.json</code>: val_loss hội tụ, không overfit (train ≈ val, gap nhỏ); (4) Tăng nhiễu lúc eval — loss DAE tăng chậm hơn AE thường.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu tăng β từ 5e-3 lên 0.5 thì chuyện gì xảy ra?</summary>
+      <div class="soc-a">Penalty dominated loss → model tối ưu việc <strong>giữ mean activation = ρ</strong> thay vì reconstruct: val_loss (mse) tăng, <code>coding_fraction_below_0.05</code> tiến về 1 (gần như mọi unit tắt), ảnh reconstruct mờ/sai. Ngược lại β → 0: quay về AE thường, metric fraction có thể thấp (nhiều unit bật). Thực hành: sweep β ∈ {1e-4, 5e-3, 1e-2, 5e-2}, plot 2 curve (val_loss, fraction) — chọn "gối" nơi fraction cao mà val_loss chưa vọt.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Dropout vs GaussianNoise — đánh đổi gì?</summary>
+      <div class="soc-a"><strong>Dropout</strong>: mask rời rạc (0/1) — mạnh, dễ hiểu, nhưng "khe" information khá lớn ở p=0.5 (mất 50% pixel); chỉ active lúc train, eval cần tự corrupt bằng RNG. <strong>GaussianNoise</strong>: nhiễu liên tục, nhỏ dần theo độ sáng (sau clip) — nhẹ nhàng hơn với dữ liệu [0,1]; model học "làm mượt" nhiễu. Chọn: dropout cho artifact kiểu mất tín hiệu; gaussian cho sensor noise. Script cho phép đổi bằng <code>--noise-type</code>.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Sparse AE có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) <strong>Dead coding</strong>: penalty quá mạnh → mọi unit ~0, không còn thông tin (fraction → 1, reconstruct tệ); (2) <strong>Penalty quá yếu</strong>: fraction thấp, vẫn học identity-ish; (3) <strong>Đo sai</strong>: đo trên train thay vì held-out → metric đẹp nhưng không generalize; (4) <strong>Batch-mean instability</strong>: q tính theo batch nhỏ → penalty nhảy loạn, dùng batch đủ lớn (128) hoặc EMA; (5) <strong>Sigmoid saturation</strong>: unit kẹt ở 0/1, gradient chết → L1 không kéo về được nữa.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết sparse AE "đủ sparse"?</summary>
+      <div class="soc-a">Không có ngưỡng tuyệt đối — dùng <strong>trade-off curve</strong>: sweep weight (l1: 1e-5→1e-2, β: 1e-4→1e-1), mỗi điểm ghi (val_loss, fraction &lt; 0.05). Mũi "tốt" = fraction cao (nhiều unit thưa) trong khi val_loss còn gần baseline. Đối chiếu với 17.1: sparse AE cùng coding_dim 300 phải cho reconstruction không kém nhiều nhưng representation thưa hơn. Kiểm tra cuối: dùng coding làm feature cho classifier nhỏ — accuracy giữ nguyên/giảm ít = representation vẫn đủ thông tin.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ bài này với các bài còn lại của chương 17?</summary>
+      <div class="soc-a"><strong>17.1</strong> đặt nền: AE, undercomplete, identity mapping — bài này giải quyết chính xác hạn chế đó. <strong>17.2</strong>: conv AE dùng cùng corruption ideas cho ảnh. <strong>17.4 VAE</strong>: mượn chính KL divergence nhưng về prior Gaussian + reparameterization để <em>sample</em>. <strong>17.6 DDPM</strong>: denoising thành T bước với lịch trình — "cha đẻ" của text-to-image hiện đại. <strong>17.7 Exercise 10</strong>: denoising pretraining vs scratch — minh họa giá trị thực của feature robust.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng denoising/sparse AE vào sản phẩm?</summary>
+      <div class="soc-a">(1) <strong>Pretraining với ít label</strong> (Exercise 10): train DAE trên toàn bộ unlabeled data, transfer encoder → classifier với 500 label; (2) <strong>Anomaly detection</strong>: reconstruction error cao = outlier (AE sparse thường nhạy hơn vì không "nhớ" được anomaly); (3) <strong>Denoising cho ảnh/signal</strong> (medical imaging, audio cleanup); (4) <strong>Feature extraction</strong>: coding thưa làm input cho mô hình downstream nhẹ, interpretable hơn dense feature.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng
+        <code>lessons/lesson_17_3_denoising_sparse.py</code> — trong Notebook:
+        (1) train DAE với 2 noise_type, so <code>17_3_denoising_history.json</code> — loss nào hội tụ nhanh hơn?;
+        (2) sweep <code>sparsity_weight</code> ∈ {1e-4, 5e-3, 1e-2}, plot curve <code>coding_fraction_below_0.05</code> vs val_loss;
+        (3) train sparse L1 vs sparse KL cùng coding_dim=300 — so fraction &lt; 0.05 và chất lượng reconstruct;
+        (4) (khám phá) tăng coding_dim DAE từ 30 → 300 không penalty — quan sát model có quay lại identity-ish không (val_loss giảm "quá dễ").
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Denoising đổi bài toán</strong> — input bị corrupt (Dropout 0.5 / Gaussian σ=0.25), target vẫn là bản sạch → identity map không còn là lời giải.</li>
+      <li><strong>Sparse phạt coding layer</strong> — L1 (1e-4) phạt Σ|h|; KL (β=5e-3) kéo mean activation về ρ=0.1 bằng Bernoulli divergence.</li>
+      <li><strong>Sigmoid + held-out metric</strong> — coding sigmoid để metric <code>fraction h &lt; 0.05</code> có nghĩa; đo trên 1000 ảnh test, không phải train.</li>
+      <li><strong>run() = 2 model</strong> — DAE (dropout) rồi sparse KL, cùng seed=42, nadam + MSE, outputs/*.json lưu history.</li>
+      <li><strong>Hạt giống của VAE và DDPM</strong> — KL sparsity ở đây → KL prior của VAE (17.4); denoising 1 bước → diffusion T bước (17.6).</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>denoising autoencoder</dt><dd>AE nhận input bị corrupt (dropout/Gaussian) và reconstruct bản sạch — học feature robust, chống identity mapping.</dd></div>
+      <div><dt>dropout corruption</dt><dd><code>Dropout(0.5)</code> sau Flatten: mask 50% neuron khi train; tắt khi inference — visualise cần tự mask bằng RNG.</dd></div>
+      <div><dt>GaussianNoise layer</dt><dd><code>GaussianNoise(0.25)</code> trước Flatten: thêm ε ~ N(0, 0.25²) vào pixel rồi clip [0,1] — nhiễu liên tục, nhẹ hơn dropout.</dd></div>
+      <div><dt>sparsity regularization</dt><dd>Phạt coding activation để nhiều unit gần 0 — L1 (trực tiếp Σ|h|) hoặc KL (kéo mean về ρ), dùng khi coding rộng.</dd></div>
+      <div><dt>KLDivergenceRegularizer</dt><dd>Regularizer tùy biến của script: β·Σ[ρ log(ρ/q)+(1−ρ)log((1−ρ)/(1−q))], q = mean activation clip [ε,1−ε], ρ=0.1, β=5e-3.</dd></div>
+      <div><dt>coding_fraction_below_0.05</dt><dd>Metric in ra cuối run: <code>mean(activations &lt; 0.05)</code> trên 1000 ảnh test — đo mật độ "unit tắt", nên lớn và ổn định.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 17 · Lesson 17.3 — Denoising and Sparse Autoencoders</span>
+    <span class="mono">seed=42 · dropout 0.5 / σ=0.25 · L1 1e-4 · KL ρ=0.1, β=5e-3 · coding 30/300</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab corruption & sparsity studio ══ */
+(() => {
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  /* Cấu hình 4 biến thể — số liệu lấy đúng từ lesson_17_3_denoising_sparse.py */
+  const VARIANTS = {
+    dae_dropout: {
+      label: "DAE + dropout",
+      noise: "Dropout(0.5)",
+      noiseKind: "dropout",
+      scriptVal: 0.5,
+      coding: "30",
+      reg: "— (corruption thay penalty)",
+      regShort: "—",
+      metric: "MSE val_loss",
+      ctrlNote: "<strong>Dropout 0.5</strong> (mặc định script): mask 50% neuron sau Flatten khi train. Hạ slider về 0 để thấy input gần như nguyên bản.",
+      interpret: "DAE + dropout: corruption sau Flatten, coding_dim=30, loss MSE, optimizer nadam. Dropout chỉ active lúc train — visualise dùng RNG seed=42 để tạo cặp bẩn (dòng 81–84). run() mặc định chạy biến thể này trước."
+    },
+    dae_gaussian: {
+      label: "DAE + gaussian",
+      noise: "GaussianNoise(0.25)",
+      noiseKind: "gaussian",
+      scriptVal: 0.25,
+      coding: "30",
+      reg: "— (corruption thay penalty)",
+      regShort: "—",
+      metric: "MSE val_loss",
+      ctrlNote: "<strong>GaussianNoise 0.25</strong> (mặc định script): thêm ε ~ N(0, σ²) trước Flatten rồi clip về [0,1]. Đổi bằng <code>--noise-type gaussian</code>.",
+      interpret: "DAE + gaussian: nhiễu liên tục trước Flatten, coding_dim=30. Script tự corrupt 12 ảnh test đầu bằng clip(x + N(0, 0.25), 0, 1) khi visualise — không phụ thuộc lớp noise lúc predict."
+    },
+    sparse_l1: {
+      label: "Sparse + L1",
+      noise: "không",
+      noiseKind: "none",
+      scriptVal: null,
+      coding: "300",
+      reg: "l1 = 1e-4",
+      regShort: "1e-4",
+      metric: "MSE + Σ|h|",
+      ctrlNote: "<strong>Sparse L1</strong>: không corrupt input — <code>ActivityRegularization(l1=1e-4)</code> nằm ngay sau coding layer sigmoid. Builder có trong script; notebook dùng trực tiếp.",
+      interpret: "Sparse L1: coding_dim=300 (sigmoid), penalty = 1e-4 · Σ|h_j| tính qua ActivityRegularization. run() không train biến thể này — nó nằm trong build_sparse_l1_autoencoder() và notebook."
+    },
+    sparse_kl: {
+      label: "Sparse + KL",
+      noise: "không",
+      noiseKind: "none",
+      scriptVal: null,
+      coding: "300",
+      reg: "β = 5e-3, ρ = 0.1",
+      regShort: "5e-3",
+      metric: "fraction h < 0.05",
+      ctrlNote: "<strong>Sparse KL</strong>: <code>KLDivergenceRegularizer(5e-3, 0.1)</code> làm activity_regularizer — kéo mean activation q về ρ=0.1.",
+      interpret: "Sparse KL: coding_dim=300 sigmoid, penalty = 5e-3 · Σ KL(ρ‖q) với q = mean activation clip [ε, 1−ε]. run() train biến thể này sau DAE; metric cuối là coding_fraction_below_0.05 trên 1000 ảnh test."
+    }
+  };
+
+  /* ── Glyph procedural 28×28 (minh hoạ, không phải Fashion-MNIST thật) ── */
+  function makeGlyph() {
+    const g = Array.from({ length: 28 }, () => new Array(28).fill(0));
+    /* áo thun: vai + thân */
+    for (let r = 4; r <= 8; r++) for (let c = 3; c <= 24; c++) g[r][c] = 1;
+    for (let r = 9; r <= 23; r++) for (let c = 8; c <= 19; c++) g[r][c] = 1;
+    /* ống tay */
+    for (let r = 9; r <= 13; r++) { for (let c = 3; c <= 7; c++) g[r][c] = 1; for (let c = 20; c <= 24; c++) g[r][c] = 1; }
+    /* cổ */
+    for (let r = 4; r <= 5; r++) for (let c = 11; c <= 16; c++) g[r][c] = 0;
+    return g;
+  }
+
+  /* mulberry32 — seed 42, tương đương rng = np.random.default_rng(42) cho minh hoạ */
+  function rng(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function corrupt(glyph, kind, intensity) {
+    const rand = rng(42);
+    const out = glyph.map(row => row.slice());
+    if (kind === "dropout") {
+      /* x̃ = m ⊙ x, m ~ Bernoulli(1−p) — y hệt dòng 82 */
+      for (let r = 0; r < 28; r++) for (let c = 0; c < 28; c++)
+        if (rand() < intensity) out[r][c] = 0;
+    } else if (kind === "gaussian") {
+      /* clip(x + N(0, σ), 0, 1) — y hệt dòng 84 */
+      for (let r = 0; r < 28; r++) for (let c = 0; c < 28; c++) {
+        const u1 = Math.max(rand(), 1e-12), u2 = rand();
+        const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+        out[r][c] = Math.min(1, Math.max(0, glyph[r][c] + intensity * z));
+      }
+    }
+    return out;
+  }
+
+  function drawGrid(ctx, grid, x0, y0, cell, title, tint) {
+    ctx.save();
+    ctx.fillStyle = cssVar("--surface-2") || "#eef1f6";
+    ctx.fillRect(x0 - 4, y0 - 4, 28 * cell + 8, 28 * cell + 8);
+    for (let r = 0; r < 28; r++) for (let c = 0; c < 28; c++) {
+      const v = grid[r][c];
+      if (v <= 0.02) continue;
+      ctx.globalAlpha = 0.25 + 0.75 * Math.min(1, v);
+      ctx.fillStyle = tint;
+      ctx.fillRect(x0 + c * cell, y0 + r * cell, cell, cell);
+    }
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = cssVar("--muted") || "#5d6675";
+    ctx.font = "bold 13px system-ui";
+    ctx.textAlign = "left";
+    ctx.fillText(title, x0 - 4, y0 - 14);
+    ctx.restore();
+  }
+
+  function draw() {
+    const vKey = $("variantSelect").value;
+    const cfg = VARIANTS[vKey];
+    const c = $("corruptCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height;
+    ctx.clearRect(0, 0, W, H);
+    const glyph = makeGlyph();
+    const cell = 9, y0 = 56;
+    const x1 = 70, x2 = W - 70 - 28 * cell;
+
+    const p = parseFloat($("noiseRange").value);
+    drawGrid(ctx, glyph, x1, y0, cell, "Input sạch (target)", cssVar("--c0") || "#1f77b4");
+
+    if (cfg.noiseKind === "none") {
+      /* Sparse AE: không corrupt input */
+      drawGrid(ctx, glyph, x2, y0, cell, "Sparse AE — input nguyên bản", cssVar("--success") || "#24734d");
+      ctx.fillStyle = cssVar("--muted") || "#5d6675";
+      ctx.font = "12px system-ui";
+      ctx.fillText("Không lớp corruption — penalty nằm trên coding layer (" + cfg.coding + " chiều).", x2 - 4, y0 + 28 * cell + 26);
+    } else {
+      const noisy = corrupt(glyph, cfg.noiseKind, p);
+      drawGrid(ctx, noisy, x2, y0, cell,
+        cfg.noiseKind === "dropout" ? "Sau Dropout(p=" + p.toFixed(2) + ")" : "Sau GaussianNoise(σ=" + p.toFixed(2) + ")",
+        cssVar("--danger") || "#d62728");
+      ctx.fillStyle = cssVar("--muted") || "#5d6675";
+      ctx.font = "12px system-ui";
+      ctx.fillText("AE học: f(noisy) → clean — loss MSE tính trên bản bên trái.", x2 - 4, y0 + 28 * cell + 26);
+    }
+
+    /* Arrow */
+    ctx.strokeStyle = cssVar("--line") || "#dfe4ec";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x1 + 28 * cell + 18, y0 + 14 * cell);
+    ctx.lineTo(x2 - 18, y0 + 14 * cell);
+    ctx.stroke();
+    ctx.fillStyle = cssVar("--muted") || "#5d6675";
+    ctx.font = "13px system-ui";
+    ctx.textAlign = "center";
+    ctx.fillText("corrupt", (x1 + 28 * cell + x2) / 2, y0 + 14 * cell - 8);
+    ctx.textAlign = "left";
+
+    ctx.fillStyle = cssVar("--muted") || "#5d6675";
+    ctx.font = "12px system-ui";
+    ctx.fillText("seed=42 · 28×28 · mô phỏng cơ chế dòng 81–84 của script", 24, H - 18);
+  }
+
+  function update() {
+    const vKey = $("variantSelect").value;
+    const cfg = VARIANTS[vKey];
+    $("variantLabel").textContent = cfg.label;
+    $("valNoise").textContent = cfg.noiseKind === "none" ? "không" : cfg.noise + " @" + parseFloat($("noiseRange").value).toFixed(2);
+    $("valCoding").textContent = cfg.coding;
+    $("valReg").textContent = cfg.reg;
+    $("valMetric").textContent = cfg.metric;
+    $("interpret").textContent = cfg.interpret;
+    $("ctrlNote").innerHTML = cfg.ctrlNote;
+    $("mNoise").textContent = cfg.noiseKind === "none" ? "0" : parseFloat($("noiseRange").value).toFixed(2);
+    $("mCoding").textContent = cfg.coding;
+    $("mReg").textContent = cfg.regShort;
+
+    const isDAE = cfg.noiseKind !== "none";
+    $("noiseRange").disabled = !isDAE;
+    if (isDAE) {
+      $("noiseValue").textContent = (cfg.noiseKind === "dropout" ? "p = " : "σ = ") + parseFloat($("noiseRange").value).toFixed(2);
+      const same = Math.abs(parseFloat($("noiseRange").value) - cfg.scriptVal) < 1e-9;
+      $("noiseBadge").textContent = same ? "đúng script" : "khác script (" + cfg.scriptVal + ")";
+      $("noiseBadge").style.color = same ? (cssVar("--success") || "#24734d") : (cssVar("--c1-ink") || "#b35400");
+    } else {
+      $("noiseValue").textContent = "n/a";
+      $("noiseBadge").textContent = "sparse — không dùng";
+      $("noiseBadge").style.color = cssVar("--muted") || "#5d6675";
+    }
+
+    /* highlight row trong bảng cấu hình */
+    Object.keys(VARIANTS).forEach(k => {
+      const tr = document.getElementById("row-" + k);
+      if (tr) tr.style.background = (k === vKey) ? "var(--surface-2)" : "";
+    });
+
+    draw();
+  }
+
+  $("variantSelect").addEventListener("change", () => {
+    const cfg = VARIANTS[$("variantSelect").value];
+    if (cfg.scriptVal !== null) $("noiseRange").value = cfg.scriptVal;
+    update();
+  });
+  $("noiseRange").addEventListener("input", update);
+
+  /* ── Toggle bảng cấu hình ↔ bảng kết quả ── */
+  $("tableToggle").addEventListener("click", () => {
+    const showingResults = $("tableResults").hidden === false;
+    $("tableResults").hidden = showingResults;
+    $("tableConfig").hidden = !showingResults;
+    $("tableToggle").textContent = showingResults ? "Xem bảng kết quả (expected)" : "Xem bảng cấu hình";
+    $("tableToggle").setAttribute("aria-expanded", String(!showingResults));
+  });
+
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    if (!answer) return;
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $id(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $id("pCount").textContent = `${n}/${boxes.length}`;
+  $id("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l173-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l173-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>

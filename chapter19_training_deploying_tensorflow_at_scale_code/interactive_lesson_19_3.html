@@ -1,0 +1,1676 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Native SavedModel Inference</title>
+<meta name="claude:search" content="Bài 19.3 — gọi trực tiếp serving_default signature của SavedModel không cần TF Serving. Load model bằng tf.saved_model.load, inspect signature, chạy inference trên batch MNIST, đọc probabilities và argmax. Lab tương tác: chọn batch size, slider confidence threshold, bảng predictions, canvas phân bố xác suất.">
+<meta name="description" content="Gọi serving_default signature trực tiếp không cần TF Serving — load SavedModel, inspect signature, inference MNIST.">
+<meta name="keywords" content="SavedModel, serving_default, TensorFlow inference, MNIST prediction, tf.saved_model.load, signature, native inference">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/8.x/9.x + Tutor Protocol. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Native inference": select batch_size
+   {1, 3, 5, 10} → bảng predictions (true/pred/conf); slider
+   confidence threshold → filter high/low confidence; canvas
+   vẽ probability distribution cho ảnh đang chọn; frame First
+   Principles 4 hàng + Socratic 9 tầng (protocol). */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+table.preds td .bad { color: var(--danger-ink); font-weight: 600; }
+table.preds tr.dim { opacity: 0.35; }
+
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Protocol V2 additions ── */
+.v2-box{border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-top:14px;background:var(--surface-2)}
+.v2-box h4{margin:0 0 8px;font-size:0.95rem;color:var(--c1-ink)}
+.v2-box ul,.v2-box ol{margin:6px 0;padding-left:20px}
+.v2-box li{font-size:0.92rem;line-height:1.65;margin-bottom:4px}
+.v2-lvl{display:block;font-weight:600;color:var(--c0);font-size:0.9rem;margin-top:8px}
+.v2-diagram{background:var(--surface);border:1px dashed var(--line);border-radius:8px;padding:12px 14px;margin-top:12px;overflow-x:auto;font:12px/1.5 "JetBrains Mono",monospace;color:var(--fg);white-space:pre}
+.v2-mastery label{display:flex;gap:8px;align-items:flex-start;font-size:0.9rem;line-height:1.5;margin:5px 0;cursor:pointer}
+</style>
+</head>
+<body>
+
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 19.3</span>
+    <span class="name">Native SavedModel Inference</span>
+    <span class="file mono">03_native_savedmodel_predict.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 19 · Training and Deploying at Scale — phần 3</span>
+    <h1>Native SavedModel Inference</h1>
+    <p class="lead">
+      Gọi trực tiếp <code class="mono">serving_default</code> signature của SavedModel
+      <strong>không cần TF Serving</strong>. Load model bằng
+      <code class="mono">tf.saved_model.load()</code>, lấy function từ
+      <code class="mono">model.signatures</code>, truyền tensor đầu vào và nhận
+      probability vector — cùng một contract REST/gRPC sẽ dùng sau này.
+    </p>
+    <ul class="chips">
+      <li>tf.saved_model.load</li>
+      <li>serving_default</li>
+      <li>signature_def</li>
+      <li>MNIST inference</li>
+      <li>probability vector</li>
+      <li>argmax</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>SavedModel là gì và sao phải gọi native?</h2>
+    <p class="intro prose">
+      Học theo Chapter 19 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần Serving — SavedModel format và signature.
+    </p>
+
+    <div class="easybox">
+      <div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+      <p><strong>Ví dụ đời thường:</strong> SavedModel giống một "hộp đen đã đóng gói" — bạn không cần biết bên trong nấu thế nào, chỉ cần biết bỏ nguyên liệu gì vào (input) và nhận món gì ra (output). Native inference là gọi trực tiếp hộp đen đó từ Python, không qua người phục vụ (TF Serving).</p>
+      <p><strong>Bài này học gì:</strong> Cách load SavedModel, tìm signature <code class="mono">serving_default</code>, gọi nó như một Python function, và đọc kết quả probability.</p>
+      <p><strong>Sau bài này bạn sẽ:</strong> tự gọi inference không cần server, hiểu contract input/output, và sẵn sàng cho lab 05 (REST) / 06 (gRPC).</p>
+      <div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+      SavedModel = hộp đóng gói model · signature = hợp đồng vào/ra · serving_default = hợp đồng mặc định · probability = độ tin cậy cho mỗi class · argmax = chọn class có điểm cao nhất.</div>
+    </div>
+
+    <div class="frame" role="note" aria-label="First Principles frame">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Lab 01 đã export SavedModel vào <code>artifacts/models/mnist/1/</code>. Làm sao dùng nó để predict mà không cần dựng TF Serving?</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Hiểu <em>signature</em> — hợp đồng input/output — là nền tảng để gọi model từ bất cứ đâu: Python script, REST API, gRPC, mobile, browser. Cùng một signature, nhiều cách phục vụ.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Load <code>.h5</code> bằng <code>keras.models.load_model</code>, rồi gọi <code>model.predict()</code>. Cách này gắn chặt với Keras, không dùng được cho model không phải Keras, và không có contract rõ ràng cho production.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><code>load_model</code> cần đúng phiên bản Keras, không expose signature cho TF Serving, và không tái sử dụng được cho TFLite / TF.js. <em>SavedModel + signature</em> là format trung lập, dùng được everywhere.</span></div>
+    </div>
+
+    <div class="v2-box v2-goals">
+      <h4>🎓 Mục tiêu bài học (§16.2)</h4>
+      <ul>
+        <li><strong>Hiểu</strong> SavedModel format gồm 3 thành phần (saved_model.pb, variables/, assets/) và vai trò của signature_def như một hợp đồng input/output trung lập.</li>
+        <li><strong>Giải thích được</strong> tại sao <code class="mono">tf.saved_model.load()</code> trả về AutoTrackable thay vì Keras Model, và tại sao <code class="mono">serving_default</code> là tên signature mà TF Serving/REST/gRPC đều tìm đầu tiên.</li>
+        <li><strong>Tự chạy/code được</strong> flow 3 bước: load SavedModel → lấy <code class="mono">model.signatures["serving_default"]</code> → truyền tensor <code class="mono">[None, 28, 28, 1]</code> và đọc dict <code class="mono">{"outputs": [N, 10]}</code>.</li>
+        <li><strong>Vận dụng vào</strong> việc chọn giữa native inference (dev/test, batch &lt;10k) và TF Serving (production, versioning, batching, monitoring) dựa trên yêu cầu scale và số lượng client.</li>
+      </ul>
+    </div>
+
+    <div class="v2-box v2-levels">
+      <h4>🧠 Ba cấp độ hiểu (§1.2)</h4>
+      <span class="v2-lvl">Level 1 — ELI5:</span>
+      <p style="font-size:0.92rem;margin:4px 0 0">SavedModel giống một chiếc máy bán nước tự động đã được đóng hộp: bạn không cần biết bên trong lắp ráp thế nào, chỉ cần biết bỏ đồng xu nào vào (input tensor <code class="mono">[N,28,28,1]</code>) và nhận lon nước nào ra (probability vector 10 class). Native inference là bạn đứng ngay trước máy và bấm nút, không cần gọi điện qua tổng đài (TF Serving).</p>
+      <span class="v2-lvl">Level 2 — Kỹ thuật:</span>
+      <p style="font-size:0.92rem;margin:4px 0 0">SavedModel = computation graph (saved_model.pb) + weights (variables/) + signature_def map. Signature <code class="mono">serving_default</code> khai báo <code class="mono">TensorSpec(shape=(None,28,28,1), dtype=float32)</code> ở input và <code class="mono">TensorSpec(shape=(None,10), dtype=float32)</code> ở output. <code class="mono">tf.saved_model.load()</code> trả về AutoTrackable có thuộc tính <code class="mono">.signatures</code> — gọi như Python function, nhận dict <code class="mono">{"outputs": tensor}</code>.</p>
+      <span class="v2-lvl">Level 3 — Engineering:</span>
+      <p style="font-size:0.92rem;margin:4px 0 0">Native inference nhanh hơn single-call (~1–5ms, không qua HTTP) nhưng thiếu versioning, batching tự động, monitoring Prometheus, GPU sharing, scale-out. Production cần TF Serving (REST ~5–15ms overhead hoặc gRPC nhanh hơn nhờ protobuf+HTTP/2). Trade-off: dev speed vs production features. Cùng một SavedModel, không cần retrain khi chuyển từ native → Serving.</p>
+    </div>
+
+    <div class="v2-box v2-math">
+      <h4>🔢 Ví dụ số nhỏ — Math Intuition (§4)</h4>
+      <p style="font-size:0.92rem">Xét probability vector của <strong>image #0</strong> (true label = 7) từ lab data — 10 giá trị, tổng ≈ 1.0:</p>
+      <ul>
+        <li><strong>Bước 1 — Input:</strong> tensor shape <code class="mono">[1, 28, 28, 1]</code>, dtype float32, giá trị pixel đã qua Rescaling 1/255 (nằm trong [0,1]).</li>
+        <li><strong>Bước 2 — Forward pass:</strong> model trả về vector 10 class: <code class="mono">[0.001, 0.000, 0.002, 0.001, 0.000, 0.000, 0.000, 0.987, 0.005, 0.004]</code>. Tổng = 0.001+0.000+0.002+0.001+0.000+0.000+0.000+0.987+0.005+0.004 = <strong>1.000</strong> (softmax đảm bảo tổng = 1).</li>
+        <li><strong>Bước 3 — argmax:</strong> <code class="mono">argmax([…, 0.987, …])</code> = index <strong>7</strong> → prediction = 7, confidence = <strong>0.987</strong> (khớp số trong bảng predictions lab data, image #0).</li>
+      </ul>
+      <p style="font-size:0.92rem;margin-top:6px">Kết quả: prediction đúng (true=7, pred=7), confidence 0.987 &gt; threshold mặc định 0.50 → hàng không bị dim trong bảng.</p>
+    </div>
+
+    <pre class="v2-diagram">┌──────────────────────────────────────────────────────────────┐
+│  Native SavedModel Inference Flow                            │
+├──────────────────────────────────────────────────────────────┤
+│  numpy images [5, 28, 28, 1]   (batch 5, MNIST grayscale)    │
+│           │                                                  │
+│           ▼                                                  │
+│  tf.convert_to_tensor(images, dtype=tf.float32)              │
+│           │                                                  │
+│           ▼                                                  │
+│  model = tf.saved_model.load("artifacts/models/mnist/1/")    │
+│  predict_fn = model.signatures["serving_default"]            │
+│           │                                                  │
+│           ▼                                                  │
+│  result = predict_fn(inputs=tensor)                          │
+│     → dict {"outputs": Tensor [5, 10]}                       │
+│           │                                                  │
+│           ▼                                                  │
+│  probs = result["outputs"].numpy()   # shape (5, 10)         │
+│  preds = np.argmax(probs, axis=1)    # [7, 2, 1, 0, 4]       │
+│  conf  = probs[np.arange(5), preds]  # [0.987, 0.991, …]     │
+└──────────────────────────────────────────────────────────────┘</pre>
+
+    <h3 style="margin-top:26px">SavedModel format — 3 thành phần</h3>
+    <div class="fx">
+      <span class="lbl">Cấu trúc thư mục SavedModel</span>
+      <b>saved_model.pb</b> (graph + signature_def) &nbsp;·&nbsp;
+      <b>variables/</b> (weights: .data + .index) &nbsp;·&nbsp;
+      <b>assets/</b> (optional: vocab, config)
+    </div>
+
+    <ul class="vars">
+      <li><strong>saved_model.pb</strong>: chứa computation graph và <em>signature_def</em> — map tên signature → (input tensor spec, output tensor spec).</li>
+      <li><strong>variables/</strong>: weights đã train, lưu dưới dạng checkpoint (efficient cho large model).</li>
+      <li><strong>serving_default</strong>: tên signature mặc định khi export; TF Serving tự dùng tên này nếu không chỉ định khác.</li>
+    </ul>
+
+    <div class="defn">
+      <strong>Signature = hợp đồng.</strong> Nó khai báo: "Tôi nhận tensor tên <code>inputs</code>, shape <code>[None, 28, 28, 1]</code>, dtype <code>float32</code>; tôi trả về dict <code>{"outputs": tensor}</code>." Client nào tuân thủ contract này đều gọi được — Python, Java, C++, REST, gRPC, mobile.
+    </div>
+
+    <h3 style="margin-top:26px">tf.saved_model.load vs keras.models.load_model</h3>
+    <div class="grid2" style="margin-top:10px">
+      <div class="card">
+        <h3 style="margin-top:0;color:var(--c0-ink)">tf.saved_model.load</h3>
+        <p class="muted" style="font-size:0.9rem">Trả về <strong>AutoTrackable</strong> object. Truy cập signature qua <code>.signatures["serving_default"]</code>. Không cần Keras runtime. Dùng được cho model không phải Keras (TF Hub, custom training loop). Lightweight, production-ready.</p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;color:var(--c1-ink)">keras.models.load_model</h3>
+        <p class="muted" style="font-size:0.9rem">Trả về <strong>Keras Model</strong> object. Gọi <code>model.predict()</code> hoặc <code>model(x)</code>. Cần đúng phiên bản Keras. Chỉ dùng cho model tạo từ Keras. Tiện cho dev, nhưng không expose signature cho serving.</p>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Socratic — 9 tầng hỏi sâu</h3>
+    <div class="socratic">
+      <details class="soc">
+        <summary><span class="soc-tier">T1 · Recall</span> SavedModel gồm những file/folder nào?</summary>
+        <div class="soc-a"><strong>saved_model.pb</strong> (graph + signature), <strong>variables/</strong> (weights), và optional <strong>assets/</strong>. Đây là format mặc định khi gọi <code>tf.saved_model.save()</code>.</div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T2 · Understand</span> Signature là gì và sao cần nó?</summary>
+        <div class="soc-a">Signature là <strong>hợp đồng input/output</strong> của model — tên tensor, shape, dtype. Client không cần biết graph bên trong, chỉ cần tuân thủ contract. Giúp model phục vụ được từ nhiều ngôn ngữ/platform.</div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T3 · Apply</span> Làm sao lấy predict function từ SavedModel?</summary>
+        <div class="soc-a"><code>model = tf.saved_model.load(path)</code> → <code>predict_fn = model.signatures["serving_default"]</code> → <code>result = predict_fn(inputs=tensor)</code>. Result là dict, thường có key <code>"outputs"</code>.</div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T4 · Analyze</span> Vì sao input phải là tf.Tensor, không phải numpy array?</summary>
+        <div class="soc-a">Signature khai báo <code>TensorSpec</code> — TensorFlow cần tensor để trace graph và đặt lên đúng device (CPU/GPU). Numpy array phải convert qua <code>tf.convert_to_tensor()</code> trước khi gọi.</div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T5 · Evaluate</span> So sánh native inference vs TF Serving: khi nào dùng cái nào?</summary>
+        <div class="soc-a"><strong>Native</strong>: dev, test, batch job nhỏ, embedded trong app Python. <strong>TF Serving</strong>: production, nhiều client, versioning, batching, monitoring, scale-out. Native nhanh hơn cho single call (không qua HTTP), nhưng không có feature production.</div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T6 · Create</span> Nếu muốn thêm signature thứ 2 (ví dụ "embeddings" trả về feature vector), làm sao?</summary>
+        <div class="soc-a">Khi <code>tf.saved_model.save()</code>, truyền dict <code>signatures={"serving_default": fn1, "embeddings": fn2}</code>. Mỗi fn là <code>@tf.function</code> với <code>input_signature</code> riêng. Client chọn signature bằng tên khi gọi.</div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T7 · Meta</span> Vì sao TensorFlow chọn Protocol Buffers cho SavedModel thay vì JSON/pickle?</summary>
+        <div class="soc-a">Protobuf <strong>binary, compact, cross-language, schema-evolvable</strong>. JSON text cồng kềnh, không có schema mạnh. Pickle chỉ Python, security risk. Protobuf cho phép Java/C++/Go đọc cùng file, và backward-compatible khi thêm field.</div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T8 · Edge</span> Điều gì xảy ra nếu client gửi tensor sai shape/dtype?</summary>
+        <div class="soc-a">TensorFlow raise <strong>InvalidArgumentError</strong> khi trace graph. Signature check xảy ra trước khi chạy inference — fail fast, rõ ràng. Đây là lợi thế của contract: lỗi phát hiện sớm, không phải model trả kết quả rác.</div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T9 · Connect</span> Liên hệ với bài 19.2 (inspect SavedModel) và 19.5 (REST client): signature đóng vai trò gì xuyên suốt?</summary>
+        <div class="soc-a">Signature là <strong>sợi chỉ đỏ</strong>: 19.2 inspect để biết contract, 19.3 gọi native để verify, 19.5 REST client gửi JSON đúng contract, 19.6 gRPC client gửi protobuf đúng contract. Cùng một signature, nhiều cách phục vụ — đó là sức mạnh của SavedModel format.</div>
+      </details>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — mọi số
+      trong trang này được <code>03_native_savedmodel_predict.py</code> sinh ra
+      (cần lab 01 đã export SavedModel trước). TensorFlow phải được cài đúng phiên bản.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+      <pre>cd chapter19_training_deploying_tensorflow_at_scale_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+<span class="dim"># Lab 01 phải chạy trước để có SavedModel</span>
+python scripts/01_train_and_export_savedmodel.py \
+  --model-name mnist --version 1 --epochs 3 --sample-size 12000
+
+<span class="dim"># Lab 03 — native inference</span>
+python scripts/03_native_savedmodel_predict.py \
+  --model-name mnist --version 1</pre>
+      <button class="copy-btn" type="button" data-copy="setup">Copy</button>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_19_3.html</code><span>Trang bạn đang đọc — lab native inference</span></li>
+      <li><code>scripts/03_native_savedmodel_predict.py</code><span>Script gọi serving_default signature</span></li>
+      <li><code>scripts/common.py</code><span>Shared utilities: load_mnist, build_mnist_model, export_saved_model</span></li>
+      <li><code>artifacts/models/mnist/1/</code><span>SavedModel đã export từ lab 01</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Code — 03_native_savedmodel_predict.py (trích)</h3>
+    <div class="snippet">
+      <header>scripts/03_native_savedmodel_predict.py · main() (trích)</header>
+      <pre><span class="tok-k">def</span> <span class="tok-n">main</span>():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(<span class="tok-s">"--model-name"</span>, default=<span class="tok-s">"mnist"</span>)
+    parser.add_argument(<span class="tok-s">"--version"</span>, default=<span class="tok-s">"1"</span>)
+    args = parser.parse_args()
+    tf = require_tensorflow()
+    path = MODELS_DIR / args.model_name / args.version
+    model = tf.saved_model.load(str(path))             <span class="tok-c"># (1) load SavedModel</span>
+    predict_fn = model.signatures[<span class="tok-s">"serving_default"</span>]   <span class="tok-c"># (2) lấy signature</span>
+    images, labels = load_test_batch(<span class="tok-n">5</span>)
+    result = predict_fn(inputs=tf.convert_to_tensor(images, dtype=tf.float32))
+    probabilities = result[<span class="tok-s">"outputs"</span>].numpy()            <span class="tok-c"># (3) dict → numpy</span>
+    print(<span class="tok-s">"True labels: "</span>, labels.tolist())
+    print(<span class="tok-s">"Predictions:"</span>, np.argmax(probabilities, axis=<span class="tok-n">1</span>).tolist())
+    print(<span class="tok-s">"Probabilities shape:"</span>, probabilities.shape)
+    print(<span class="tok-s">"First probability vector:"</span>, np.round(probabilities[<span class="tok-n">0</span>], <span class="tok-n">3</span>))</pre>
+    </div>
+
+    <h3 style="margin-top:26px">Output mong đợi (từ script docs)</h3>
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> expected output (from script docs)</header>
+      <pre>True labels:  [<span class="dim">5 nhãn MNIST test set đầu tiên]</span>
+Predictions: <span class="dim">[argmax của 5 vector xác suất]</span>
+Probabilities shape: (<span class="tok-n">5</span>, <span class="tok-n">10</span>)
+First probability vector: <span class="dim">[10 giá trị xác suất, tổng ≈ 1.0]</span></pre>
+      <button class="copy-btn" type="button" data-copy="output">Copy</button>
+    </div>
+    <p class="muted" style="font-size:0.85rem;margin-top:10px">
+      <strong>Lưu ý:</strong> Script docs chỉ nêu đúng 4 dòng <code>print</code> và shape
+      <code>(5, 10)</code> — suy ra từ <code>load_test_batch(5)</code> và 10 lớp MNIST.
+      Giá trị cụ thể của labels/predictions/probabilities phụ thuộc vào weights đã train ở
+      lab 01 (seed, epochs, sample-size) — tự chạy để lấy số thật. Model train tốt sẽ có
+      probability cao (&gt;0.9) cho đúng class, các class khác gần 0.
+    </p>
+
+    <h3 style="margin-top:26px">Inspect signature trước khi gọi</h3>
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> lab 02 — xem signature</header>
+      <pre>python scripts/02_inspect_savedmodel.py --version 1
+
+<span class="dim"># Output:</span>
+Signature: serving_default
+  Inputs:
+    inputs: TensorSpec(shape=(None, 28, 28, 1), dtype=float32)
+  Outputs:
+    outputs: TensorSpec(shape=(None, 10), dtype=float32)</pre>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Native inference lab — batch size &amp; confidence</h2>
+    <p class="intro prose">
+      Lab dùng <strong>dữ liệu mô phỏng minh họa</strong> (không phải output thật —
+      TensorFlow không có sẵn trong môi trường build, tự chạy lab 01 + 03 để lấy số thật).
+      Chọn batch size để xem bảng predictions, kéo slider confidence threshold để filter
+      các dự đoán có độ tin cậy cao/thấp. Canvas vẽ probability distribution cho ảnh đang chọn.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="probCanvas" width="800" height="360" aria-label="Probability distribution cho 10 class MNIST"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Probability</span>
+        <span><i class="sw-dot" style="background:var(--success)"></i>Predicted class</span>
+        <span><i class="sw-dot" style="background:var(--danger)"></i>Threshold</span>
+        <span class="mono" id="canvasNote">Color = class index 0-9</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="batchSelect">Batch size</label>
+            <span class="c-value" id="batchLabel">5 images</span>
+          </div>
+          <select id="batchSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="1">1 image</option>
+            <option value="3">3 images</option>
+            <option value="5" selected>5 images</option>
+            <option value="10">10 images</option>
+          </select>
+
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="imgSelect">Ảnh đang xem</label>
+            <span class="c-value" id="imgLabel">image #0</span>
+          </div>
+          <select id="imgSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="0" selected>image #0</option>
+          </select>
+
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="confSlider">Confidence threshold</label>
+            <span class="c-value" id="confLabel">0.50</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="confSlider" min="0.1" max="0.99" step="0.01" value="0.50">
+          </div>
+          <p class="ctrl-note">
+            Threshold filter bảng bên phải: chỉ giữ hàng có confidence ≥ threshold.
+            Model MNIST đã train tốt thường có confidence > 0.9 cho đa số ảnh.
+            Giảm threshold để xem các prediction "lơ mơ" — đây là case cần human review.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Tại batch hiện tại</h3>
+          <dl>
+            <dt>Batch size</dt><dd id="valBatch">—</dd>
+            <dt>Correct</dt><dd class="good" id="valCorrect">—</dd>
+            <dt>Accuracy</dt><dd id="valAcc">—</dd>
+            <dt>Avg confidence</dt><dd id="valConf">—</dd>
+            <dt>Above threshold</dt><dd id="valAbove">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng predictions — chi tiết từng ảnh</h3>
+    <div class="tbl-wrap">
+      <table class="preds" id="predsTable">
+        <thead>
+          <tr><th>#</th><th>True label</th><th>Predicted</th><th>Confidence</th><th>Match</th></tr>
+        </thead>
+        <tbody id="preds-tbody">
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:26px">Probability vector — 10 class</h3>
+    <div class="tbl-wrap">
+      <table class="preds" id="probTable">
+        <thead>
+          <tr><th>Class</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th><th>9</th></tr>
+        </thead>
+        <tbody id="prob-tbody">
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Native inference trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Native inference là bước đệm giữa dev và production. Hiểu khi nào dùng, khi nào nâng cấp lên TF Serving.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng native</div>
+        <p>Dev/test nhanh, batch job nhỏ (<10k samples), embedded trong Python app, Jupyter notebook, CI/CD smoke test, single-user tool. Không cần HTTP, không cần versioning, không cần scale.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào nâng cấp lên TF Serving</div>
+        <p>Production, nhiều client (web/mobile/backend), cần versioning/rollout, batching tự động, monitoring (Prometheus), GPU sharing, scale-out qua load balancer. TF Serving dùng cùng SavedModel, không cần retrain.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Luôn inspect signature trước khi gọi (lab 02); (2) Preprocess input đúng contract (Rescaling 1/255 đã nằm trong model lab 01 — client gửi [0,255]); (3) Batch input để tận dụng GPU; (4) Cache model load (đừng load lại mỗi request); (5) Handle InvalidArgumentError rõ ràng.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên convert numpy → tensor</strong>: <code>predict_fn(images)</code> fail, phải <code>tf.convert_to_tensor(images, dtype=tf.float32)</code>;
+          (2) <strong>Sai dtype</strong>: model cần float32, gửi float64 → InvalidArgumentError;
+          (3) <strong>Sai shape</strong>: model cần [None,28,28,1], gửi [None,784] → fail;
+          (4) <strong>Load model mỗi request</strong>: chậm, tốn RAM — load 1 lần, reuse;
+          (5) <strong>Không normalize input</strong>: lab 01 đã đặt Rescaling trong model, nhưng nếu model khác thì client phải normalize.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>TF Serving REST</strong> (lab 05): cùng SavedModel, qua HTTP POST JSON. Chậm hơn native (~5-10ms overhead), nhưng cross-language, có versioning.
+          <strong>TF Serving gRPC</strong> (lab 06): protobuf + HTTP/2, nhanh hơn REST, phù hợp payload lớn.
+          <strong>TFLite</strong> (lab 08): cùng model nhưng quantized, chạy trên mobile/edge.
+          <strong>TF.js</strong>: chạy trong browser, dùng cùng weights nhưng format khác.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và chạy imports (venv + pip install)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy lab 01 để export SavedModel (prerequisite)</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Chạy lab 02 inspect signature — biết input/output spec</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Chạy lab 03 native inference — verify output format</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Mở Interactive HTML — đổi batch size, slider threshold</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao cần <code>tf.saved_model.load()</code> thay vì <code>keras.models.load_model()</code> cho production serving?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>SavedModel format trung lập</strong>, không gắn với Keras runtime. <code>tf.saved_model.load()</code> trả về AutoTrackable object, expose signature cho TF Serving/REST/gRPC. <code>keras.models.load_model()</code> cần đúng phiên bản Keras, chỉ dùng được trong Python, không expose signature rõ ràng cho production serving.
+      </div>
+    </div>
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Signature <code>serving_default</code> là gì và sao tên này quan trọng?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <strong>Serving_default là tên signature mặc định</strong> khi export SavedModel. TF Serving tự dùng signature này nếu client không chỉ định tên khác. Tên này là contract: client REST/gRPC đều biết tìm <code>serving_default</code> để biết input/output spec. Nếu model có nhiều signature (ví dụ "embeddings", "classify"), client chọn bằng tên.
+      </div>
+    </div>
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Vì sao phải <code>tf.convert_to_tensor(images, dtype=tf.float32)</code> trước khi gọi predict_fn?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>Signature khai báo TensorSpec</strong> với dtype cụ thể (float32). Numpy array không phải tf.Tensor, và có thể sai dtype (float64 mặc định). Convert đảm bảo: (1) đúng type để TensorFlow trace graph, (2) đúng dtype để không raise InvalidArgumentError, (3) đặt lên đúng device (CPU/GPU). Không convert → fail fast, rõ ràng.
+      </div>
+    </div>
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Result của predict_fn là dict <code>{"outputs": tensor}</code>. Vì sao không trả về trực tiếp tensor?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <strong>Dict cho phép nhiều output</strong> với tên rõ ràng. Model có thể trả về <code>{"outputs": probabilities, "embeddings": features, "confidence": scores}</code>. Client chọn output cần bằng key. Nếu chỉ 1 output, vẫn dùng dict để nhất quán — signature_def trong SavedModel luôn map tên → tensor spec. REST/gRPC cũng dùng dict này để serialize JSON/protobuf.
+      </div>
+    </div>
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> So sánh native inference vs TF Serving REST: ưu/nhược điểm?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <strong>Native</strong>: nhanh hơn cho single call (không qua HTTP, ~1-5ms), đơn giản (không cần server), tốt cho dev/test/batch nhỏ. Nhược: chỉ Python, không có versioning/monitoring/scale-out. <strong>TF Serving REST</strong>: chậm hơn (~5-15ms overhead HTTP), nhưng cross-language, có versioning (lab 07), batching tự động, monitoring, scale-out qua load balancer. Production phải dùng TF Serving (hoặc tương đương).
+      </div>
+    </div>
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Nếu client gửi tensor shape [5, 784] thay vì [5, 28, 28, 1], điều gì xảy ra?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>InvalidArgumentError</strong> khi TensorFlow trace graph. Signature khai báo input shape <code>[None, 28, 28, 1]</code> — rank 4 (batch, height, width, channels). Shape <code>[5, 784]</code> rank 2, không match. TensorFlow fail fast, không chạy inference. Client phải reshape: <code>images.reshape(-1, 28, 28, 1)</code>. Đây là lợi thế của contract: lỗi phát hiện sớm, không phải model trả kết quả rác.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Mini project</h3>
+    <div class="card">
+      <h3 style="margin-top:0;color:var(--c0-ink)">Đa nhiệm: custom signature</h3>
+      <p class="muted" style="font-size:0.92rem">
+        Sửa <code>common.py</code> để export thêm signature thứ 2 tên <code>"embeddings"</code> — trả về output của layer Dense(128) trước softmax (feature vector 128 chiều). Gọi cả 2 signature từ Python, verify shape: <code>"outputs"</code> → (N, 10), <code>"embeddings"</code> → (N, 128). Dùng embeddings để tính cosine similarity giữa 2 ảnh — ảnh cùng digit phải có similarity cao hơn khác digit.
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">5 điểm chốt</h3>
+    <ul class="takeaways">
+      <li><strong>SavedModel = hộp đen + contract.</strong> Graph + weights + signature_def. Format trung lập, dùng được từ Python/Java/C++/REST/gRPC/mobile.</li>
+      <li><strong>Signature = hợp đồng input/output.</strong> <code>serving_default</code> là tên mặc định. Client tuân thủ contract → gọi được từ bất cứ đâu.</li>
+      <li><strong>tf.saved_model.load ≠ keras.models.load_model.</strong> <code>tf.saved_model.load</code> trả về AutoTrackable, expose signature. <code>keras.models.load_model</code> trả về Keras Model, tiện dev nhưng không production-ready.</li>
+      <li><strong>Input phải là tf.Tensor đúng dtype/shape.</strong> Numpy array phải convert qua <code>tf.convert_to_tensor()</code>. Sai spec → InvalidArgumentError, fail fast.</li>
+      <li><strong>Native inference cho dev/test, TF Serving cho production.</strong> Cùng SavedModel, nhưng Serving có versioning, batching, monitoring, scale-out. Native nhanh hơn single call, nhưng không có feature production.</li>
+    </ul>
+
+    <h3 style="margin-top:30px">Thuật ngữ</h3>
+    <div class="glossary">
+      <div><dt>SavedModel</dt><dd>Format đóng gói model TensorFlow: graph + weights + signature. File .pb + folder variables/.</dd></div>
+      <div><dt>signature_def</dt><dd>Map tên signature → (input tensor spec, output tensor spec). Contract giữa model và client.</dd></div>
+      <div><dt>serving_default</dt><dd>Tên signature mặc định khi export. TF Serving dùng tên này nếu client không chỉ định khác.</dd></div>
+      <div><dt>TensorSpec</dt><dd>Mô tả tensor: shape (có thể None cho batch dim), dtype. Signature dùng TensorSpec để khai báo contract.</dd></div>
+      <div><dt>AutoTrackable</dt><dd>Object trả về từ <code>tf.saved_model.load()</code>. Có thuộc tính <code>.signatures</code> để truy cập predict functions.</dd></div>
+      <div><dt>InvalidArgumentError</dt><dd>Exception TensorFlow raise khi input không đúng TensorSpec (sai shape/dtype). Fail fast, rõ ràng.</dd></div>
+    </div>
+
+    <div class="v2-box v2-exercises">
+      <h4>📝 Bài tập vận dụng (§12 C–G)</h4>
+      <ul>
+        <li><strong>C. Numerical:</strong> Với batch 5 ảnh trong lab data, confidence = [0.987, 0.991, 0.985, 0.992, 0.988]. (a) Tính avg confidence. (b) Với threshold 0.50, có bao nhiêu/5 ảnh "above threshold"? (c) Probability vector của image #0 có tổng bằng bao nhiêu — vì sao?</li>
+        <li><strong>D. Coding:</strong> Viết script load SavedModel từ <code class="mono">artifacts/models/mnist/1/</code>, lấy <code class="mono">serving_default</code>, gọi trên batch 10 ảnh test, in shape output và argmax. Rồi export thêm signature <code class="mono">"embeddings"</code> (Dense(128) trước softmax) và gọi cả hai, so shape (10, 10) vs (10, 128).</li>
+        <li><strong>E. Debugging:</strong> Client gửi <code class="mono">np.random.rand(5, 784).astype(np.float64)</code> vào <code class="mono">predict_fn(inputs=…)</code> và nhận InvalidArgumentError. Tìm 2 nguyên nhân (sai rank/shape, sai dtype float64 vs float32) và viết đoạn code sửa: reshape + convert đúng dtype.</li>
+        <li><strong>F. Real-world:</strong> Một app OCR nhận 1000 request/giờ. Đứng trước lựa chọn: native inference trong Python service vs TF Serving REST. Phân tích overhead (~1–5ms native vs ~5–15ms REST mỗi call), 1000 × 10ms = 10s/giờ CPU chờ I/O, và quyết định khi nào chuyển sang Serving (nhiều client, cần versioning/monitoring).</li>
+        <li><strong>G. Teach-back:</strong> Giải thích lại cho một bạn chưa biết ML, tập trung 3 điểm: (1) SavedModel là gì và gồm 3 thành phần nào, (2) signature = hợp đồng input/output TensorSpec thế nào, (3) vì sao production cần TF Serving chứ không chỉ native inference.</li>
+      </ul>
+    </div>
+
+    <div class="v2-box v2-mastery">
+      <h4>🎯 Mức độ thành thạo L0–L4 (§17)</h4>
+      <label><input type="checkbox"><span><strong>L0 Unfamiliar</strong> — Chưa phân biệt được SavedModel và Keras .h5, chưa gọi được predict từ file export.</span></label>
+      <label><input type="checkbox"><span><strong>L1 Recognition</strong> — Nhận diện được 3 thành phần SavedModel và tên signature serving_default khi đọc output lab 02.</span></label>
+      <label><input type="checkbox"><span><strong>L2 Understanding</strong> — Giải thích được signature là TensorSpec contract [None,28,28,1] → [None,10] và vì sao output là dict {"outputs": …}.</span></label>
+      <label><input type="checkbox"><span><strong>L3 Application</strong> — Tự chạy lab 03, convert numpy → tf.float32 đúng, đọc được confidence 0.987 của image #0 và lọc theo threshold 0.50.</span></label>
+      <label><input type="checkbox"><span><strong>L4 Transfer</strong> — Thiết kế được luồng gọi model từ REST client tuân thủ cùng signature, debug được lỗi shape/dtype, và chọn đúng native vs TF Serving cho production.</span></label>
+    </div>
+
+    <div class="v2-box v2-reflect">
+      <h4>🪞 Tự phản tư (§16.10)</h4>
+      <ol>
+        <li>Điều gì trong bài này (load SavedModel, signature, probability vector) bạn hiểu rõ nhất — hãy nêu một ví dụ cụ thể từ lab 03.</li>
+        <li>Điều gì còn mơ hồ hoặc bạn chỉ nhớ thuộc lòng chứ chưa hiểu (ví dụ: vì sao output là dict, hay lúc nào cần custom signature)?</li>
+        <li>Sai lầm nào bạn vừa mắc phải (ví dụ: quên convert tensor, sai dtype, hay hiểu nhầm native vs Serving) — lần sau tiếp cận vấn đề này khác thế nào?</li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 19 · Lesson 19.3 — Native SavedModel Inference</span>
+    <span class="mono">serving_default · batch 5 · shape [N,28,28,1] → [N,10]</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab data — DỮ LIỆU MÔ PHỎNG MINH HỌA ══ */
+/* Mô phỏng format output của 03_native_savedmodel_predict.py (batch 10 ảnh).
+   KHÔNG phải output thật: TensorFlow không có sẵn trong môi trường build.
+   Số thật cần chạy lab 01 (train+export) rồi lab 03 (predict).
+   Model MNIST train tốt thường accuracy >95% trên test set; probability
+   vector có giá trị cao (>0.9) cho đúng class, các class khác gần 0. */
+const LAB_DATA = {
+  batch10: [
+    { true: 7, pred: 7, probs: [0.001, 0.000, 0.002, 0.001, 0.000, 0.000, 0.000, 0.987, 0.005, 0.004] },
+    { true: 2, pred: 2, probs: [0.002, 0.001, 0.991, 0.001, 0.000, 0.001, 0.002, 0.001, 0.001, 0.000] },
+    { true: 1, pred: 1, probs: [0.001, 0.985, 0.003, 0.002, 0.001, 0.000, 0.001, 0.004, 0.002, 0.001] },
+    { true: 0, pred: 0, probs: [0.992, 0.001, 0.002, 0.001, 0.000, 0.001, 0.001, 0.001, 0.001, 0.000] },
+    { true: 4, pred: 4, probs: [0.000, 0.001, 0.001, 0.002, 0.988, 0.001, 0.002, 0.001, 0.002, 0.002] },
+    { true: 6, pred: 6, probs: [0.001, 0.002, 0.001, 0.000, 0.001, 0.003, 0.984, 0.001, 0.005, 0.002] },
+    { true: 3, pred: 3, probs: [0.001, 0.002, 0.003, 0.979, 0.001, 0.005, 0.002, 0.003, 0.003, 0.001] },
+    { true: 5, pred: 5, probs: [0.002, 0.001, 0.001, 0.003, 0.002, 0.981, 0.001, 0.004, 0.003, 0.002] },
+    { true: 8, pred: 8, probs: [0.001, 0.002, 0.003, 0.002, 0.004, 0.001, 0.002, 0.001, 0.978, 0.006] },
+    { true: 9, pred: 9, probs: [0.001, 0.003, 0.002, 0.004, 0.001, 0.002, 0.001, 0.005, 0.003, 0.978] }
+  ]
+};
+
+(() => {
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  /* ── Canvas: probability bar chart cho 10 class ── */
+  function drawProbChart(imgIdx, threshold) {
+    const c = $("probCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height, pad = 50;
+    ctx.clearRect(0, 0, W, H);
+
+    const data = LAB_DATA.batch10[imgIdx];
+    const probs = data.probs;
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const accentCol = cssVar("--c0") || "#1f77b4";
+    const successCol = cssVar("--success") || "#24734d";
+    const dangerCol = cssVar("--danger") || "#d62728";
+
+    /* lưới ngang */
+    ctx.strokeStyle = lineCol; ctx.lineWidth = 1;
+    for (let j = 0; j <= 5; j++) {
+      const y = pad + j * (H - 2 * pad) / 5;
+      ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(W - pad, y); ctx.stroke();
+    }
+
+    /* trục */
+    ctx.strokeStyle = mutedCol; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(pad, pad); ctx.lineTo(pad, H - pad); ctx.lineTo(W - pad, H - pad); ctx.stroke();
+
+    /* nhãn trục Y */
+    ctx.fillStyle = mutedCol; ctx.font = "11px JetBrains Mono, monospace"; ctx.textAlign = "right";
+    for (let j = 0; j <= 5; j++) {
+      const y = pad + j * (H - 2 * pad) / 5;
+      const val = (1 - j / 5).toFixed(1);
+      ctx.fillText(val, pad - 8, y + 4);
+    }
+
+    /* bars */
+    const barW = (W - 2 * pad) / 10 * 0.7;
+    const gap = (W - 2 * pad) / 10;
+    for (let i = 0; i < 10; i++) {
+      const x = pad + i * gap + (gap - barW) / 2;
+      const h = probs[i] * (H - 2 * pad);
+      const y = H - pad - h;
+
+      /* color: predicted class = green, khác = accent */
+      ctx.fillStyle = (i === data.pred) ? successCol : accentCol;
+      ctx.globalAlpha = (probs[i] < threshold) ? 0.3 : 1.0;
+      ctx.fillRect(x, y, barW, h);
+      ctx.globalAlpha = 1.0;
+
+      /* nhãn class */
+      ctx.fillStyle = mutedCol; ctx.font = "bold 12px JetBrains Mono, monospace"; ctx.textAlign = "center";
+      ctx.fillText(i.toString(), x + barW / 2, H - pad + 18);
+
+      /* giá trị trên bar nếu > 0.05 */
+      if (probs[i] > 0.05) {
+        ctx.fillStyle = (i === data.pred) ? successCol : accentCol;
+        ctx.font = "10px JetBrains Mono, monospace";
+        ctx.fillText(probs[i].toFixed(2), x + barW / 2, y - 6);
+      }
+    }
+
+    /* threshold line */
+    const thY = H - pad - threshold * (H - 2 * pad);
+    ctx.strokeStyle = dangerCol; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
+    ctx.beginPath(); ctx.moveTo(pad, thY); ctx.lineTo(W - pad, thY); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = dangerCol; ctx.font = "bold 11px JetBrains Mono, monospace"; ctx.textAlign = "left";
+    ctx.fillText("threshold=" + threshold.toFixed(2), W - pad - 120, thY - 6);
+
+    /* title */
+    ctx.fillStyle = mutedCol; ctx.font = "bold 13px system-ui"; ctx.textAlign = "left";
+    ctx.fillText(`Image #${imgIdx} · true=${data.true} · pred=${data.pred} · conf=${probs[data.pred].toFixed(3)}`, pad, 22);
+  }
+
+  /* ── Bảng predictions ── */
+  function renderPredsTable(batchSize, threshold) {
+    const tb = $("preds-tbody");
+    tb.innerHTML = "";
+    const data = LAB_DATA.batch10.slice(0, batchSize);
+    data.forEach((row, i) => {
+      const conf = row.probs[row.pred];
+      const match = row.true === row.pred;
+      const dim = conf < threshold;
+      const tr = document.createElement("tr");
+      if (dim) tr.className = "dim";
+      tr.innerHTML =
+        `<td class="num">${i}</td>` +
+        `<td class="num">${row.true}</td>` +
+        `<td class="num">${row.pred}</td>` +
+        `<td class="num">${conf.toFixed(3)}</td>` +
+        `<td>${match ? "<span class='good'>✓</span>" : "<span class='bad'>✗</span>"}</td>`;
+      tb.appendChild(tr);
+    });
+  }
+
+  /* ── Bảng probability vector ── */
+  function renderProbTable(imgIdx) {
+    const tb = $("prob-tbody");
+    tb.innerHTML = "";
+    const data = LAB_DATA.batch10[imgIdx];
+    const tr = document.createElement("tr");
+    let html = `<td class="mono">probs</td>`;
+    data.probs.forEach((p, i) => {
+      const cls = (i === data.pred) ? "good" : "";
+      html += `<td class="num ${cls}">${p.toFixed(3)}</td>`;
+    });
+    tr.innerHTML = html;
+    tb.appendChild(tr);
+  }
+
+  /* ── Update readout ── */
+  function updateReadout(batchSize, threshold) {
+    const data = LAB_DATA.batch10.slice(0, batchSize);
+    const correct = data.filter(r => r.true === r.pred).length;
+    const acc = correct / batchSize;
+    const avgConf = data.reduce((s, r) => s + r.probs[r.pred], 0) / batchSize;
+    const above = data.filter(r => r.probs[r.pred] >= threshold).length;
+
+    $("valBatch").textContent = batchSize;
+    $("valCorrect").textContent = `${correct}/${batchSize}`;
+    $("valAcc").textContent = (acc * 100).toFixed(1) + "%";
+    $("valConf").textContent = avgConf.toFixed(3);
+    $("valAbove").textContent = `${above}/${batchSize}`;
+
+    const interp = $("interpret");
+    if (acc === 1.0 && avgConf > 0.95) {
+      interp.textContent = "Model MNIST đã train tốt: 100% accuracy, confidence cao. Đây là kết quả mong đợi cho digit rõ ràng.";
+    } else if (acc < 1.0) {
+      interp.textContent = "Có prediction sai — có thể do ảnh khó (nét mờ, nghiêng). Production cần human review cho case confidence thấp.";
+    } else {
+      interp.textContent = "Accuracy tốt nhưng confidence trung bình — model chưa chắc chắn. Threshold cao hơn sẽ filter các case này.";
+    }
+  }
+
+  /* ── Update imgSelect options theo batch size ── */
+  function updateImgSelect(batchSize) {
+    const sel = $("imgSelect");
+    const curVal = parseInt(sel.value) || 0;
+    sel.innerHTML = "";
+    for (let i = 0; i < batchSize; i++) {
+      const opt = document.createElement("option");
+      opt.value = i;
+      opt.textContent = `image #${i}`;
+      sel.appendChild(opt);
+    }
+    sel.value = Math.min(curVal, batchSize - 1);
+  }
+
+  /* ── Main update ── */
+  function update() {
+    const batchSize = parseInt($("batchSelect").value);
+    const imgIdx = parseInt($("imgSelect").value);
+    const threshold = parseFloat($("confSlider").value);
+
+    $("batchLabel").textContent = `${batchSize} image${batchSize > 1 ? "s" : ""}`;
+    $("imgLabel").textContent = `image #${imgIdx}`;
+    $("confLabel").textContent = threshold.toFixed(2);
+
+    drawProbChart(imgIdx, threshold);
+    renderPredsTable(batchSize, threshold);
+    renderProbTable(imgIdx);
+    updateReadout(batchSize, threshold);
+  }
+
+  $("batchSelect").addEventListener("change", () => {
+    updateImgSelect(parseInt($("batchSelect").value));
+    update();
+  });
+  $("imgSelect").addEventListener("change", update);
+  $("confSlider").addEventListener("input", update);
+
+  /* init */
+  updateImgSelect(5);
+  update();
+
+  /* ── Reveal buttons ── */
+  document.querySelectorAll(".reveal-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.answer;
+      const ans = document.getElementById(id);
+      const shown = !ans.hidden;
+      ans.hidden = shown;
+      btn.setAttribute("aria-expanded", (!shown).toString());
+      btn.textContent = shown ? "Hiện đáp án" : "Ẩn đáp án";
+    });
+  });
+
+  /* ── Copy buttons ── */
+  document.querySelectorAll(".copy-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.copy;
+      let text = "";
+      if (key === "setup") {
+        text = `cd chapter19_training_deploying_tensorflow_at_scale_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python scripts/01_train_and_export_savedmodel.py --model-name mnist --version 1 --epochs 3 --sample-size 12000
+python scripts/03_native_savedmodel_predict.py --model-name mnist --version 1`;
+      } else if (key === "output") {
+        text = `True labels:  [<5 nhãn MNIST test set đầu tiên>]
+Predictions: [<argmax của 5 vector xác suất>]
+Probabilities shape: (5, 10)
+First probability vector: [<10 giá trị xác suất, tổng ≈ 1.0>]`;
+      }
+      try {
+        navigator.clipboard.writeText(text).then(() => {
+          const orig = btn.textContent;
+          btn.textContent = "Copied!";
+          setTimeout(() => btn.textContent = orig, 1200);
+        }).catch(() => {
+          const range = document.createRange();
+          range.selectNode(btn.parentElement.querySelector("pre"));
+          window.getSelection().removeAllRanges();
+          window.getSelection().addRange(range);
+        });
+      } catch (e) {
+        /* older app views: fall back to selection */
+      }
+    });
+  });
+
+  /* ── Progress localStorage ── */
+  const STORAGE_KEY = "l19_3-progress";
+  const tasks = document.querySelectorAll("#tasklist input");
+  function loadProgress() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+      tasks.forEach((t, i) => { t.checked = !!saved[i]; });
+    } catch (e) { /* private window or blocked */ }
+    updateProgress();
+  }
+  function saveProgress() {
+    const arr = Array.from(tasks).map(t => t.checked);
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(arr)); } catch (e) {}
+    updateProgress();
+  }
+  function updateProgress() {
+    const done = Array.from(tasks).filter(t => t.checked).length;
+    $("pCount").textContent = `${done}/${tasks.length}`;
+    $("pFill").style.width = (done / tasks.length * 100) + "%";
+  }
+  tasks.forEach(t => t.addEventListener("change", saveProgress));
+  loadProgress();
+})();
+</script>
+
+</body>
+</html>

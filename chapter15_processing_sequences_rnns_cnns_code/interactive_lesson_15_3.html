@@ -1,0 +1,1760 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>15.3 Time Series Exploration and Sliding Windows</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='5' cy='5' r='4' fill='%231f77b4'/><path d='M1 12 L5 8 L8 10 L15 3' stroke='%23ff7f0e' fill='none' stroke-width='2'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 15.3 về Time Series Exploration and Sliding Windows: khám phá dữ liệu CTA ridership hoặc synthetic, weekly seasonality, autocorrelation ACF lag 7, weekly differencing Δ7 làm phẳng chuỗi, sliding windows seq_length 56 ngày, shape X (1444, 56, 1), chronological split tránh data leakage, bài processing sequences chương 15 RNN CNN. Hay còn gọi là bài khám phá chuỗi thời gian, bài cửa sổ trượt, lesson 15.3.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/8.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Sliding window": select series {rail,bus},
+   slider seq_length (7..112) + start, select khung vẽ
+   {full,last365,diff}; canvas line chart với vùng window tô
+   sáng, readout N/X/y shape + first5 + target khớp
+   make_windows(); bảng toggle raw ↔ Δ₇ (5 dòng cuối), bảng
+   ACF/std weekly seasonality; frame 4 hàng + Socratic 9 tầng
+   (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+
+</head>
+<body>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 15.3</span>
+    <span class="name">Time Series Exploration and Sliding Windows</span>
+    <span class="file mono">02_time_series_exploration_and_windows.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 15 · Processing Sequences with RNNs and CNNs phần 3</span>
+    <h1>Time Series Exploration &amp; Sliding Windows</h1>
+    <p class="lead">
+      Trước khi huấn luyện RNN/CNN nào, bạn phải <em>đọc</em> chuỗi trước:
+      1500 ngày ridership có <strong>weekly seasonality</strong> cực mạnh
+      (ACF lag-7 = <strong>0.9773</strong> so với lag-1 = 0.2689), nên
+      <strong>weekly differencing Δ₇</strong> cắt std của rail từ
+      113,997 xuống 24,293. Rồi đóng khung bằng
+      <strong>sliding window 56 ngày</strong> →
+      <strong>X shape (1444, 56, 1)</strong> — đúng format
+      <code>[batch, time_steps, features]</code> mà mọi bài từ 15.5→15.16 cần.
+    </p>
+    <ul class="chips">
+      <li>Weekly seasonality</li>
+      <li>Weekly differencing Δ₇</li>
+      <li>Sliding windows</li>
+      <li>seq_length=56</li>
+      <li>X (1444, 56, 1)</li>
+      <li>Chronological split</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao phải khám phá chuỗi trước khi model hóa?</h2>
+    <p class="intro prose">
+      Học theo Chapter 15 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron) — phần time series exploration và
+      <code>timeseries_dataset_from_array()</code>. Script
+      <code>02_time_series_exploration_and_windows.py</code> dùng dữ liệu
+      CTA daily ridership; khi thiếu CSV nó tự rơi về dữ liệu synthetic
+      có weekly seasonality (nguồn sẽ được in ra ở terminal).
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> lượng khách đi bus/rail cao Thứ Hai–Thứ Sáu, thấp Thứ Bảy–Chủ Nhật — mô hình "dự báo mức trung bình" sẽ sai cố định vào mỗi cuối tuần. Đó là <em>seasonality</em> theo tuần.</p>
+<p><strong>Bài này học gì:</strong> Đọc chuỗi (trend, seasonality, ACF), làm phẳng theo tuần bằng differencing Δ₇, rồi cắt chuỗi thành các sliding window có shape đúng cho RNN/CNN.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> tự chạy script, giải thích được vì sao Δ₇ lấy đúng 7, tính được N mẫu window, và biết cách chia train/test theo thời gian để tránh data leakage.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+time series = chuỗi thời gian (dữ liệu theo ngày/tháng) ·
+seasonality = tính mùa (mẫu lặp theo chu kỳ) ·
+differencing = sai phân (trừ giá trị quá khứ để làm phẳng) ·
+sliding window = cửa sổ trượt (cắt chuỗi thành đoạn ngắn).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Chuỗi ridership có ACF lag-7 = 0.9773 nhưng lag-1 chỉ 0.2689 — mô hình học level (mức) sẽ dự báo sai mọi cuối tuần. Song song đó, mọi model từ 15.5→15.16 đều yêu cầu input <code>[batch, time_steps, features]</code> — chuỗi "thô" 1500 điểm không tự khớp shape đó.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Đây là cửa ngõ của cả chương: 15.4 (SARIMA) cần chuỗi stationary để khớp seasonal terms, 15.5–15.7 (linear/SimpleRNN/deep RNN) "ăn" đúng sliding window này, 15.8 đổi horizon sang 14 bước. Sai window → sai toàn bộ pipeline phía sau.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Vẽ vài đường line "trông ổn rồi", chia train/test bằng cách random shuffle (trộn thứ tự thời gian), hoặc nhét cả chuỗi dài vào model một lần rồi hy vọng model tự học mùa.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Random split</em> để số tương lai rò vào train (data leakage) → metric ảo. <em>Không differencing</em> → residual còn mang mùa, baseline weekly-naive (15.4) thắng model phức tạp. <em>Window sai shape</em> → RNN/CNN nhận [batch, time] thay vì [batch, time, features] và báo lỗi hoặc học sai.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Weekly seasonality — con số thật</h3>
+    <div class="fx">
+      <span class="lbl">Autocorrelation: ACF(τ) = corr(y_t, y_t−τ)</span>
+      ACF(1) = <strong>0.2689</strong> &nbsp;·&nbsp;
+      ACF(7) = <strong>0.9773</strong> &nbsp;·&nbsp;
+      ACF(14) = <strong>0.9771</strong>
+    </div>
+    <ul class="vars">
+      <li>Qua 2 tuần (lag 14) correlation gần như không suy giảm — chuỗi "nhớ" đúng 7 ngày trước, không phải 1 ngày trước</li>
+      <li>Trung bình rail theo thứ trong tuần (1500 ngày): Thứ Hai–Thứ Sáu ≈ <strong>554k–557k</strong>, Thứ Bảy <strong>378,539</strong>, Chủ Nhật <strong>265,547</strong></li>
+      <li>Code synthetic trong <code>common.py</code> tạo đúng cấu trúc này: <code>day_factor</code> = 1.0 (weekday) / 0.68 (Sat) / 0.48 (Sun), cùng trend <code>1.0 + 0.00012·t + 0.035·sin(2πt/365.25)</code></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Weekly differencing Δ₇ — làm phẳng theo tuần</h3>
+    <div class="fx">
+      <span class="lbl">Δ₇ y_t = y_t − y_t−7 (trừ chính nó cách đúng 7 ngày)</span>
+      std trước → std sau &nbsp;·&nbsp;
+      rail: 113,997.7 → <strong>24,292.6</strong> (−78.69%) &nbsp;·&nbsp;
+      bus: 160,717.6 → <strong>30,910.6</strong> (−80.77%)
+    </div>
+    <ul class="vars">
+      <li>Δ₇ loại bỏ <em>level</em> và pattern weekly, giữ lại biến động "bất thường" — chính là thứ model cần học</li>
+      <li>Lấy 7 chứ không phải 1: Δ₁ chỉ loại trend ngắn hạn, còn seasonal component (lag-7) vẫn lọt vào residual</li>
+      <li>5 dòng cuối trong terminal (Δ₇): <code>-28283.0, 6372.0, -8568.0, 19310.0, -10176.0</code> (bus) — dao động quanh 0, không còn trend</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Sliding windows — đóng khung cho model</h3>
+    <div class="fx">
+      <span class="lbl">N = T − L − H + 1 (T=1500, L=seq_length=56, H=horizon=1)</span>
+      N = 1500 − 56 − 1 + 1 = <strong>1444</strong> &nbsp;·&nbsp;
+      X: (1444, <strong>56</strong>, 1) &nbsp;·&nbsp; y: (1444, 1, 1)
+    </div>
+    <ul class="vars">
+      <li>Mỗi mẫu: 56 ngày quá khứ → dự báo 1 ngày kế tiếp; cửa sổ trượt lùi 1 ngày mỗi lần</li>
+      <li>Số thật từ script: window đầu <code>[500373, 336432, 267681, 516719, 507873]</code> (5 ngày đầu của rail), target đầu = <strong>515697.0</strong> (rail tại ngày thứ 56)</li>
+      <li><code>seq_length</code> = "bộ nhớ quá khứ" model nhìn thấy; <code>horizon</code> = số bước dự báo (1 → 14 ở bài 15.8)</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> luôn chia train/valid/test
+      <em>theo thời gian</em> (không shuffle) trước khi fit bất kỳ scaler
+      nào; fit mean/std trên train, transform vào valid/test. Script dùng
+      helper <code>chronological_split()</code> trong <code>common.py</code>
+      (2016–2018 / 2019 Jan–May / sau 2019-06 khi data đủ, ngược lại
+      70/15/15 theo thời gian).
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Lab chỉ dùng NumPy/Pandas/Matplotlib — không TensorFlow, chạy trong
+      vài giây. Mọi số trong trang này lấy từ lần chạy thật của
+      <code>02_time_series_exploration_and_windows.py</code>
+      (nguồn: synthetic demonstration data — CTA CSV không có trong máy).
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter15_processing_sequences_rnns_cnns_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 02_time_series_exploration_and_windows.py   <span class="dim"># ~3s, không cần TF</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>02_time_series_exploration_and_windows.py</code><span>Script bài này — khám phá + vẽ + window</span></li>
+      <li><code>common.py</code><span><code>load_ridership()</code>, <code>make_windows()</code>, <code>chronological_split()</code></span></li>
+      <li><code>outputs/02_ridership_last_year.png</code><span>Biểu đồ 365 ngày cuối (do script sinh)</span></li>
+      <li><code>README.md</code><span>Curriculum cả chương 15 + cách đặt CSV CTA</span></li>
+      <li><code>requirements.txt</code><span>numpy · pandas · matplotlib · statsmodels · scikit-learn · tensorflow</span></li>
+      <li><code>interactive_lesson_15_3.html</code><span>Trang bạn đang đọc — lab sliding window</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">make_windows() — trái tim của bài</h3>
+    <div class="snippet">
+      <header>common.py · make_windows() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">make_windows</span>(values, seq_length=<span class="tok-n">56</span>, horizon=<span class="tok-n">1</span>):
+    <span class="tok-c"># NumPy helper: X=[N, sequence, features], y=[N, horizon].</span>
+    values = np.asarray(values, dtype=np.float32)
+    <span class="tok-k">if</span> values.ndim == <span class="tok-n">1</span>:
+        values = values[:, <span class="tok-k">None</span>]
+    X, y = [], []
+    <span class="tok-k">for</span> start <span class="tok-k">in</span> range(len(values) - seq_length - horizon + <span class="tok-n">1</span>):
+        X.append(values[start:start + seq_length])
+        y.append(values[start + seq_length:start + seq_length + horizon])
+    <span class="tok-k">return</span> np.asarray(X, dtype=np.float32), np.asarray(y, dtype=np.float32)</pre>
+    <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+      Vòng lặp <code>start</code> trượt từng ngày: mỗi mẫu gồm
+      <code>seq_length</code> điểm liên tiếp và <code>horizon</code> điểm
+      kế tiếp. Điều kiện <code>len - seq_length - horizon + 1</code> đảm
+      bảo window cuối vẫn còn đủ điểm cho target.
+    </p>
+    </div>
+
+    <h3 style="margin-top:26px">Main logic — differencing, vẽ biểu đồ, window</h3>
+    <div class="snippet">
+      <header>02_time_series_exploration_and_windows.py (trích)</header>
+<pre>df, source = load_ridership()
+<span class="tok-k">print</span>(<span class="tok-s">"Source:"</span>, source)
+
+fig, ax = plt.subplots(figsize=(<span class="tok-n">11</span>, <span class="tok-n">4</span>))
+df[[<span class="tok-s">"bus"</span>, <span class="tok-s">"rail"</span>]].tail(<span class="tok-n">365</span>).plot(ax=ax)   <span class="tok-c"># 365 ngày cuối</span>
+fig.savefig(<span class="tok-s">"outputs/02_ridership_last_year.png"</span>, dpi=<span class="tok-n">140</span>)
+
+weekly_diff = df[[<span class="tok-s">"bus"</span>, <span class="tok-s">"rail"</span>]].diff(<span class="tok-n">7</span>)      <span class="tok-c"># Δ₇ weekly differencing</span>
+<span class="tok-k">print</span>(weekly_diff.tail())
+
+series = df[<span class="tok-s">"rail"</span>].to_numpy(dtype=np.float32)
+X, y = make_windows(series, seq_length=<span class="tok-n">56</span>, horizon=<span class="tok-n">1</span>)
+<span class="tok-k">print</span>(<span class="tok-s">"X shape:"</span>, X.shape, <span class="tok-s">"[samples, time_steps, features]"</span>)</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 02_time_series_exploration_and_windows.py · output thật</header>
+<pre>[INFO] datasets/CTA_-_Ridership_-_Daily_Boarding_Totals.csv not found. Using deterministic synthetic ridership data instead.
+[INFO] Synthetic results are for pipeline practice, not a reproduction of the book's CTA metrics.
+Source: synthetic demonstration data
+           day_type     bus    rail
+2016-01-01        W  726704  500373
+2016-01-02        A  467074  336432
+2016-01-03        U  362609  267681
+2016-01-04        W  742252  516719
+2016-01-05        W  679155  507873
+
+Rows: 1500 Date range: 2016-01-01 00:00:00 to 2020-02-08 00:00:00
+
+Weekly differencing sample (last 5):
+                bus     rail
+2020-02-04 -28283.0 -14516.0
+2020-02-05   6372.0 -41825.0
+2020-02-06  -8568.0  30985.0
+2020-02-07  19310.0 -11505.0
+2020-02-08 -10176.0  -3174.0
+
+Windowed data:
+X shape: (1444, 56, 1) [samples, time_steps, features]
+y shape: (1444, 1, 1) [samples, horizon, features]
+First input window (first 5): [500373. 336432. 267681. 516719. 507873.]
+First target: 515697.0
+Saved plot: outputs/02_ridership_last_year.png</pre>
+    </div>
+
+    <figure class="figure">
+      <img src="outputs/02_ridership_last_year.png" alt="Daily ridership bus và rail trong 365 ngày cuối" width="900" height="300">
+      <figcaption>
+        Output thật từ script — 365 ngày cuối của <code>bus</code> và
+        <code>rail</code>. Nhìn bằng mắt: nhịp weekly lặp đều (thấp vào
+        cuối tuần), kèm trend tăng nhẹ — đúng những gì ACF lag-7 = 0.9773
+        báo trước.
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Sliding window lab — tự tay trượt cửa sổ qua chuỗi</h2>
+    <p class="intro prose">
+      Lab dùng đúng series thật từ lần chạy script (1500 ngày, nhúng trong
+      trang). Chọn <code>series</code>, kéo <code>seq_length</code> và
+      <code>start</code> để xem cửa sổ trượt — readout tính lại
+      <code>X shape</code>, <code>y shape</code>, window đầu và target
+      theo cùng công thức với <code>make_windows()</code>. Đặt đúng
+      mặc định (rail · 56 · start 0) để khớp số in ở terminal.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="labCanvas" width="880" height="420" aria-label="Chuỗi ridership với sliding window được tô sáng"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-line" style="border-color:var(--c0)"></i>Chuỗi thô (bus/rail)</span>
+        <span><i class="sw-line" style="border-color:var(--c1)"></i>Δ₇ weekly diff</span>
+        <span><i class="sw-dot" style="background:var(--success)"></i>Target y_t+L</span>
+        <span class="mono" id="canvasNote">Window = vùng được tô sáng</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="seriesSelect">Series</label>
+            <span class="c-value" id="seriesLabel">rail (mặc định script)</span>
+          </div>
+          <select id="seriesSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="rail" selected>rail — script window series này</option>
+            <option value="bus">bus</option>
+          </select>
+
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="seqSlider">seq_length (L) — độ dài cửa sổ</label>
+            <span class="c-value" id="seqLabel">56</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="seqSlider" min="7" max="112" step="7" value="56">
+          </div>
+
+          <div class="ctrl-head" style="margin-top:14px">
+            <label for="startSlider">start — vị trí cửa sổ</label>
+            <span class="c-value" id="startLabel">0</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="startSlider" min="0" max="1443" step="1" value="0">
+          </div>
+
+          <div class="ctrl-head" style="margin-top:14px">
+            <label for="viewSelect">Khung vẽ</label>
+            <span class="c-value" id="viewLabel">Toàn bộ 1500 ngày</span>
+          </div>
+          <select id="viewSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="full" selected>Toàn bộ 1500 ngày (2016-01-01 → 2020-02-08)</option>
+            <option value="last365">365 ngày cuối (như figure ở trên)</option>
+            <option value="diff">Weekly diff Δ₇ (làm phẳng)</option>
+          </select>
+          <p class="ctrl-note">
+            <strong>Thử:</strong> để <code>rail · L=56 · start=0</code> —
+            readout phải ra <span class="mono">X (1444, 56, 1)</span>,
+            window đầu <span class="mono">500373…</span>, target
+            <span class="mono">515697.0</span> (khớp terminal).
+            Kéo <code>start</code> để cửa sổ trượt sang phải; tăng
+            <code>L</code> lên 112 thì N giảm còn 1388 — "bộ nhớ" dài hơn
+            nhưng mẫu ít đi.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>make_windows() tại control hiện tại</h3>
+          <dl>
+            <dt>N samples</dt><dd id="valN">—</dd>
+            <dt>X shape</dt><dd class="good" id="valX">—</dd>
+            <dt>y shape</dt><dd id="valY">—</dd>
+            <dt>Window range</dt><dd id="valRange">—</dd>
+            <dt>First 5 of window</dt><dd id="valFirst5">—</dd>
+            <dt>Target (y)</dt><dd class="good" id="valTarget">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+          <p class="desc" id="matchBadge" style="font-weight:600">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · Raw vs weekly differencing — 5 dòng cuối (số thật)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Date</th><th>bus</th><th>rail</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody id="diff-tbody">
+          <tr><td colspan="4" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="ctrl-head" style="margin-top:12px">
+      <button type="button" class="reveal-btn" id="btnRaw" aria-pressed="true">Raw last 5</button>
+      <button type="button" class="reveal-btn" id="btnDiff" aria-pressed="false">Weekly diff Δ₇ last 5</button>
+    </div>
+    <p class="muted" style="font-size:0.85rem;margin-top:8px">
+      Toggle để đối chiếu: raw còn giữ level ~800k và nhịp cuối tuần
+      (2020-02-08 là Thứ Bảy, bus rơi 562,097); Δ₇ đã trừ đúng 7 ngày
+      trước đó nên dao động quanh 0 (bus: −28283 → 19310 → −10176).
+    </p>
+
+    <h3 style="margin-top:26px">Bảng 2 · Weekly seasonality — chỉ số tự kiểm chứng</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Chỉ số</th><th>Giá trị</th><th>Ý nghĩa</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="mono">ACF lag-1</td><td class="num">0.2689</td><td class="muted">Quan hệ với ngày hôm qua — yếu (chủ yếu do weekend effect)</td></tr>
+          <tr><td class="mono">ACF lag-7</td><td class="num"><span class="good">0.9773</span></td><td class="muted">Quan hệ với đúng 7 ngày trước — rất mạnh</td></tr>
+          <tr><td class="mono">ACF lag-14</td><td class="num">0.9771</td><td class="muted">2 tuần trước vẫn giữ — chu kỳ lặp bền</td></tr>
+          <tr><td class="mono">std rail raw → Δ₇</td><td class="num">113,997.7 → 24,292.6</td><td class="muted">Giảm 78.69% — differencing loại phần lớn biến động theo mùa</td></tr>
+          <tr><td class="mono">std bus raw → Δ₇</td><td class="num">160,717.6 → 30,910.6</td><td class="muted">Giảm 80.77%</td></tr>
+          <tr><td class="mono">rail mean Thứ Bảy / Chủ Nhật</td><td class="num">378,539 / 265,547</td><td class="muted">Weekend rõ rệt so với weekday ≈ 554k–557k</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc kết quả:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>ACF lag-7 ≈ 0.98 » lag-1 ≈ 0.27</strong>: "bài toán" thật của chuỗi này là tuần, không phải ngày — đó là lý do 15.4 dùng weekly-naive baseline và SARIMA (seasonal s=7).</li>
+      <li><strong>Δ₇ cắt std 78–80%</strong>: residual sau differencing "phẳng" hơn nhiều — nhưng khi dự báo bạn phải cộng lại giá trị 7 ngày trước để trở về thang đo gốc (inverse transform).</li>
+      <li><strong>N = T − L − H + 1</strong>: tăng seq_length luôn đánh đổi bằng số mẫu — L=56 → 1444 mẫu, L=112 → 1388 mẫu. Chọn L đủ dài để thấy pattern tuần (≥ 14 = 2 tuần) mà vẫn còn dữ liệu huấn luyện.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Exploration + window trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Exploration không phải "v cho đẹp" — nó quyết định baseline, cách
+      chia data và shape input cho mọi model phía sau.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào khám phá + window</div>
+        <p>Mọi project forecasting trước khi chọn model: (1) plot level + weekday pattern; (2) ACF/PACF tìm chu kỳ; (3) test differencing bậc 0/1/7; (4) đóng khung window với <code>seq_length</code> ≥ chu kỳ lớn nhất muốn model "nhớ". Làm một lần ở đầu pipeline, tái dùng cho mọi model.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Tham số window chọn thế nào</div>
+        <p><code>seq_length</code>: đủ dài để chứa pattern (≥ 7 cho weekly, thường 14–56 cho ridership); quá dài → N giảm và RNN khó train. <code>horizon</code>: 1 cho next-step (15.5–15.7), 14 cho direct multi-output (15.8). Features: 1 (univariate) hoặc bus+rail (multivariate, 15.7).</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Split theo thời gian TRƯỚC khi fit scaler; (2) báo cáo baseline weekly-naive (15.4) trước khi khoe metric RNN; (3) in shape [N, L, F] sau mỗi bước window và assert khớp model input; (4) giữ raw series để inverse-transform; (5) seed + ghi lại nguồn dữ liệu (CTA hay synthetic) trong mọi experiment.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Shuffle split</strong> → số tương lai lọt vào train, metric ảo;
+          (2) <strong>Window tràn sang test</strong> — cửa sổ cuối train không được chứa điểm của validation;
+          (3) <strong>Fit scaler/std trên toàn chuỗi</strong> → leakage tinh vi;
+          (4) <strong>Quên inverse transform</strong> sau khi dự báo trên chuỗi đã Δ₇ — kết quả sai thang đo;
+          (5) <strong>Chọn L bằng cảm tính</strong> — không so N samples và baseline.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em cùng chương</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>15.1–15.2</strong>: unrolling &amp; BPTT giải thích vì sao sequence phải có time dimension.
+          <strong>15.4</strong>: weekly-naive + SARIMA — dùng chính Δ₇/seasonality bạn vừa đo.
+          <strong>15.5–15.6</strong>: linear/SimpleRNN "ăn" window (1444, 56, 1) này.
+          <strong>15.7</strong>: đổi F=1 → F=2 (bus+rail).
+          <strong>15.8</strong>: horizon 1 → 14.
+          <strong>15.12–15.14</strong>: Conv1D/WaveNet thay vì L quá dài, nhờ dilation tăng receptive field.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và chạy <code>02_time_series_exploration_and_windows.py</code></label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Đọc terminal output — Rows 1500, X shape (1444, 56, 1), target 515697.0</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở figure <code>outputs/02_ridership_last_year.png</code> — chỉ ra nhịp weekly bằng mắt</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Lab HTML — trượt seq_length/start, verify readout khớp <code>make_windows()</code></label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Toggle bảng raw ↔ Δ₇ — giải thích vì sao std giảm 78.69%</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao ACF lag-7 (0.9773) lại cao hơn ACF lag-1 (0.2689) rất nhiều trong chuỗi ridership này?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>Weekly seasonality</strong>: hành vi đi lại lặp theo ngày trong tuần, không lặp theo "hôm qua". Hôm nay (ví dụ Thứ Hai) giống đúng Thứ Hai tuần trước — cách 7 ngày — chứ không giống Thứ Hai... tức là không giống ngày liền trước (Thứ Hai vs Thứ Sáu ở tuần khác). Trung bình rail: weekday ≈ 554k–557k, Sat 378,539, Sun 265,547 — đúng nhịp 7 ngày, nên correlation lag-7 gần 1.0.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Weekly differencing Δ₇ khác gì so với differencing thông thường Δ₁? Vì sao bài chọn Δ₇?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <strong>Δ₁ y_t = y_t − y_t−1</strong> chỉ loại trend ngắn hạn — thành phần weekly (lag-7) vẫn còn nguyên trong residual. <strong>Δ₇ y_t = y_t − y_t−7</strong> loại đúng level + pattern theo tuần, vì "soi" với cùng vị trí trong tuần trước. Đo trong bài: std rail 113,997.7 → 24,292.6 (−78.69%), bus −80.77% — Δ₁ không đạt được mức này vì còn nhiễu weekend. Đổi sang SARIMA (15.4) thì đây chính là sai phân mùa D=1 với s=7.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Với T=1500, seq_length=56, horizon=1, vì sao N = 1444? Viết công thức chung.</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>N = T − L − H + 1 = 1500 − 56 − 1 + 1 = 1444</strong>. Window bắt đầu tại <code>start</code> cần <code>L</code> điểm input và <code>H</code> điểm target ngay sau đó → <code>start + L + H − 1 ≤ T − 1</code> → <code>start ≤ T − L − H</code> → có T−L−H+1 giá trị start (tính cả 0). Script in đúng: X shape (1444, 56, 1), y shape (1444, 1, 1). Đây là lý do <code>timeseries_dataset_from_array()</code> trong TensorFlow cũng trả về N theo cùng cách.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Window đầu có 5 giá trị đầu là 500373, 336432, 267681, 516719, 507873 và target là 515697.0 — giải thích chúng đến từ đâu?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Chúng là <strong>rail tại 5 ngày đầu</strong> của bảng head (2016-01-01 → 2016-01-05: 500373, 336432, 267681, 516719, 507873 — đúng thứ tự W/A/U/W/W). Target 515697.0 là <strong>rail tại ngày thứ 56</strong> (start=0 → index 0+56), tức điểm kế tiếp ngay sau cửa sổ 56 ngày đầu. Window trượt start=1 sẽ bỏ ngày 0, thêm ngày 56 làm input, target là ngày 57.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Vì sao phải chia train/test theo thời gian thay vì shuffle như bài phân loại thông thường?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        Mục tiêu dự báo là <strong>tương lai</strong> — random shuffle để điểm2019 rơi vào train trong khi điểm 2016 rơi vào test, nghĩa là model "học trước" đáp án (data leakage) và metric cao ảo. Hơn nữa các window chồng nhau: nếu shuffle, một window xuất hiện ở train có thể gần như trùng với window ở test. <code>chronological_split()</code> trong common.py cắt theo mốc thời gian (2016–2018 / 2019 Jan–May / sau 2019-06) hoặc 70/15/15 theo thứ tự thời gian khi data ngắn.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Nếu dự báo trên chuỗi đã Δ₇, đầu ra model có dùng trực tiếp được không?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>Không</strong> — Δ₇ là "khác biệt so với 7 ngày trước", đơn vị là thay đổi, không phải số khách. Muốn ra giá trị gốc phải <strong>inverse transform</strong>: <code>ŷ_t = Δ̂_7 + y_t−7</code> (với <code>y_t−7</code> là giá trị thật đã biết ở thời điểm dự báo — trong window <code>[t−L … t−1]</code> nó nằm ở vị trí <code>L−7</code> từ đầu window, cách cuối window 7 phần tử; phần tử cuối window luôn là <code>y_t−1</code>). Sai sót này (quên cộng lại) là lỗi kinh điển: metric trên thang Δ₇ trông tốt nhưng forecast gốc lệch hàng chục nghìn.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao phải khám phá chuỗi trước khi chọn model?</summary>
+      <div class="soc-a">Vì mô hình chỉ "học được cái nó được cho thấy". Nếu chuỗi có weekly seasonality mà bạn không đo (ACF lag-7 = 0.9773), bạn sẽ so sánh sai: một RNN "thắng" baseline nhưng baseline được cấu hình sai. Exploration xác định (1) có cần differencing không, (2) chu kỳ bao nhiêu ngày (→ s=7 trong SARIMA, seq_length ≥ 14), (3) baseline nào là fair (weekly-naive). <strong>Tự kiểm chứng:</strong> ước lượng ACF bằng mắt từ figure 365 ngày — nếu bạn không thấy nhịp tuần, đừng huấn luyện model nào.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của sliding window là gì?</summary>
+      <div class="soc-a">Chuyển bài toán <em>forecast trên chuỗi</em> thành bài toán <em>supervised learning trên bảng</em>: mỗi dòng là một mẫu (input = L điểm quá khứ, label = H điểm tương lai). Window trượt tạo N = T−L−H+1 mẫu "gần như độc lập" (thực tế chồng nhau L−1 điểm — correlation cao, vì vậy phải chia theo thời gian). Đó là cầu nối giữa Pandas series và tensor <code>[batch, time_steps, features]</code> mà Keras <code>timeseries_dataset_from_array()</code> tự động dựng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao biết window của mình đúng?</summary>
+      <div class="soc-a">Ba phép thử: (1) <strong>shape</strong> — assert <code>X.shape == (N, L, 1)</code> với N = T−L−H+1 (bài này: (1444, 56, 1)); (2) <strong>đối chiếu tay</strong> — in X[0, :5, 0] và so với 5 dòng đầu của dataframe (500373…507873), in y[0,0,0] so với rail[56] = 515697.0; (3) <strong>trong lab</strong> — kéo start sang phải, xác nhận window và target trượt cùng 1 ngày. Sai bất kỳ phép nào → bug trong slicing (thường là trượt nhầm biên, mất/ thừa 1 điểm).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu tăng seq_length từ 56 lên 112 thì điều gì đổi?</summary>
+      <div class="soc-a">N giảm từ 1444 xuống 1388 (mất 56 mẫu — mỗi mẫu dài thêm 1 ngày). Model "nhìn" được 2 chu kỳ tuần thay vì 1 → có thể bắt pattern mùa dài hơn; đổi lại: (1) data huấn luyện ít hơn, (2) RNN phải carry gradient qua 112 bước → khó train hơn (liên hệ 15.9 gradient clipping, 15.11 LSTM/GRU), (3) Conv1D/WaveNet (15.12–15.14) giải quyết đúng bài này bằng receptive field thay vì L dài. Thử trong lab: kéo slider và đọc N.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Differencing hay để nguyên level — đánh đổi gì?</summary>
+      <div class="soc-a"><strong>Differencing (Δ₇)</strong>: std giảm 78–80%, chuỗi gần stationary → model học "điều bất thường", dễ hội tụ; nhưng phải inverse transform, và mất thông tin level (không dự báo được trend dài hạn trực tiếp). <strong>Để nguyên</strong>: giữ đủ thông tin, dự báo được cả level; nhưng loss bị thống trị bởi weekly pattern — model có thể "hack" bằng cách copy 7 ngày trước mà không hiểu gì. Thực tế: nhiều pipeline huấn luyện trên Δ₇ cho accuracy, đồng thời chạy baseline trên level để báo cáo business metric.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Windowing có thể hỏng pipeline thế nào?</summary>
+      <div class="soc-a">(1) <strong>Leakage qua split</strong>: shuffle trước khi window → train chứa tương lai; (2) <strong>Window vượt ranh giới</strong>: cửa sổ cuối của train chạm vào validation (phải cắt N theo ranh giới); (3) <strong>Scaler toàn cục</strong>: fit mean/std trên mọi điểm rồi chia — test rò vào train; (4) <strong>Sai thang đo</strong>: dự báo Δ₇ nhưng không cộng lại y_t−7; (5) <strong>Chọn L &lt; chu kỳ</strong>: L=3 với weekly seasonality → model không bao giờ thấy đủ 1 tuần. (6) <strong>NaN đầu chuỗi</strong>: diff(7) tạo 7 dòng NaN đầu tiên — phải dropna trước khi window.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao tin số trong terminal/ lab là đúng?</summary>
+      <div class="soc-a">Tự tái lập offline: (1) chạy lại script — output phải giống hệt (synthetic seed=42, deterministic); (2) tính tay N = 1500−56−1+1 = 1444; (3) đối chiếu 5 số đầu window với <code>df.head()</code> (500373…507873) — khớp từng chữ số; (4) target 515697.0 = <code>df["rail"].iloc[56]</code>; (5) trong lab, đặt control về mặc định và so readout với terminal. Nếu lab và terminal lệch → một trong hai sai; đây là "chiếc gương" hai chiều tự kiểm.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ bài này với các bài còn lại của chương 15?</summary>
+      <div class="soc-a"><strong>15.1–15.2</strong> (unrolling, BPTT): time dimension mà window tạo ra chính là thứ được unroll và truyền gradient. <strong>15.4</strong>: SARIMA dùng cùng seasonality (s=7) và differencing để khớp baseline. <strong>15.5–15.7</strong>: linear → SimpleRNN → deep/multivariate đều tiêu thụ đúng X (1444, 56, 1) này (15.7 đổi F=2). <strong>15.8</strong>: horizon 1 → 14. <strong>15.9–15.11</strong>: L dài làm gradient khó — clipping/dropout/LSTM. <strong>15.12–15.14</strong>: Conv1D dilation thay L dài. <strong>15.16</strong>: seq2seq; MC dropout interval (script <code>14_mc_dropout_forecast_intervals.py</code>) — vẫn trên cùng windowed dataset.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng exploration + window vào sản phẩm thật?</summary>
+      <div class="soc-a">(1) <strong>Forecasting vận tải/giá</strong>: pipeline đúng thứ tự explore → diff → window → split theo thời gian → baseline → model; (2) <strong>Feature store</strong>: sinh sẵn window thành feature vector, phục vụ online inference (cần maintain "last L days" làm state); (3) <strong>Drift monitoring</strong>: theo dõi std/ACF định kỳ — nếu ACF lag-7 giảm mạnh (ví dụ đổi lịch làm việc), cảnh báo model cũ; (4) <strong>Retraining</strong>: window được dựng lại mỗi lần retrain, luôn split theo thời gian. <strong>Trong production:</strong> log N, L, H, nguồn data (CTA hay synthetic) cùng mọi metric để reproduce.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng
+        <code>02_time_series_exploration_and_windows.py</code> +
+        <code>common.py</code> — (1) in X/y shape cho
+        seq_length ∈ {14, 28, 56, 112} (horizon=1), vẽ bảng N mẫu;
+        (2) tính std trước/sau Δ₇ cho bus và rail, so với số trong trang;
+        (3) tự vẽ ACF lag 1..21 bằng numpy <code>np.corrcoef</code>,
+        xác nhận đỉnh ở lag 7 (0.9773); (4) chạy
+        <code>chronological_split()</code> trên rail, in độ dài 3 tập và
+        xác nhận không có ngày nào bị trùng; (5) viết weekly-naive
+        forecast (dự báo = giá trị cùng thứ tuần trước) trên 14 ngày cuối,
+        tính MAE — làm baseline cho bài 15.4.
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Đọc chuỗi trước khi model</strong> — ACF lag-7 = 0.9773 vs lag-1 = 0.2689 chứng minh weekly seasonality; weekday ≈ 554k–557k, Sat 378,539, Sun 265,547.</li>
+      <li><strong>Δ₇ làm phẳng theo tuần</strong> — std rail 113,997.7 → 24,292.6 (−78.69%), bus −80.77%; nhớ inverse transform khi trả kết quả về thang gốc.</li>
+      <li><strong>Sliding window N = T − L − H + 1</strong> — 1500−56−1+1 = 1444 mẫu, X (1444, 56, 1) đúng format [batch, time_steps, features].</li>
+      <li><strong>Window đầu tự kiểm chứng được</strong> — [500373, 336432, 267681, 516719, 507873] = 5 dòng đầu của rail, target 515697.0 = rail[56].</li>
+      <li><strong>Split theo thời gian, không shuffle</strong> — tránh data leakage; đây là tiền đề cho baseline 15.4 và mọi model 15.5–15.16.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>time series</dt><dd>Dữ liệu quan sát theo thứ tự thời gian (ví dụ daily ridership 1500 ngày, 2016-01-01 → 2020-02-08) — thứ tự này mang thông tin, không được xáo trộn.</dd></div>
+      <div><dt>weekly seasonality</dt><dd>Mẫu lặp theo chu kỳ 7 ngày. Trong bài: ACF lag-7 = 0.9773, weekend thấp (rail Sun 265,547 vs weekday ≈ 554k).</dd></div>
+      <div><dt>differencing (Δ₇)</dt><dd>y_t − y_t−7 — sai phân bậc 7 để loại level + pattern tuần, đưa chuỗi về gần stationary; std giảm 78.69% (rail).</dd></div>
+      <div><dt>sliding window</dt><dd>Cửa sổ trượt độ dài L, mỗi bước lùi 1 điểm, sinh cặp (input, target). N = T − L − H + 1 mẫu chồng nhau.</dd></div>
+      <div><dt>seq_length / horizon</dt><dd>L = số điểm quá khứ model nhìn (56 trong bài); H = số bước dự báo (1 ở đây, 14 ở 15.8). Shape X: [N, L, F], y: [N, H, F].</dd></div>
+      <div><dt>data leakage</dt><dd>Thông tin tương lai (hoặc statistics của test) rò vào huấn luyện → metric ảo. Chống: split theo thời gian, fit scaler trên train.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 15 · Lesson 15.3 — Time Series Exploration and Sliding Windows</span>
+    <span class="mono">1500 days · seq=56 · X (1444,56,1) · ACF₇=0.9773 · std Δ₇ −78.69%</span>
+  </div>
+</footer>
+
+<script type="application/json" id="lesson-data">{"source":"synthetic demonstration data","start":"2016-01-01","n":1500,"dates_head":["2016-01-01"],"rail":[500373,336432,267681,516719,507873,520318,476384,511839,382756,248635,514822,523349,529618,480797,486515,354097,235446,538491,511183,484007,495689,470850,348220,245575,511415,537313,539686,516752,483693,364308,259350,526231,537981,501815,556085,505941,368081,222295,507366,549262,519349,538359,528402,354987,275161,521209,495239,512132,535428,533049,331440,240573,517215,521142,504212,517163,515697,372372,267458,526295,522330,531590,515541,510134,344302,243623,510444,533167,543001,503793,531375,357420,260820,531219,506882,510281,532386,549513,324226,261375,552633,529926,541993,520795,530821,334848,216005,549152,516462,525539,509784,509449,359811,243694,540009,541321,539122,537757,560552,344803,255276,553040,555289,509624,528481,556872,371601,259521,530029,527176,538567,529339,532862,364142,244545,542473,582906,503087,538732,520223,372299,256621,545838,552774,535962,551831,492623,389045,261854,550446,511259,517743,534213,531303,366199,273463,501145,547554,530982,527216,505506,369187,213444,541021,504454,530546,527426,549146,356732,242061,520068,550119,537394,521516,523844,332162,259775,497308,539787,528974,567143,507639,356013,282997,545912,513592,529002,524995,529518,344775,250122,496844,526068,531180,519421,495589,372310,257024,509970,517297,496310,504144,512188,375221,239131,531477,511196,524317,517454,534455,344079,222448,495391,509601,497168,525136,510006,392396,218836,520679,497809,508365,518927,476763,354952,279954,507913,519818,532607,512180,504877,311201,257777,512203,496708,515875,503602,504346,359240,223463,530566,488818,501133,544913,531215,349738,229634,502554,512639,511876,509542,510415,343697,220601,501740,525937,487000,506916,496084,348628,238095,534804,518199,487190,520809,496141,336466,249726,500715,524185,495775,498361,497670,336354,262879,519384,537729,547181,491084,509784,325834,230891,497848,490589,490685,506126,487911,360176,228548,556440,501041,509982,486786,537863,365096,249359,486157,512709,490143,534152,523139,348068,203180,492968,521489,530533,528892,483099,352127,262271,482383,510588,515530,505920,479709,342190,239973,509196,502316,504551,511599,519993,343442,239218,514659,480649,521634,513739,514652,365996,213737,481135,519591,515065,518334,507843,362148,263644,524726,512339,481220,530409,538387,363134,233782,529949,533423,545596,504508,515862,366319,250738,501662,528026,531138,523122,525689,350757,275989,507646,513312,523824,538922,498870,334502,217369,525927,506713,519541,537677,515885,362393,248116,539296,536309,516832,526092,547067,366876,230678,541568,512351,555170,548935,536821,364611,252109,544533,527062,537738,548924,524917,353212,236592,517469,504847,548700,567407,561248,337773,270436,562270,530685,540530,505025,544045,349025,262694,514014,550127,558657,528266,522590,332079,255912,533028,516876,551269,536241,525922,360850,279735,555400,543247,556286,526327,546910,374229,254546,554635,534248,556462,557453,498752,393291,211651,538664,566825,544252,524969,531545,391714,231629,570037,550134,531022,541598,534431,390040,277476,523109,545668,538044,574893,530131,403487,265079,533840,542240,540281,532390,555815,356079,229083,548153,524084,542065,539511,540264,411537,267492,559541,525259,544423,559278,538273,393351,246347,551006,545962,558764,545123,551441,374118,254444,564367,560187,554637,548829,569687,374165,261727,557890,584931,533276,569117,523809,381740,293610,564159,558695,546205,556194,551310,364391,261683,558725,542220,541462,531945,561608,386574,270216,571036,556001,561046,559418,552563,367683,303484,546011,542225,560770,557516,529193,395064,263715,533685,572605,562854,530539,582064,386331,264534,578314,553791,550406,539456,560368,382285,264278,536417,551841,548228,526526,523953,382758,219060,551790,539942,570079,539217,558584,365306,264446,559189,538561,563126,529050,550709,386597,272924,577551,531748,521036,527333,555218,378211,262618,524163,556044,521942,562219,590848,374808,269969,533162,510524,530810,522236,515977,396709,263887,546318,534375,536456,555561,538383,375341,255137,532436,514113,504188,533144,538335,343405,257149,537652,499880,520770,543050,542507,344685,259752,552729,548372,533358,526842,523921,371376,259769,544809,536187,547705,535238,546817,377468,242252,502305,559146,537138,503500,520387,375155,250743,523470,555883,514162,518299,535368,368184,263606,547012,534822,539696,526904,532316,363041,258606,544232,540495,531773,517236,532116,360566,258130,568429,522009,538092,549082,532595,400785,248436,536500,517442,525082,535332,545534,366640,276408,529705,525741,577429,538242,519393,349762,239242,547829,525818,534288,531158,544794,347695,237371,536564,543109,538692,519429,544863,350139,247297,517798,556141,544971,544673,555782,411462,227731,522627,524914,521139,517503,530951,343983,263218,537620,545160,545859,547728,531382,401891,262345,506852,521743,509469,539629,537544,359168,293476,549812,553118,525244,524388,542305,371492,228746,539547,543169,539592,529745,534726,367068,262931,555172,563601,540561,538150,553688,382067,255149,560724,564290,569948,578574,533969,373593,263910,548105,539095,525240,552433,538159,376540,251438,533623,556667,555616,563266,590946,381539,274417,536572,533382,582535,540296,538615,377911,265873,542120,552643,579092,544854,535226,396335,276997,549452,533462,548057,560140,581240,364386,268384,573952,522340,580740,543407,569493,387841,289409,574221,524773,552174,568190,562849,393328,285484,577459,563783,536347,560296,575419,368137,283820,584669,571671,517714,548352,602421,378737,240301,592163,571653,590467,576645,579981,395424,286740,611624,589647,546502,581184,593215,410782,268380,594243,590410,618567,562275,566585,386062,267939,560609,528940,568677,582502,567990,424936,277025,598746,581373,591104,581922,600560,393584,285637,583833,572799,584674,615858,573355,400188,298867,597541,578413,537749,587097,540624,418295,280524,595443,563133,552092,582928,577929,385024,279117,625531,592656,596289,592769,603542,390051,242660,575063,592018,561676,575104,566277,418552,290129,588889,588295,577006,580904,557300,355425,279626,582635,597569,603604,603457,559672,386036,284823,619271,601246,594966,569191,560613,404730,257435,571084,573016,601873,568586,532968,399067,263668,574599,572208,568833,586723,547027,380770,286512,562026,544904,583405,590915,570839,355206,286158,542717,575958,555393,550533,562505,384337,262432,579321,561493,585501,573378,556498,371597,244571,572572,561358,526814,557789,551334,411942,242809,541411,584538,588487,552512,554186,394463,231371,532558,559182,590060,556063,564945,402107,305937,552706,561989,593015,535929,579043,364402,271077,556763,544376,543726,564917,576923,378446,269784,569064,542627,571511,572661,602791,373271,260117,571012,571674,548465,550523,566395,364703,260305,558194,573434,546061,524858,523439,356580,244421,552945,535221,543347,542001,547543,399819,277550,554942,546718,547083,559916,564176,361393,266569,519437,557493,566775,548986,584561,361480,269406,552901,551758,551477,555204,567767,399682,265547,567146,541344,566289,540312,571811,413810,263505,516039,544020,574309,562804,557674,393519,273934,574297,569287,579593,559895,569263,371469,255716,583152,557911,568022,556551,544591,377370,290719,564374,525975,551551,585654,551870,347241,298975,567586,554965,550016,574910,547481,398202,276615,561437,559955,554715,575679,543409,352100,278559,569531,567199,566206,554070,573154,380039,260652,555234,595152,531575,569838,533073,380250,262475,527023,569373,556592,527664,577924,407885,296178,570676,565670,587782,594123,585116,368989,275342,574300,536397,575475,606474,579052,411638,276162,567960,576034,556034,553870,592135,411584,257384,588132,570557,578173,580581,590024,391375,299420,579473,585190,560780,612009,583667,403833,249340,562798,598196,582397,545354,595907,384220,301908,577865,583204,600132,565197,563940,391863,293203,559279,553907,596626,572729,576667,365343,268797,584264,600558,571977,613609,574139,386947,307634,590387,577741,584820,610789,613038,386251,281882,590608,572624,588755,590101,609700,422147,278044,587577,602800,581847,602088,590868,386516,268333,617785,590792,621600,585241,599177,444920,267492,562702,617075,581380,595313,585928,409913,270077,593476,604388,579801,585238,591425,382022,279713,599897,591258,593604,598042,587390,418858,311854,591086,607366,595177,605590,626117,416386,257721,607551,620893,596263,617047,588474,382940,290573,570570,596418,622430,568141,578904,390930,287277,594551,624581,617042,609254,603322,415265,273756,615422,581936,615028,620971,604367,405516,295150,552033,605773,598658,599670,612482,407006,268779,597861,601334,602057,602768,617592,389419,290855,621548,570020,602448,589324,592850,391955,284586,630059,577122,578591,576194,627541,398794,286538,590852,581478,593366,638980,620679,391347,297401,582329,566078,613415,615610,613473,396945,282902,607826,601526,587968,566922,596166,422271,264661,604428,598981,605871,607714,580855,375364,275184,607077,582512,579690,560288,620806,415761,296542,606738,599848,585646,586772,582042,445355,292084,580690,596242,570898,613414,576353,407914,299930,593397,588218,586552,585166,576080,390596,306146,583318,571566,575911,603159,595704,406636,275824,593272,572357,578658,599335,597489,379344,264907,583821,611105,548985,586073,557743,384251,272557,573387,571267,580272,570862,554914,407382,290918,593573,552875,583980,590225,561041,393477,275588,609426,610679,549526,620078,561988,409315,293598,560241,585436,575109,586251,580644,412441,278015,573582,594982,586134,588631,564819,373944,266822,565375,589241,592419,573147,600071,414748,280466,561689,602424,574592,577767,569846,376296,251335,586401,562342,627696,557249,554370,400206,302396,576977,585662,544654,564542,557879,359605,278607,538246,553989,567431,562534,583512,397477,292157,589918,596649,577356,582687,586367,395326,270675,572481,564398,585633,577041,567544,382463,257434,596023,580917,565116,593736,570675,370774,296068,571735,574144,582029,600992,582152,375414,288754,574320,614919,583069,545360,589702,430111,307197,615589,567414,600546,573059,589442,376792,270436,575043,602124,600774,592183,564839,394622,269768,603553,609127,607389,576926,543530,371462,307743,584305,578709,619744,613676,592935,398165,282503,597445,621141,601481,607001,614898,384976,298791,591102,553701,560662,579899,606605,408535,290322,631843,577470,598947,604957,587633,408834,261226,625221,590032,636520,601799,620193,409189,289130,593878,606193,609933,591554,603118,401436,329952,604781,632927,603682,611763,585237,405870,295604,635687,612835,632919,620620,637723,414058,333774,602779,598319,591094,651605,626218,410884],"bus":[726704,467074,362609,742252,679155,693949,725927,716675,492051,329072,744524,742802,727655,751511,737505,475950,357663,707638,748560,728634,726161,715741,524120,347816,722761,724920,744856,741661,743173,508980,399929,726548,724677,718498,750402,762134,499155,335841,720469,753349,755811,751828,725651,508785,358298,746316,761070,747206,757606,744534,511886,370906,712089,737469,734502,731138,739477,540074,339121,767806,709793,739754,751001,760610,524286,376627,740879,738645,767951,745119,721508,484940,339793,761205,753618,765885,741498,754581,524634,353896,761685,737241,743975,743716,725950,522342,350885,752922,763339,762693,767608,750895,502827,359794,716173,721521,724313,731521,762296,492482,353389,782160,745750,769817,733048,749057,491519,354237,771987,715459,762970,758589,740227,480383,363101,741424,758103,753369,788025,747411,489225,365115,757150,782077,770406,759737,783924,484916,346600,730848,742478,720583,764653,745595,477835,337694,756761,768085,793351,813300,758079,487362,312366,754123,730096,738585,733996,744098,531361,361847,742882,723305,708960,734814,744036,545441,360284,765937,733025,717631,722154,727115,551897,338296,760553,721916,761946,749590,737342,502612,340851,749594,729432,712137,710644,742213,536629,357629,734772,743324,765422,741169,726955,524579,362377,768741,738639,707324,703817,769892,536515,347835,724112,764353,707507,711840,745341,488298,350537,726593,737286,760497,731201,743053,450322,348488,709385,700811,707998,719662,746861,464780,349210,715175,718330,747316,736815,754123,489213,332287,718974,728976,727272,699282,724885,496426,402146,763481,703195,715425,689338,708330,497307,372573,704695,706158,673129,716617,696654,477861,326170,717487,680747,687006,765994,690703,464729,385435,782606,692823,710405,725937,756377,466717,339346,735259,727673,709791,715088,687757,482990,338766,723074,705751,728351,740273,721436,496011,345851,718134,702312,725209,716174,764440,523176,353399,701875,694295,745086,724782,729692,450719,365719,729554,695285,709505,725853,721385,483456,343616,715268,724377,753608,664992,716477,494792,353152,714236,684028,730156,761212,689743,511170,340323,723012,701501,717617,753893,738433,531753,374517,736281,765335,736980,745897,721521,496787,334477,750945,703639,747166,726157,756522,513709,391210,748070,697830,731369,707490,722308,532469,366631,719668,713195,736675,709650,722114,508260,379570,751686,688363,745948,741321,749329,539242,310388,728697,755199,707903,775671,751809,524688,344904,763131,769245,751375,751922,753228,489508,355945,745476,757784,771865,727100,748158,543563,344576,734378,757438,772083,754276,783780,532291,381197,768283,807815,752606,713554,793436,505813,366769,788473,724916,733131,725937,744191,527938,377603,769214,732540,713282,765779,754681,530669,383124,769510,783654,772433,779507,752793,518794,373538,787675,761395,781953,765063,768746,543038,326788,744040,740355,722019,758826,790620,520400,376296,799215,804824,774450,806100,778692,509940,360045,745091,758443,770420,796282,816761,499447,382795,756875,790484,777425,740289,801246,517818,363283,758009,767375,791402,778037,789635,540132,404795,775434,750660,806798,776188,808155,541405,373396,791724,827097,829985,785928,788027,557203,358044,792091,784266,791806,766623,750036,488228,352258,775020,778681,827763,809481,763981,541543,367902,778841,789144,798650,777519,808335,508590,376846,841880,789559,816095,786484,797147,532049,372642,766879,793367,765033,798270,807357,540727,369624,792992,776043,803239,742183,774902,488024,342417,811691,801169,765430,747982,715591,518836,427813,789667,767542,789833,745005,772544,531786,371810,795675,785582,792421,762288,796895,564095,351403,756725,805338,771435,806219,765287,558812,374599,779749,808169,765460,752387,762893,535203,336159,785784,759570,796336,718070,753098,486538,351287,774820,765083,763106,764832,772462,499807,383851,781525,775070,778496,772427,810332,518430,360382,747950,741476,736466,743951,761611,526078,367122,745318,781633,777766,757660,746483,529222,369033,728028,758076,765025,739158,762822,483667,393257,785204,751901,765164,703866,731164,507839,339319,771503,799463,729377,736584,759938,548513,335158,759515,793874,717241,725176,743825,500543,379188,757849,713290,763491,739265,779834,497299,346697,763211,767939,760868,713789,762577,487663,365414,719061,760096,732433,721868,765705,515263,346421,781712,740034,750384,755550,735965,520072,348047,740476,779503,726632,696450,784987,565791,350891,707023,742847,743432,745610,725360,522702,371544,717222,765577,795457,754193,743107,507321,373914,712853,754693,742642,792047,747733,547878,336643,765039,759345,733406,756641,779635,505044,324419,753277,734059,746637,752636,717175,477839,373130,744048,699419,773412,762447,741065,485852,381949,765438,810510,767683,767320,755476,534437,378495,787794,749167,751443,750873,779207,551268,355962,753684,770355,758460,785238,715184,502120,350274,714993,745289,746808,762973,792342,517066,346340,768005,792813,748738,750657,783461,519854,384876,772340,788571,750860,773865,769997,500343,337911,791235,768937,754679,775565,803011,479346,341102,759438,812405,786995,798177,756732,507358,385622,784657,795967,780286,791053,788931,551571,395269,751368,738081,810074,814679,766608,495993,381418,811067,830641,802956,783922,772950,539557,374339,771751,839644,834331,820534,775763,560430,396619,807179,825403,812352,815114,813301,551322,344851,802472,788836,773351,838938,840402,575797,391151,833327,804285,808883,780761,813942,549133,358210,805223,804965,846629,827113,808044,555007,389042,804347,785326,806137,793362,782578,562310,397736,771664,808556,833436,835103,834631,553232,371441,788967,820625,821615,841813,837905,550551,363401,807283,819267,810220,802122,820562,543218,377528,822295,806733,821073,821832,790865,544317,423374,790655,769736,775415,817083,817181,552668,418679,757831,825373,851036,791888,808350,538796,372340,809506,848066,857055,809205,858464,556004,430475,814327,819191,824270,886079,834780,539288,412925,807775,804842,835480,816043,821349,554559,398569,824117,771991,829099,792655,782347,552161,392423,798242,831578,783558,803918,799783,551424,395988,789785,827652,812859,769600,767879,551011,384152,807901,809288,814589,830195,784618,524183,364018,814542,835276,798095,752242,769482,530201,374775,797042,806555,798525,828144,789859,528022,396489,769953,811975,805321,799482,837328,531702,430144,796400,772921,802208,776647,783439,552484,395879,785250,820313,823708,829495,809197,572094,341115,789521,777097,798451,782915,791491,581877,377612,803238,788691,795135,793271,802674,564527,416481,798653,804493,765889,788962,811272,556441,383844,809177,800177,815494,795164,780687,543385,313744,796103,707145,749229,796824,797134,509163,361676,816041,775003,834764,785151,793948,569205,379464,762287,781725,783161,753732,777945,516381,396284,783822,776681,780414,787512,796033,509991,352542,806385,772897,750690,791524,791860,497798,380168,797608,789596,795203,750353,788485,524534,364322,800261,813637,820560,810007,778673,538907,391807,783813,784058,799346,779969,765286,522230,389050,781612,789118,796469,773583,798576,540132,348280,814042,771433,746184,759759,760448,533642,369938,776028,797262,791303,790983,793258,546988,330275,776903,737196,786201,785559,808924,560737,381964,775737,797706,775712,787597,809629,523738,396238,803797,768221,810990,805278,792502,520848,360767,779517,803656,771074,802108,765554,534932,383373,847866,764182,827283,798615,804789,544001,392155,793664,829477,787892,823294,784664,542198,360302,810238,832490,799469,797315,777605,540730,350444,783500,809064,833587,866867,792659,579700,392515,803745,817097,809450,811027,800127,519786,354906,825025,805083,798573,812393,830213,556974,376173,841261,849545,826203,837263,843685,580341,405862,831081,829866,794809,834881,790151,540453,422760,839997,854742,816549,797680,818242,562586,397512,849965,817569,833752,804744,836885,562741,380914,823224,824832,823408,868785,828111,559533,352826,811963,826292,817432,863354,829760,595340,401792,835474,833115,835560,873692,785245,524901,389837,837757,852996,848592,830096,861328,593362,407062,861129,846284,828263,856290,843689,572294,436502,788248,811269,816627,835028,837689,540456,383356,825124,898370,884181,835714,836996,549460,363822,843048,823861,844133,810975,829588,578901,414460,856008,817915,865905,829625,861273,576041,376552,840710,855795,861325,844814,881683,598836,401441,864647,890726,891344,821221,827870,609487,383885,819163,837549,857470,845945,833851,561890,391404,828668,898150,854430,867316,836964,572300,391119,789094,817005,807370,797585,820652,604982,405424,874913,855406,863419,826215,857388,591095,393152,857614,857564,832815,819996,818432,576003,412333,826375,844161,855888,856692,876984,601054,382291,879107,830120,864517,842750,831907,531901,399619,805806,861099,872889,821686,845557,554293,388555,855019,836816,875616,826413,858683,570875,418807,825873,834288,832502,816313,848934,581445,413228,867159,864888,824410,840521,818249,566017,385818,866570,838583,825438,856147,781787,519542,415356,829833,833668,798634,826960,871207,580349,400430,816453,817096,778600,830778,843380,525963,381028,798336,802241,824337,776987,836045,575695,388994,767034,799387,848135,759602,812782,531736,411233,804727,828192,831475,859166,814042,564683,359968,843939,800775,804932,816546,782424,560310,413140,822599,780992,813022,831875,774045,530675,410483,820768,823722,855408,824653,828670,613194,385978,796238,823081,823211,801857,790629,603824,397506,796965,833151,810531,807308,825187,524262,397868,854783,822928,804377,801486,803611,547010,381762,832830,774566,831694,804417,821111,527960,419439,840410,834194,779844,831501,822268,517842,389985,821725,826068,817872,820523,846688,580783,327930,807784,811327,776591,817405,843009,530803,399063,796039,801637,849160,804966,827323,514674,433457,831210,814216,831179,787794,845125,550074,388979,809229,807595,835983,826667,835719,558582,405891,813230,871865,788688,851301,854037,541798,444912,847025,846894,826554,821573,822164,571084,428085,832044,808441,847071,849645,844232,580994,392795,810765,812568,796157,837822,831249,557144,335318,807090,859677,820887,843935,805903,600809,398830,844380,889671,872372,832774,826978,564405,414923,839252,833387,874876,840603,894225,576020,444719,853052,866896,830289,827968,857384,598245,408074,820527,819420,818465,811491,853303,603708,408627,802703,848746,849869,900069,822405,572781,448152,865862,868851,859472,864701,875037,565913,431588,829170,867076,864256,847234,860759,572273,390268,854852,838793,870628,838666,880069,562097]}</script>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab sliding window: chuỗi thật + cửa sổ trượt + readout ══ */
+(() => {
+  const DATA = JSON.parse(document.getElementById("lesson-data").textContent);
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  /* Trạng thái control */
+  function state() {
+    const seq = parseInt($("seqSlider").value, 10);
+    const maxStart = Math.max(0, DATA.n - seq - 1);
+    if (parseInt($("startSlider").value, 10) > maxStart) $("startSlider").value = String(maxStart);
+    const start = Math.min(parseInt($("startSlider").value, 10), maxStart);
+    return { series: $("seriesSelect").value, seq, start, view: $("viewSelect").value, maxStart };
+  }
+
+  /* Δ₇ weekly differencing (7 dòng đầu = NaN, vẽ bắt đầu từ 7) */
+  function weeklyDiff(arr) {
+    const out = new Array(arr.length).fill(null);
+    for (let i = 7; i < arr.length; i++) out[i] = arr[i] - arr[i - 7];
+    return out;
+  }
+
+  function fmt(v) {
+    return Number(v).toLocaleString("en-US");
+  }
+
+  /* ── Vẽ line chart + vùng window ── */
+  function draw() {
+    const s = state();
+    const c = $("labCanvas"), ctx = c.getContext("2d");
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = c.clientWidth || 880;
+    const cssH = Math.round(cssW * 420 / 880);
+    c.width = Math.round(cssW * dpr);
+    c.height = Math.round(cssH * dpr);
+    c.style.height = cssH + "px";
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const W = cssW, H = cssH, padL = 62, padR = 14, padT = 26, padB = 34;
+    ctx.clearRect(0, 0, W, H);
+
+    const raw = s.series === "rail" ? DATA.rail : DATA.bus;
+    const isDiff = s.view === "diff";
+    const values = isDiff ? weeklyDiff(raw) : raw;
+
+    /* cửa sổ hiển thị */
+    let i0 = 0, i1 = DATA.n - 1;
+    if (s.view === "last365") i0 = Math.max(0, DATA.n - 365);
+    const pts = [];
+    for (let i = i0; i <= i1; i++) if (values[i] !== null) pts.push([i, values[i]]);
+    let ymin = Infinity, ymax = -Infinity;
+    pts.forEach(p => { if (p[1] < ymin) ymin = p[1]; if (p[1] > ymax) ymax = p[1]; });
+    /* vùng window (có thể nằm ngoài khung vẽ) */
+    const wStart = s.start, wEnd = s.start + s.seq;
+    if (!isDiff) {
+      const v0 = raw[wStart], v1 = raw[wEnd];
+      if (v0 < ymin) ymin = v0;
+      if (v0 > ymax) ymax = v0;
+      if (v1 < ymin) ymin = v1;
+      if (v1 > ymax) ymax = v1;
+    }
+    const padV = (ymax - ymin) * 0.08 || 1;
+    ymin -= padV; ymax += padV;
+
+    const X = i => padL + (i - i0) / Math.max(1, (i1 - i0)) * (W - padL - padR);
+    const Y = v => H - padB - (v - ymin) / (ymax - ymin) * (H - padT - padB);
+
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const c1 = cssVar("--c1") || "#ff7f0e";
+    const success = cssVar("--success") || "#24734d";
+
+    /* lưới + trục */
+    ctx.strokeStyle = lineCol; ctx.lineWidth = 1;
+    ctx.fillStyle = mutedCol; ctx.font = "11px ui-monospace, monospace"; ctx.textAlign = "right";
+    for (let j = 0; j <= 4; j++) {
+      const v = ymin + (ymax - ymin) * j / 4;
+      const y = Y(v);
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+      ctx.fillText(isDiff ? fmt(Math.round(v)) : fmt(Math.round(v / 1000)) + "k", padL - 6, y + 4);
+    }
+    ctx.strokeStyle = mutedCol; ctx.lineWidth = 1.5; ctx.textAlign = "center";
+    ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, H - padB); ctx.lineTo(W - padR, H - padB); ctx.stroke();
+
+    /* nhãn trục x: mốc thời gian */
+    const t0 = DATA.start; /* yyyy-mm-dd */
+    function dateAt(i) {
+      const d = new Date(t0 + "T00:00:00Z");
+      d.setUTCDate(d.getUTCDate() + i);
+      return d.toISOString().slice(0, 10);
+    }
+    for (let j = 0; j <= 4; j++) {
+      const i = Math.round(i0 + (i1 - i0) * j / 4);
+      ctx.fillText(dateAt(i).slice(0, 7), X(i), H - padB + 16);
+    }
+
+    /* vùng window (chỉ khi vẽ chuỗi thô) */
+    if (!isDiff) {
+      const xa = X(Math.max(wStart, i0)), xb = X(Math.min(wEnd, i1));
+      if (xb > padL && xa < W - padR) {
+        ctx.fillStyle = "rgba(255,127,14,0.16)";
+        ctx.fillRect(Math.max(xa, padL), padT, Math.max(0, Math.min(xb, W - padR) - Math.max(xa, padL)), H - padT - padB);
+        ctx.strokeStyle = c1; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+        if (wStart >= i0 && wStart <= i1) { ctx.beginPath(); ctx.moveTo(X(wStart), padT); ctx.lineTo(X(wStart), H - padB); ctx.stroke(); }
+        if (wEnd >= i0 && wEnd <= i1) { ctx.beginPath(); ctx.moveTo(X(wEnd), padT); ctx.lineTo(X(wEnd), H - padB); ctx.stroke(); }
+        ctx.setLineDash([]);
+      }
+    }
+
+    /* đường dữ liệu */
+    ctx.strokeStyle = isDiff ? c1 : c0;
+    ctx.lineWidth = isDiff ? 1.6 : 1.4;
+    ctx.globalAlpha = 0.95;
+    ctx.beginPath();
+    let started = false;
+    pts.forEach(p => {
+      const x = X(p[0]), y = Y(p[1]);
+      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    /* target point */
+    if (!isDiff && wEnd <= i1 && wEnd >= i0) {
+      const tv = raw[wEnd];
+      ctx.fillStyle = success;
+      ctx.beginPath(); ctx.arc(X(wEnd), Y(tv), 5, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = cssVar("--surface") || "#fff"; ctx.lineWidth = 2; ctx.stroke();
+    }
+
+    /* tiêu đề nhỏ */
+    ctx.fillStyle = mutedCol; ctx.font = "bold 12px system-ui"; ctx.textAlign = "left";
+    const title = (isDiff ? "Δ₇ " : "") + s.series + " · " +
+      (s.view === "last365" ? "365 ngày cuối" : (DATA.n) + " ngày") +
+      (isDiff ? "" : " · window [" + wStart + ", " + wEnd + ")");
+    ctx.fillText(title, padL, 16);
+  }
+
+  /* ── Readout: make_windows() song song ── */
+  function update() {
+    const s = state();
+    const raw = s.series === "rail" ? DATA.rail : DATA.bus;
+    const N = DATA.n - s.seq - 1 + 1; /* horizon = 1 */
+    const first5 = raw.slice(s.start, s.start + Math.min(5, s.seq));
+    const target = raw[s.start + s.seq];
+    const dateAt = i => {
+      const d = new Date(DATA.start + "T00:00:00Z");
+      d.setUTCDate(d.getUTCDate() + i);
+      return d.toISOString().slice(0, 10);
+    };
+
+    $("seriesLabel").textContent = s.series === "rail" ? "rail (mặc định script)" : "bus";
+    $("seqLabel").textContent = String(s.seq);
+    $("startLabel").textContent = String(s.start);
+    $("viewLabel").textContent = s.view === "full" ? "Toàn bộ 1500 ngày"
+      : s.view === "last365" ? "365 ngày cuối" : "Weekly diff Δ₇";
+
+    $("valN").textContent = String(N);
+    $("valX").textContent = "(" + N + ", " + s.seq + ", 1)";
+    $("valY").textContent = "(" + N + ", 1, 1)";
+    $("valRange").textContent = dateAt(s.start) + " → " + dateAt(s.start + s.seq - 1);
+    $("valFirst5").textContent = "[" + first5.map(fmt).join(", ") + "]";
+    $("valTarget").textContent = fmt(target) + "  (" + dateAt(s.start + s.seq) + ")";
+
+    const isDefault = s.series === "rail" && s.seq === 56 && s.start === 0;
+    $("interpret").textContent = isDefault
+      ? "Đây đúng là cấu hình script in ra terminal: window 56 ngày đầu của rail, target là điểm thứ 56."
+      : "Cấu hình tùy biến — N = T − L − H + 1 = " + DATA.n + " − " + s.seq + " − 1 + 1 = " + N + ". Kéo về rail · 56 · start 0 để khớp terminal.";
+
+    const badge = $("matchBadge");
+    if (isDefault) {
+      const okFirst = first5.join(",") === "500373,336432,267681,516719,507873" && target === 515697;
+      badge.textContent = okFirst
+        ? "✓ Khớp output terminal: X (1444, 56, 1) · first5 = 500373…507873 · target = 515697.0"
+        : "⚠ Khác terminal — kiểm tra lại dữ liệu";
+      badge.style.color = okFirst ? "var(--success)" : "var(--danger-ink)";
+    } else {
+      badge.textContent = "○ Control khác mặc định — số terminal chỉ đúng ở rail · L=56 · start=0";
+      badge.style.color = "var(--muted)";
+    }
+
+    draw();
+  }
+
+  ["seriesSelect", "seqSlider", "startSlider", "viewSelect"].forEach(id => {
+    $(id).addEventListener("input", update);
+    $(id).addEventListener("change", update);
+  });
+  window.addEventListener("resize", draw);
+  update();
+})();
+
+/* ── Bảng 1: toggle raw ↔ weekly diff (5 dòng cuối, số thật) ── */
+(() => {
+  const RAW = [
+    ["2020-02-04", "838793", "598319", "Thứ Ba — weekday"],
+    ["2020-02-05", "870628", "591094", "Thứ Tư — weekday"],
+    ["2020-02-06", "838666", "651605", "Thứ Năm — weekday cao"],
+    ["2020-02-07", "880069", "626218", "Thứ Sáu — weekday"],
+    ["2020-02-08", "562097", "410884", "Thứ Bảy — day_type A, sụt rõ"]
+  ];
+  const DIFF = [
+    ["2020-02-04", "-28283.0", "-14516.0", "y_t − y_t−7"],
+    ["2020-02-05", "6372.0", "-41825.0", "y_t − y_t−7"],
+    ["2020-02-06", "-8568.0", "30985.0", "y_t − y_t−7"],
+    ["2020-02-07", "19310.0", "-11505.0", "y_t − y_t−7"],
+    ["2020-02-08", "-10176.0", "-3174.0", "y_t − y_t−7 — quanh 0"]
+  ];
+  const tb = document.getElementById("diff-tbody");
+  const btnRaw = document.getElementById("btnRaw");
+  const btnDiff = document.getElementById("btnDiff");
+  function render(rows, mode) {
+    tb.innerHTML = "";
+    rows.forEach(r => {
+      const tr = document.createElement("tr");
+      const hi = mode === "diff" && Math.abs(parseFloat(r[1])) > 15000;
+      tr.innerHTML =
+        `<td class="mono">${r[0]}</td>` +
+        `<td class="num">${r[1]}</td>` +
+        `<td class="num">${r[2]}</td>` +
+        `<td class="muted">${hi ? "<span class='good'>" + r[3] + "</span>" : r[3]}</td>`;
+      tb.appendChild(tr);
+    });
+    btnRaw.setAttribute("aria-pressed", String(mode === "raw"));
+    btnDiff.setAttribute("aria-pressed", String(mode === "diff"));
+  }
+  btnRaw.addEventListener("click", () => render(RAW, "raw"));
+  btnDiff.addEventListener("click", () => render(DIFF, "diff"));
+  render(RAW, "raw");
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn[data-answer]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l153-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l153-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+
+</body>
+</html>

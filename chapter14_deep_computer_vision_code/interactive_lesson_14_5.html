@@ -1,0 +1,1816 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>14.5 Architecture Building Blocks — Inception · Residual · SE · Dense · Separable</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='1' y='3' width='5' height='10' rx='1' fill='%231f77b4'/><rect x='7' y='3' width='3' height='10' rx='1' fill='%23ff7f0e'/><rect x='11' y='5' width='4' height='6' rx='1' fill='%232ca02c'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 14.5 Architecture Building Blocks: các khối kiến trúc CNN — Inception module, ResidualUnit residual connection, squeeze-excitation channel attention, dense connectivity block, depthwise separable convolution, đếm tham số SeparableConv2D vs Conv2D bằng count_params, batch normalization, global average pooling, bài xây dựng khối kiến trúc mạng nơ-ron tích chập chương 14. Hay còn gọi là bài kiến trúc building blocks, bài inception residual SE dense separable, lesson 14.5.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 9.3 + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Block lab": select block {inception, residual,
+   se, dense, separable} + slider input channels C + select spatial
+   size → canvas sơ đồ nhánh, readout output shape/params, bảng so
+   sánh 5 khối (params ratio vs Conv2D cùng output channels);
+   frame First Principles + Socratic 9 tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+</head>
+<body>
+
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 14.5</span>
+    <span class="name">Architecture Building Blocks</span>
+    <span class="file mono">04_architecture_building_blocks.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 14 · Deep Computer Vision phần 5</span>
+    <h1>Architecture Building Blocks</h1>
+    <p class="lead">
+      Năm khối kiến trúc — <strong>Inception, residual,
+      squeeze-excitation, dense-connectivity, separable-convolution</strong>
+      — giải năm vấn đề khác nhau của CNN: đa scale, huấn luyện sâu,
+      trọng số kênh, tái sử dụng feature và giảm tham số. Bài này dựng
+      cả 5 bằng TensorFlow trên cùng tensor <code>(64, 64, 128)</code>,
+      rồi tự kiểm chứng bằng <code>shape</code> và <code>count_params()</code>.
+    </p>
+    <ul class="chips">
+      <li>Inception module</li>
+      <li>ResidualUnit</li>
+      <li>Squeeze-and-Excitation</li>
+      <li>Dense connectivity</li>
+      <li>SeparableConv2D</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao CNN cần "khối kiến trúc" thay vì stack conv thuần?</h2>
+    <p class="intro prose">
+      Học theo Chapter 14 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần CNN architectures — code giảng dạy trong
+      <code>04_architecture_building_blocks.py</code>.
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> trước đây mình đúc một khối bê tông to; giờ mình lắp Lego — mỗi viên một việc: một viên lo đa quy mô (1×1/3×3/5×5), một viên lo đường tắt (skip), một viên lo trọng số kênh (SE).</p>
+<p><strong>Bài này học gì:</strong> 5 khối chuẩn của CNN hiện đại — mỗi khối là một hàm/layer ghép, kèm cách tự kiểm chứng output shape và số tham số.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được từng khối gỡ nút thắt nào, tự chạy script, và chọn đúng khối khi thiết kế mạng.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+block = khối (đơn vị kiến trúc lặp lại) ·
+branch = nhánh (đường xử lý song song trong khối) ·
+skip connection = đường nối tắt mang input thẳng tới output ·
+channels = kênh (số feature map) ·
+parameter = tham số (trọng số + bias).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Stack Conv2D liên tiếp là cách trực quan nhất, nhưng ba nút thắt thật: (1) mạng sâu → gradient khó đi qua lớp đầu, khó huấn luyện; (2) mỗi conv trộn luôn cả không gian lẫn kênh → tham số phình nhanh (Conv2D 3×3, 128 → 64 kênh = <strong>73,792 tham số</strong> chỉ cho một lớp); (3) receptive field cố định 3×3 — mô hình "mù" với vật thể quá lớn hoặc quá nhỏ.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Inception, ResNet, SENet, DenseNet, Xception/MobileNet đều ghép từ các khối trong bài này. Hiểu khối → đọc được paper/kiến trúc thật, tự lắp mạng theo mục tiêu (độ sâu, chi phí, bộ nhớ) và tự kiểm chứng bằng <code>shape</code> + <code>count_params()</code> thay vì tin số liệu quảng cáo.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Mỗi mạng thiết kế một lần theo cảm tính (LeNet-5, VGG stack thuần) — kiến trúc gắn với từng bài toán, không tái sử dụng; tham số và gradient khó kiểm soát khi tăng chiều sâu.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Stack thuần</em>: tham số tăng theo bình phương số kênh, gradient suy giảm khi sâu, không có cơ chế tái sử dụng feature hay giảm chi phí. <em>Các khối chuẩn</em> (Inception, residual, SE, dense, separable) sinh ra để gỡ từng nút thắt đó — và lab 04 cho bạn code của cả 5 để tự đo.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Inception — 4 nhánh song song, concat theo kênh</h3>
+    <div class="fx">
+      <span class="lbl">Nhánh cùng input, output concatenate — mỗi nhánh một "mắt xích" receptive field</span>
+      y = concat[ conv1×1, conv1×1→3×3, conv1×1→5×5, maxpool3×3→conv1×1 ]
+    </div>
+    <ul class="vars">
+      <li>Trong bài: <code>inception_module(inputs, (32, 48, 64, 8, 16, 16))</code> — <code>f1, f3_reduce, f3, f5_reduce, f5, pool_proj</code></li>
+      <li><strong>1×1 trước conv lớn = bottleneck</strong>: giảm kênh trước khi tính conv 3×3/5×5 → giảm mạnh tham số</li>
+      <li>Output channels = 32 + 64 + 16 + 16 = <strong>128</strong> — cùng chiều kênh với input, spatial giữ nguyên nhờ <code>padding='same'</code></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Residual — identity skip, gradient đi thẳng khi mạng sâu</h3>
+    <div class="fx">
+      <span class="lbl">F(x) = 2×Conv3×3 + BatchNorm; skip mang x thẳng tới điểm cộng</span>
+      y = relu( F(x) + x )
+    </div>
+    <ul class="vars">
+      <li><code>ResidualUnit(filters, strides=1)</code>: main path = Conv3×3 → BN → ReLU → Conv3×3 → BN (dùng <code>use_bias=False</code> + <code>he_normal</code>)</li>
+      <li>Trong bài: <code>ResidualUnit(128)</code> trên input 128 kênh, strides=1 → <strong>skip rỗng (identity thuần)</strong>; nếu <code>strides≠1</code> hoặc <code>in_channels≠filters</code> thì skip tự bật <code>Conv1×1 + BatchNorm</code></li>
+      <li>Output: <code>(None, 64, 64, 128)</code> — cùng shape với input</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Squeeze-and-Excitation — attention theo kênh</h3>
+    <div class="fx">
+      <span class="lbl">Nén không gian (squeeze) rồi học trọng số kênh (excitation), nhân lại vào input</span>
+      z = sigmoid( FC2( ReLU( FC1( GAP(x) ) ) ) ) &nbsp;·&nbsp; y = x ⊙ z
+    </div>
+    <ul class="vars">
+      <li><code>ratio=16</code> (mặc định trong bài): bottleneck <code>C → C/16 → C</code>; với C=128 → <strong>128 → 8 → 128</strong></li>
+      <li>GlobalAveragePooling2D nén <code>(H, W, C)</code> → <code>(C,)</code>; hai Dense học "kênh nào quan trọng", sigmoid scale từng kênh</li>
+      <li>Params chỉ <strong>2,184</strong> (tại C=128) — gần như miễn phí; shape không đổi: <code>(None, 64, 64, 128)</code></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Dense connectivity — mỗi layer thấy mọi feature trước</h3>
+    <div class="fx">
+      <span class="lbl">Không chỉ layer trước — feature map được concat toàn bộ, tăng kênh theo tuyến tính</span>
+      x<sub>l</sub> = concat[ x<sub>l−1</sub>, conv3×3(x<sub>l−1</sub>) ]
+    </div>
+    <ul class="vars">
+      <li>Trong bài: <code>dense_connectivity_block(inputs, filters=32, layers=3)</code></li>
+      <li>Kênh: 128 → 160 → 192 → <strong>224</strong> — output <code>(None, 64, 64, 224)</code> (input + 3 × 32)</li>
+      <li><strong>Feature reuse</strong>: layer cuối nhìn thấy feature của mọi layer trước → học lại ít hơn, dữ liệu nhỏ vẫn tận dụng được</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Separable convolution — tách trộn không gian và trộn kênh</h3>
+    <div class="fx">
+      <span class="lbl">Depthwise 3×3 xử lý từng kênh riêng → pointwise 1×1 trộn giữa các kênh</span>
+      params<sub>sep</sub> = k²·C + C·F + F &nbsp;&nbsp;vs&nbsp;&nbsp; params<sub>conv</sub> = k²·C·F + F
+    </div>
+    <ul class="vars">
+      <li>Với C=128, F=64, k=3 (đúng setup trong bài): <strong>SeparableConv2D = 9,408</strong> vs <strong>Conv2D = 73,792</strong> → tiết kiệm <strong>7.84×</strong>, cùng output <code>(None, 64, 64, 64)</code></li>
+      <li>Depthwise chỉ 3×3×128 = 1,152 (trọng số không gian), pointwise 128×64 = 8,192 (trộn kênh) + 64 bias</li>
+      <li>Lab 06 (<code>06_compare_separable_convolutions.py</code>) đo trực tiếp bằng <code>count_params()</code> với Conv2D(256)</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> trong Keras mọi khối chỉ là hàm/layer ghép —
+      <code>inception_module()</code> là hàm trả tensor,
+      <code>ResidualUnit</code> là <code>tf.keras.layers.Layer</code> con.
+      Kiểm chứng nhanh sau mỗi thay đổi: <code>print(tensor.shape)</code> và
+      <code>tf.keras.Model(inputs, out).count_params()</code> — đừng tin
+      "cảm giác" về kiến trúc.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — script chỉ
+      <strong>dựng 5 khối trên tensor ngẫu nhiên</strong> shape
+      <code>(64, 64, 128)</code>, không huấn luyện, không tải dữ liệu.
+      Mọi số trong trang này suy đúng từ code của script.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter14_deep_computer_vision_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 04_architecture_building_blocks.py   <span class="dim"># chỉ build model — không train</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>04_architecture_building_blocks.py</code><span>5 khối — nội dung chính bài này</span></li>
+      <li><code>chapter14_blocks.py</code><span>ResidualUnit tái sử dụng cho Lab 05</span></li>
+      <li><code>05_resnet34_from_scratch.py</code><span>Xếp ResidualUnit thành ResNet-34</span></li>
+      <li><code>06_compare_separable_convolutions.py</code><span>Conv2D vs SeparableConv2D bằng count_params()</span></li>
+      <li><code>07_transfer_learning_xception_flowers.py</code><span>Xception — depthwise separable thật</span></li>
+      <li><code>requirements.txt</code><span>tensorflow&gt;=2.16, numpy, matplotlib, …</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Inception — 4 nhánh, 1 tensor output</h3>
+    <div class="snippet">
+      <header>04_architecture_building_blocks.py · inception_module() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">inception_module</span>(inputs, filters):
+    f1, f3_reduce, f3, f5_reduce, f5, pool_proj = filters
+    branch1 = tf.keras.layers.Conv2D(f1, <span class="tok-n">1</span>, activation=<span class="tok-s">'relu'</span>, padding=<span class="tok-s">'same'</span>)(inputs)
+    branch2 = tf.keras.layers.Conv2D(f3_reduce, <span class="tok-n">1</span>, activation=<span class="tok-s">'relu'</span>, padding=<span class="tok-s">'same'</span>)(inputs)
+    branch2 = tf.keras.layers.Conv2D(f3, <span class="tok-n">3</span>, activation=<span class="tok-s">'relu'</span>, padding=<span class="tok-s">'same'</span>)(branch2)
+    branch3 = tf.keras.layers.Conv2D(f5_reduce, <span class="tok-n">1</span>, activation=<span class="tok-s">'relu'</span>, padding=<span class="tok-s">'same'</span>)(inputs)
+    branch3 = tf.keras.layers.Conv2D(f5, <span class="tok-n">5</span>, activation=<span class="tok-s">'relu'</span>, padding=<span class="tok-s">'same'</span>)(branch3)
+    branch4 = tf.keras.layers.MaxPool2D(<span class="tok-n">3</span>, strides=<span class="tok-n">1</span>, padding=<span class="tok-s">'same'</span>)(inputs)
+    branch4 = tf.keras.layers.Conv2D(pool_proj, <span class="tok-n">1</span>, activation=<span class="tok-s">'relu'</span>, padding=<span class="tok-s">'same'</span>)(branch4)
+    <span class="tok-k">return</span> tf.keras.layers.Concatenate()([branch1, branch2, branch3, branch4])</pre>
+      <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+        Mọi nhánh cùng <code>padding='same'</code> → cùng spatial size
+        (64×64) nên <code>Concatenate()</code> hợp lệ; output channels
+        32+64+16+16 = 128.
+      </p>
+    </div>
+
+    <h3 style="margin-top:26px">ResidualUnit — skip tự bật khi shape lệch</h3>
+    <div class="snippet">
+      <header>04_architecture_building_blocks.py · ResidualUnit (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">build</span>(self, input_shape):
+    in_channels = <span class="tok-k">int</span>(input_shape[-<span class="tok-n">1</span>])
+    <span class="tok-k">if</span> self.strides != <span class="tok-n">1</span> <span class="tok-k">or</span> in_channels != self.filters:
+        self.skip = [
+            tf.keras.layers.Conv2D(self.filters, <span class="tok-n">1</span>, strides=self.strides,
+                                   padding=<span class="tok-s">'same'</span>, use_bias=<span class="tok-k">False</span>),
+            tf.keras.layers.BatchNormalization(),
+        ]
+    <span class="tok-k">super</span>().build(input_shape)
+
+<span class="tok-k">def</span> <span class="tok-n">call</span>(self, inputs, training=<span class="tok-k">None</span>):
+    x = inputs
+    <span class="tok-k">for</span> layer <span class="tok-k">in</span> self.main:
+        <span class="tok-k">if</span> isinstance(layer, tf.keras.layers.BatchNormalization):
+            x = layer(x, training=training)
+        <span class="tok-k">else</span>:
+            x = layer(x)
+    skip = inputs
+    <span class="tok-k">for</span> layer <span class="tok-k">in</span> self.skip:
+        ... <span class="tok-c"># projection nếu có</span>
+    <span class="tok-k">return</span> tf.nn.relu(x + skip)</pre>
+    </div>
+
+    <h3 style="margin-top:26px">So sánh SeparableConv2D với Conv2D</h3>
+    <div class="snippet">
+      <header>04_architecture_building_blocks.py · main() (trích)</header>
+<pre>inputs = tf.keras.Input((<span class="tok-n">64</span>, <span class="tok-n">64</span>, <span class="tok-n">128</span>))
+inc = inception_module(inputs, (<span class="tok-n">32</span>, <span class="tok-n">48</span>, <span class="tok-n">64</span>, <span class="tok-n">8</span>, <span class="tok-n">16</span>, <span class="tok-n">16</span>))
+print(<span class="tok-s">'Inception output:'</span>, inc.shape)
+res = ResidualUnit(<span class="tok-n">128</span>)(inputs)
+print(<span class="tok-s">'Residual output:'</span>, res.shape)
+se = squeeze_excitation(inputs)
+print(<span class="tok-s">'Squeeze-and-Excitation output:'</span>, se.shape)
+dense = dense_connectivity_block(inputs)
+print(<span class="tok-s">'Dense-connectivity output:'</span>, dense.shape)
+sep = tf.keras.layers.SeparableConv2D(<span class="tok-n">64</span>, <span class="tok-n">3</span>, padding=<span class="tok-s">'same'</span>, activation=<span class="tok-s">'relu'</span>)(inputs)
+reg = tf.keras.layers.Conv2D(<span class="tok-n">64</span>, <span class="tok-n">3</span>, padding=<span class="tok-s">'same'</span>, activation=<span class="tok-s">'relu'</span>)(inputs)
+print(<span class="tok-s">'SeparableConv2D output:'</span>, sep.shape, <span class="tok-s">'params:'</span>, tf.keras.Model(inputs, sep).count_params())
+print(<span class="tok-s">'Conv2D output:        '</span>, reg.shape, <span class="tok-s">'params:'</span>, tf.keras.Model(inputs, reg).count_params())</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 04_architecture_building_blocks.py · expected output (from script docs)</header>
+<pre>Inception output: (None, 64, 64, 128)
+Residual output: (None, 64, 64, 128)
+Squeeze-and-Excitation output: (None, 64, 64, 128)
+Dense-connectivity output: (None, 64, 64, 224)
+SeparableConv2D output: (None, 64, 64, 64) params: 9408
+Conv2D output:         (None, 64, 64, 64) params: 73792</pre>
+      <p class="muted" style="font-size:0.8rem;padding:0 18px 14px;color:#7d8797">
+        Chưa chạy live trong trang này (script cần TensorFlow) — đây là
+        <strong>expected output</strong>, suy đúng từ đồ thị mô hình trong
+        script: shape theo quy luật <code>padding='same'</code>, params theo
+        công thức Keras. Chạy thật để verify:
+        <code>python 04_architecture_building_blocks.py</code>.
+      </p>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Block lab — đổi khối, kéo kênh, đọc shape &amp; params</h2>
+    <p class="intro prose">
+      Lab tính <strong>live</strong> theo đúng công thức Keras
+      (không có số bịa): chọn 1 trong 5 khối, kéo slider số kênh input
+      <code>C</code>, chọn spatial size — canvas vẽ sơ đồ nhánh, readout
+      cho output shape + params, bảng so sánh 5 khối với
+      <code>Conv2D(out, 3)</code> cùng output channels làm baseline.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ sơ đồ khối — hãy bật JavaScript.</p></noscript>
+        <canvas id="blockCanvas" width="800" height="420" aria-label="Sơ đồ kiến trúc khối đang chọn"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Input / path chính</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Thành phần học tham số</span>
+        <span><i class="sw-dot" style="background:var(--success)"></i>Output</span>
+        <span class="mono" id="canvasNote">Chọn khối ở dưới</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="blockSelect">Building block</label>
+            <span class="c-value" id="blockLabel">Inception module</span>
+          </div>
+          <select id="blockSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="inception" selected>Inception module (4 nhánh)</option>
+            <option value="residual">ResidualUnit (skip connection)</option>
+            <option value="se">Squeeze-and-Excitation (ratio=16)</option>
+            <option value="dense">Dense connectivity (3 layer × 32)</option>
+            <option value="separable">SeparableConv2D vs Conv2D</option>
+          </select>
+          <div class="slider-row" style="margin-top:14px">
+            <label for="chSlider" style="font-weight:600;font-size:0.9rem">Input channels C</label>
+            <input type="range" id="chSlider" min="32" max="256" step="32" value="128">
+            <span class="c-value mono" id="chLabel">128</span>
+          </div>
+          <div class="slider-row" style="margin-top:10px">
+            <label for="spatialSelect" style="font-weight:600;font-size:0.9rem">Spatial (H×W)</label>
+            <select id="spatialSelect" style="padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.85rem">
+              <option value="32">32 × 32</option>
+              <option value="64" selected>64 × 64</option>
+              <option value="128">128 × 128</option>
+            </select>
+          </div>
+          <p class="ctrl-note" id="ctrlNote">
+            Mặc định đúng setup của script: <code>Input((64, 64, 128))</code>.
+            Kéo <strong>C</strong> để thấy params thay đổi thế nào —
+            separable gần như phẳng, conv/residual nhảy theo bình phương kênh.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Khối hiện tại</h3>
+          <dl>
+            <dt>Output shape</dt><dd id="valShape">—</dd>
+            <dt>Params (khối)</dt><dd id="valParams">—</dd>
+            <dt>Baseline Conv2D</dt><dd id="valBaseline">—</dd>
+            <dt>Tiết kiệm</dt><dd class="good" id="valRatio">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng so sánh · 5 khối tại C và H×W đang chọn</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Khối</th><th>Output shape</th><th>Params</th><th>Baseline Conv2D</th><th>Ratio</th></tr>
+        </thead>
+        <tbody id="compare-tbody">
+          <tr><td colspan="5" class="muted">Đang tính…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng (mặc định C=128, H×W=64 — đúng setup script):</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Inception</strong>: 4 nhánh concat → output 128 kênh, params 44,344 — nhỏ hơn Conv2D(128, 3) cùng output (147,584) nhờ bottleneck 1×1.</li>
+      <li><strong>Residual</strong>: 2 conv 3×3 + 2 BN = 295,936 params (khớp <code>count_params()</code> của layer) — đây là "giá" để train được mạng sâu; skip identity không thêm tham số.</li>
+      <li><strong>SE</strong>: chỉ 2,184 params (128→8→128), shape giữ nguyên — attention gần như miễn phí.</li>
+      <li><strong>Dense</strong>: 138,336 params, output 224 kênh (128+3×32) — kênh tăng tuyến tính, không tăng theo bình phương.</li>
+      <li><strong>Separable</strong>: 9,408 vs Conv2D 73,792 → <strong>7.84×</strong> — đúng 2 dòng <code>params:</code> mà script in ra.</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c0)">
+      <strong>Tự kiểm chứng:</strong> mọi số trong bảng trên được JS tính
+      theo công thức Keras (kernel + bias, BN = 4×C gồm gamma/beta/moving_*).
+      Chạy <code>python 04_architecture_building_blocks.py</code> để đối
+      chiếu 2 dòng params script in ra — nếu lệch thì công thức trong lab
+      sai, không phải script.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Chọn khối nào trong pipeline thật</h2>
+    <p class="intro prose">
+      Không có khối nào "win-all" — mỗi khối gỡ một nút thắt cụ thể.
+      Chọn theo ràng buộc thật: độ sâu, latency, bộ nhớ, dữ liệu.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng khối nào</div>
+        <p><strong>Inception</strong>: cần multi-scale features (object nhiều kích thước). <strong>Residual</strong>: mạng sâu (≥20 layer) — gradient đi thẳng. <strong>SE</strong>: thêm channel attention, chi phí gần 0. <strong>Dense</strong>: dữ liệu vừa/mỏng, cần feature reuse. <strong>Separable</strong>: chạy trên thiết bị yếu (mobile/edge) — giảm params 7–8×.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Luôn <code>padding='same'</code> để shape suy được; (2) conv + <code>use_bias=False</code> + BatchNorm + he_normal; (3) kiểm chứng <code>shape</code> + <code>count_params()</code> sau mỗi khối; (4) SE <code>ratio=16</code> làm mặc định; (5) stride xuống sampling đặt ở conv đầu block để skip projection tự bật đúng.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG cần</div>
+        <p>Mạng nông 2–3 lớp → stack conv thuần đủ, thêm khối chỉ thêm phức tạp. C đã nhỏ (32) → bottleneck 1×1 không tiết kiệm nữa. Dense block: kênh tăng theo tuyến tính từng layer → bộ nhớ activation phình, cẩn thận với batch lớn. GPU lớn + batch lớn: separable có thể không nhanh hơn conv thường (kernel nhỏ, memory-bound).</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên <code>padding='same'</code></strong> → nhánh Inception khác spatial size, <code>Concatenate()</code> lỗi;
+          (2) <strong>Concat nhánh khác strides</strong> → cùng kênh nhưng lệch H×W;
+          (3) <strong>SE ratio quá lớn</strong> (C/r ≈ 1) → bottleneck mất gần hết thông tin kênh;
+          (4) <strong>Skip thiếu projection</strong> khi in_channels ≠ filters → lỗi <code>x + skip</code>;
+          (5) <strong>Tin "params thấp = tốt hơn"</strong> — separable tiết kiệm params nhưng cần train kỹ hơn, luôn benchmark metric thật.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>Inception</strong> → GoogLeNet/Inception-v2…v4.
+          <strong>Residual</strong> → ResNet-34/50 (Lab 05 dựng ResNet-34 từ chính <code>ResidualUnit</code>, dùng lại <code>chapter14_blocks.py</code>).
+          <strong>SE</strong> → SENet (thêm attention vào block bất kỳ).
+          <strong>Dense</strong> → DenseNet.
+          <strong>Separable</strong> → Xception &amp; MobileNet (Lab 07 transfer learning Xception, Lab 08 inference pretrained).
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường (venv + pip install -r requirements.txt)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy 04_architecture_building_blocks.py — verify 6 dòng output</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Đọc code 5 khối — đối chiếu shape/params với lý thuyết</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Mở Block lab — đổi khối, kéo C, đọc readout + bảng so sánh</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Tự chứng minh 9,408 vs 73,792 (7.84×) bằng công thức k²C + CF + F</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao Inception dùng 4 nhánh song song thay vì một conv 5×5 lớn?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>Multi-scale:</strong> vật thể trong ảnh có nhiều kích thước — nhánh 1×1, 3×3, 5×5 và pool cho model "nhìn" ở 4 receptive field khác nhau rồi <code>Concatenate()</code> gộp. <strong>Bottleneck:</strong> conv 1×1 giảm kênh trước conv lớn (f3_reduce=48 trước f3=64) → params thấp hơn conv 5×5 trực tiếp cùng output. Trong bài output = (None, 64, 64, 128) với params 44,344.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> <code>ResidualUnit(128)</code> trên input (64, 64, 128) — skip connection có tham số không? Khi nào nó tự bật projection?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <strong>Không có tham số</strong> — strides=1 và in_channels(128) == filters(128) → <code>self.skip = []</code>, skip là identity thuần, <code>relu(x + skip)</code> với x nguyên bản. Projection (<code>Conv1×1 + BatchNorm</code>) chỉ được tạo trong <code>build()</code> khi <code>strides ≠ 1</code> hoặc <code>in_channels ≠ filters</code> — ví dụ downsample stride=2, hoặc 256 → 128 kênh.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Squeeze-and-Excitation làm gì với feature map? Vì sao params chỉ 2,184?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>Squeeze</strong>: GlobalAveragePooling2D nén (64,64,128) → (128,) — "hỏi" mỗi kênh đang bật mạnh trung bình bao nhiêu. <strong>Excitation</strong>: Dense 128→8 (ReLU) rồi 8→128 (sigmoid) học quan hệ giữa các kênh → vector trọng số z. <strong>Scale</strong>: <code>Multiply()([inputs, x])</code> nhân channel-wise, shape không đổi. Params nhỏ vì hai Dense chạy trên vector 128 chiều: 128×8+8 + 8×128+128 = 1,032 + 1,152 = <strong>2,184</strong> (ratio=16 → bottleneck 8).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Dense block 3 layer × filters=32 trên input 128 kênh cho output bao nhiêu kênh? Vì sao?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Mỗi vòng: <code>new_features = Conv2D(32, 3)(x)</code> rồi <code>Concatenate()([x, new_features])</code> — tức <strong>giữ nguyên toàn bộ feature cũ, thêm 32 kênh mới</strong>: 128 → 160 → 192 → <strong>224</strong>. Output (None, 64, 64, 224). Đây là <em>feature reuse</em>: layer thứ 3 nhìn thấy cả feature của layer 1 — khác ResNet (chỉ cộng residual) và Inception (concat trong 1 block).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Script in <code>SeparableConv2D params: 9408</code> và <code>Conv2D params: 73792</code> — kiểm chứng hai số này bằng công thức?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        C=128, F=64, k=3. <strong>Conv2D</strong>: k²·C·F + F = 9×128×64 + 64 = 73,728 + 64 = <strong>73,792</strong>. <strong>SeparableConv2D</strong>: depthwise k²·C = 9×128 = 1,152; pointwise C·F = 128×64 = 8,192; bias F = 64 → <strong>9,408</strong>. Ratio 73,792 / 9,408 = <strong>7.84×</strong>. Công thức chung: params<sub>sep</sub> = k²C + CF + F (nhân cộng thay vì nhân hỗn hợp k²CF).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Vì sao các conv trong ResidualUnit dùng <code>use_bias=False</code> + BatchNormalization thay vì bias?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        BatchNormalization tự học tham số <strong>gamma (scale) + beta (shift)</strong> — về mặt biểu diễn, beta đã thay cho bias; thêm bias là thừa và làm mất một điểm tự do tối ưu (bias có thể bị BN hấp thụ). BN sau conv còn <strong>chuẩn hóa activation</strong> → giảm internal covariate shift, gradient ổn định → mạng sâu (ResNet-34/50) train được. Kèm <code>he_normal</code> init vì đầu ra qua ReLU.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao tăng năng lực CNN không chỉ bằng cách stack Conv2D dày?</summary>
+      <div class="soc-a">Stack thuần khiến (1) tham số tăng theo <strong>bình phương</strong> số kênh (9·C·F), (2) gradient đi qua nhiều phép nhân → <strong>vanishing gradient</strong>, (3) receptive field chỉ mở theo độ sâu, chậm. Các khối gỡ từng cái: residual cho gradient đường thẳng (identity), inception cho multi-scale với bottleneck, separable tách trộn không gian/kênh, dense cho feature reuse, SE cho attention. <strong>Tự kiểm chứng:</strong> mở <code>model.summary()</code> của một mạng stack thuần vs ResNet — so tầng nào nuốt params.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của identity skip trong ResidualUnit là gì?</summary>
+      <div class="soc-a">Học hàm <strong>F(x) + x</strong> thay vì F(x) trực tiếp — khi F muốn "không đổi", trọng số về 0 là xong (dễ), trong khi bắt net học hàm đồng nhất qua nhiều layer là khó. Gradient: ∂y/∂x = ∂F/∂x + <strong>1</strong> — luôn có nhánh "1" → gradient không bị nhân qua nhiều layer. Identity chỉ hợp lệ khi shape giữ nguyên; khi lệch, <code>Conv1×1 + BN</code> projection giữ shape nhưng thêm params.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao tự kiểm chứng một khối "đúng"?</summary>
+      <div class="soc-a">Ba lớp check: (1) <strong>shape</strong> — <code>print(out.shape)</code>, khớp suy luận tay (padding='same' giữ H×W, concat cộng kênh); (2) <strong>params</strong> — <code>tf.keras.Model(inputs, out).count_params()</code> so với công thức (lab tính 9,408/73,792 — chạy script để đối chiếu); (3) <strong>gradient</strong> — <code>out.numpy()</code> hay backprop một bước không lỗi, BN nhận <code>training=training</code> đúng chỗ (code trong bài truyền training riêng cho BN).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu đổi <code>ResidualUnit(128)</code> thành <code>ResidualUnit(128, strides=2)</code> thì sao?</summary>
+      <div class="soc-a">Main path: conv đầu có strides=2 → output spatial64×64 → <strong>32×32</strong>; channels vẫn 128. Condition <code>strides != 1</code> đúng → <strong>skip tự bật</strong> Conv1×1(strides=2) + BN để skip cùng shape 32×32×128. Params tăng thêm 1×1×128×128 + 2×128 BN = 16,384 + 256... chính xác: conv 16,384 (bias=False) + BN 4×128 = 512 → 16,896. Đây là cách downsample trong ResNet-34 (conv3_x, conv4_x, conv5_x).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>SE ratio=16 đánh đổi điều gì?</summary>
+      <div class="soc-a">ratio quyết định bottleneck <code>C/ratio</code>: ratio lớn (16) → params nhỏ, expressiveness thấp; ratio nhỏ (4) → học được quan hệ kênh phức tạp hơn nhưng params &amp; overfitting tăng, và bottleneck quá rộng (C/ratio ≈ C) thì gần như identity — mất ý nghĩa attention. Với C=128: ratio=16 → 8 chiều (128→8→128, 2,184 params); ratio=4 → 32 chiều (128→4→128... tức 128→32→128 = 8,352 params). Mặc định 16 của bài là điểm cân bằng phổ biến trong literature (SENet).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Dense connectivity có thể sập bộ nhớ thế nào?</summary>
+      <div class="soc-a">Mỗi layer <strong>giữ lại mọi feature trước</strong> → kích thước activation tăng tuyến tính theo độ sâu (128→160→192→224 với 3 layer), còn gradient/activation phải <strong>lưu để backward</strong> → bộ nhớ theo batch × kênh × H × W phình. Với block sâu hàng trăm layer trên input lớn, OOM là thật. DenseNet giải bằng growth rate nhỏ + compression (transition layers 1×1 + pool). So sánh: residual chỉ giữ 1 tensor, inception chỉ concat trong block.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Verify Sep9,408 vs Conv 73,792 bằng cách độc lập?</summary>
+      <div class="soc-a">(1) <strong>Công thức</strong>: 9×128×64+64 = 73,792; 9×128 + 128×64 + 64 = 1,152+8,192+64 = 9,408. (2) <strong>Code</strong>: chạy <code>python 04_architecture_building_blocks.py</code> — 2 dòng params phải khớp. (3) <strong>Tính toán riêng</strong>: <code>tf.keras.Model(inputs, sep).count_params()</code> như trong main(). (4) Lab 06 dùng setup khác (Conv2D(256) trên 128 kênh) — cùng xu hướng tiết kiệm vài lần. Nếu lệch → kiểm tra lại depth_multiplier (mặc định 1) và use_bias.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ 5 khối với các bài còn lại của chương 14?</summary>
+      <div class="soc-a"><strong>14.1–14.4</strong> (conv shapes, filters, LeNet-5, Fashion-MNIST CNN) cho nền tảng shape/params trước khi ghép khối. <strong>Lab 05</strong> (<code>05_resnet34_from_scratch.py</code>) xếp <code>ResidualUnit</code> — dùng lại <code>chapter14_blocks.py</code> — thành mạng ResNet-34 hoàn chỉnh. <strong>Lab 06</strong> đo riêng Conv2D vs SeparableConv2D. <strong>Lab 07/08</strong> dùng Xception (depthwise separable thật) qua transfer learning. Tức: 5 khối trong bài 14.5 là "nguyên liệu" cho mọi bài sau.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Chọn bộ khối nào cho model chạy trên điện thoại?</summary>
+      <div class="soc-a">Ràng buộc: latency thấp, RAM nhỏ, battery. Nguyên tắc: (1) thay conv 3×3 bằng <strong>depthwise separable</strong> (7.84× params trong bài) — đây là cốt lõi MobileNet/Xception; (2) tránh dense blocks (activation phình); (3) residual giữ depth nếu cần độ chính xác (nhưng bottleneck 1×1 trước conv3×3 như ResNet-50 còn rẻ hơn); (4) SE chỉ thêm ~2k params/C — thêm được nếu budget còn; (5) luôn benchmark latency thật trên target device, không chỉ params — kernel nhỏ chưa chắc nhanh hơn trên GPU lớn.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng <code>04_architecture_building_blocks.py</code>
+        làm điểm xuất phát — trong Notebook: (1) đổi <code>tf.keras.Input</code> sang
+        <code>(128, 128, 64)</code>, dự đoán shape của cả 5 khối rồi chạy verify;
+        (2) đổi <code>squeeze_excitation(inputs, ratio=8)</code> và
+        <code>ratio=32</code>, tính params 2 nhánh Dense, so với formula
+        <code>2·(C·C/r + C/r) + C</code>; (3) thêm 1 layer vào
+        <code>dense_connectivity_block(..., layers=4)</code> — đoán kênh output
+        (128+4×32) rồi verify; (4) viết hàm <code>params_sep(C, F, k)</code> và
+        <code>params_conv(C, F, k)</code> tùy ý, đối chiếu với lab 06
+        (Conv2D(256) trên 128 kênh).
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>5 khối, 5 vấn đề</strong> — Inception: multi-scale; residual: train sâu; SE: channel attention; dense: feature reuse; separable: giảm params.</li>
+      <li><strong>Shape suy được</strong> — <code>padding='same'</code> giữ H×W; concat cộng kênh: Inception 128, Dense 224 (128+3×32).</li>
+      <li><strong>Params kiểm chứng được</strong> — Separable 9,408 vs Conv 73,792 = <strong>7.84×</strong> (C=128, F=64), khớp <code>count_params()</code>.</li>
+      <li><strong>ResidualUnit tái dùng</strong> — Lab 05 dựng ResNet-34 từ khối này qua <code>chapter14_blocks.py</code>; skip tự bật projection khi strides/kênh lệch.</li>
+      <li><strong>Không khối nào miễn phí</strong> — chọn theo ràng buộc (depth, latency, memory) và luôn verify bằng <code>shape</code> + <code>count_params()</code>.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>Inception module</dt><dd>4 nhánh song song (1×1 · 1×1→3×3 · 1×1→5×5 · pool→1×1) cùng input, output <code>Concatenate()</code> theo kênh; 1×1 là bottleneck giảm tham số.</dd></div>
+      <div><dt>Residual connection</dt><dd><code>y = relu(F(x) + x)</code> — identity skip (hoặc Conv1×1+BN projection) giúp gradient đi thẳng khi mạng sâu; cốt lõi ResNet.</dd></div>
+      <div><dt>Squeeze-and-Excitation</dt><dd>Channel attention: GAP nén không gian → 2 Dense (C→C/r→C) sigmoid → nhân lại vào input. Trong bài ratio=16, 2,184 params, shape không đổi.</dd></div>
+      <div><dt>Dense connectivity</dt><dd>Mỗi layer concat toàn bộ feature của mọi layer trước; output kênh = C + L×filters (128→224 với L=3, filters=32) — feature reuse.</dd></div>
+      <div><dt>Depthwise separable conv</dt><dd>Depthwise 3×3 (mỗi kênh riêng) + pointwise 1×1 (trộn kênh): params k²C + CF + F thay vì k²CF — 9,408 vs 73,792 trong bài.</dd></div>
+      <div><dt>Global average pooling</dt><dd>Trung bình toàn bộ H×W của mỗi kênh → vector (B, C); input cho SE, thay cho Dense cuối để giảm params.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 14 · Lesson 14.5 — Architecture Building Blocks</span>
+    <span class="mono">input (64,64,128) · SE ratio=16 · sep 9,408 vs conv 73,792 = 7.84×</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab block lab: sơ đồ 5 khối + tính shape/params live ══ */
+(() => {
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  const BLOCKS = {
+    inception: {
+      name: "Inception module (4 nhánh)",
+      note: "4 nhánh cùng input — multi-scale, bottleneck 1×1 trước conv lớn."
+    },
+    residual: {
+      name: "ResidualUnit (skip connection)",
+      note: "F(x) + x — identity skip không tham số khi strides=1 và C = filters."
+    },
+    se: {
+      name: "Squeeze-and-Excitation (ratio=16)",
+      note: "GAP → Dense C/16 → Dense C → sigmoid → nhân channel-wise."
+    },
+    dense: {
+      name: "Dense connectivity (3 layer × 32)",
+      note: "Mỗi layer concat mọi feature trước — kênh tăng tuyến tính."
+    },
+    separable: {
+      name: "SeparableConv2D vs Conv2D",
+      note: "Depthwise (không gian) + pointwise (kênh) thay cho conv hỗn hợp."
+    }
+  };
+
+  /* ── Công thức params (khớp Keras count_params) ── */
+  function pConv(c, f, k) { return k * k * c * f + f; }          // kernel + bias
+  function pSep(c, f, k) { return k * k * c + c * f + f; }        // depthwise + pointwise + bias
+  function pBN(c) { return 4 * c; }                               // gamma, beta, moving_mean, moving_var
+
+  function calc(key, C, S) {
+    if (key === "inception") {
+      const f1 = 32, f3r = 48, f3 = 64, f5r = 8, f5 = 16, pp = 16;
+      const params = pConv(C, f1, 1) + (pConv(C, f3r, 1) + pConv(f3r, f3, 3))
+        + (pConv(C, f5r, 1) + pConv(f5r, f5, 5)) + pConv(C, pp, 1);
+      const outCh = f1 + f3 + f5 + pp;
+      return { shape: `(${S}, ${S}, ${outCh})`, params, base: pConv(C, outCh, 3), outCh,
+               detail: `4 nhánh: 1×1(32) + 1×1→3×3(48→64) + 1×1→5×5(8→16) + pool→1×1(16)` };
+    }
+    if (key === "residual") {
+      const F = 128;
+      const pConvNB = (c, f, k) => k * k * c * f;   // use_bias=False như trong code
+      let params = 2 * pConvNB(C, F, 3) + 2 * pBN(F); // 2 conv no-bias + 2 BN
+      let skipNote = "skip = identity (không params)";
+      if (C !== F) { // strides=1 nhưng kênh lệch → projection 1×1 + BN
+        params += pConvNB(C, F, 1) + pBN(F);
+        skipNote = "skip = Conv1×1 + BN (projection)";
+      }
+      return { shape: `(${S}, ${S}, ${F})`, params, base: pConv(C, F, 3), outCh: F,
+               detail: `main: 2×Conv3×3(no bias) + 2×BN; ${skipNote}` };
+    }
+    if (key === "se") {
+      const r = 16, hidden = Math.max(1, Math.floor(C / r));
+      const params = (C * hidden + hidden) + (hidden * C + C);
+      return { shape: `(${S}, ${S}, ${C})`, params, base: pConv(C, C, 3), outCh: C,
+               detail: `GAP → Dense ${C}→${hidden} (ReLU) → Dense ${hidden}→${C} (sigmoid) → ×` };
+    }
+    if (key === "dense") {
+      const L = 3, g = 32;
+      let params = 0, inn = C;
+      for (let i = 0; i < L; i++) { params += pConv(inn, g, 3); inn += g; }
+      return { shape: `(${S}, ${S}, ${inn})`, params, base: pConv(C, inn, 3), outCh: inn,
+               detail: `${L} layer Conv3×3(+${g} kênh): ${C} → ${inn}` };
+    }
+    /* separable — luôn so với Conv2D(64,3) như trong script */
+    const F = 64, k = 3;
+    const params = pSep(C, F, k), convP = pConv(C, F, k);
+    return { shape: `(${S}, ${S}, ${F})`, params, base: convP, outCh: F,
+             detail: `depthwise ${k * k * C} + pointwise ${C * F} + bias ${F}` };
+  }
+
+  const fmt = n => n.toLocaleString("en-US");
+
+  /* ── Vẽ sơ đồ ── */
+  function draw(key, C, S) {
+    const c = $("blockCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height;
+    ctx.clearRect(0, 0, W, H);
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const fgCol = cssVar("--fg") || "#151922";
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const c1 = cssVar("--c1") || "#ff7f0e";
+    const success = cssVar("--success") || "#24734d";
+    const surf2 = cssVar("--surface-2") || "#eef1f6";
+
+    function box(x, y, w, h, title, sub, accent) {
+      ctx.fillStyle = surf2;
+      ctx.strokeStyle = accent || lineCol;
+      ctx.lineWidth = 2;
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      ctx.fillStyle = fgCol;
+      ctx.font = "600 13px 'JetBrains Mono', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(title, x + w / 2, y + (sub ? h / 2 - 2 : h / 2 + 4), w - 8);
+      if (sub) {
+        ctx.fillStyle = mutedCol;
+        ctx.font = "11px 'JetBrains Mono', monospace";
+        ctx.fillText(sub, x + w / 2, y + h / 2 + 16, w - 8);
+      }
+    }
+    function arrow(x1, y1, x2, y2, dashed, label) {
+      ctx.save();
+      ctx.strokeStyle = mutedCol;
+      ctx.fillStyle = mutedCol;
+      ctx.lineWidth = 1.6;
+      if (dashed) ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const a = Math.atan2(y2 - y1, x2 - x1);
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - 8 * Math.cos(a - 0.4), y2 - 8 * Math.sin(a - 0.4));
+      ctx.lineTo(x2 - 8 * Math.cos(a + 0.4), y2 - 8 * Math.sin(a + 0.4));
+      ctx.closePath();
+      ctx.fill();
+      if (label) {
+        ctx.font = "10px 'JetBrains Mono', monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(label, (x1 + x2) / 2, (y1 + y2) / 2 - 6);
+      }
+      ctx.restore();
+    }
+    function title(t) {
+      ctx.fillStyle = mutedCol;
+      ctx.font = "600 12px 'Space Grotesk', sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(t, 16, 22);
+    }
+    function outText(t) {
+      ctx.fillStyle = success;
+      ctx.font = "600 13px 'JetBrains Mono', monospace";
+      ctx.textAlign = "left";
+      ctx.fillText(t, 16, H - 14);
+    }
+
+    const r = calc(key, C, S);
+    outText(`output ${r.shape}  ·  params ${fmt(r.params)}`);
+
+    if (key === "inception") {
+      title("Inception — 4 nhánh song song, concat theo kênh");
+      box(30, 175, 110, 70, "input", `${S}×${S}×${C}`, c0);
+      const ys = [55, 145, 235, 325];
+      const labels = [
+        ["1×1", "f1=32"],
+        ["1×1 → 3×3", "48 → 64"],
+        ["1×1 → 5×5", "8 → 16"],
+        ["pool3×3 → 1×1", "16 → 16"]
+      ];
+      ys.forEach((y, i) => {
+        box(260, y, 240, 66, labels[i][0], labels[i][1], c1);
+        arrow(140, 210, 255, y + 33);
+        arrow(505, y + 33, 585, 210);
+      });
+      box(590, 175, 150, 70, "concat", "32+64+16+16=128", success);
+      outText(`output (None, ${S}, ${S}, 128)  ·  params ${fmt(r.params)}`);
+    } else if (key === "residual") {
+      title("ResidualUnit — main path + skip connection");
+      box(30, 240, 95, 70, "input", `×${C}`, c0);
+      const chain = [
+        ["Conv3×3", `×128`], ["BN + ReLU", ""], ["Conv3×3", "×128"],
+        ["BN", ""], ["(+)", "x + skip"], ["ReLU", "out"]
+      ];
+      let x = 165;
+      chain.forEach((b, i) => {
+        const acc = i === 4 ? c1 : (i === 5 ? success : null);
+        box(x, 240, 95, 70, b[0], b[1], acc);
+        if (i > 0) arrow(x - 10, 275, x, 275);
+        x += 105;
+      });
+      /* skip dashed */
+      ctx.save();
+      ctx.strokeStyle = c1;
+      ctx.fillStyle = c1;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(77, 240);
+      ctx.lineTo(77, 130);
+      ctx.lineTo(165 + 4 * 105 + 47, 130);
+      ctx.lineTo(165 + 4 * 105 + 47, 240);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = "10px 'JetBrains Mono', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(C === 128 ? "skip = identity (0 params)" : "skip = Conv1×1 + BN (projection)", 330, 122);
+      ctx.restore();
+      outText(`output (None, ${S}, ${S}, 128)  ·  params ${fmt(r.params)}`);
+    } else if (key === "se") {
+      title("Squeeze-and-Excitation — channel attention");
+      box(30, 180, 110, 70, "input", `${S}×${S}×${C}`, c0);
+      const hidden = Math.max(1, Math.floor(C / 16));
+      const chain = [
+        ["GlobalAvgPool", `→ (${C},)`],
+        [`Dense ${C}→${hidden}`, "ReLU"],
+        [`Dense ${hidden}→${C}`, "sigmoid"],
+        ["Reshape", "(1,1,C)"],
+        ["Multiply", "x ⊙ z"]
+      ];
+      let x = 195;
+      chain.forEach((b, i) => {
+        box(x, 180, 110, 70, b[0], b[1], i === 4 ? success : c1);
+        if (i > 0) arrow(x - 12, 215, x, 215);
+        x += 122;
+      });
+      arrow(140, 215, 193, 215);
+      ctx.save();
+      ctx.strokeStyle = c1;
+      ctx.fillStyle = c1;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(85, 180);
+      ctx.lineTo(85, 110);
+      ctx.lineTo(195 + 4 * 122 + 55, 110);
+      ctx.lineTo(195 + 4 * 122 + 55, 180);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = "10px 'JetBrains Mono', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("channel scale (sigmoid0..1)", 350, 102);
+      ctx.restore();
+      outText(`output (None, ${S}, ${S}, ${C})  ·  params ${fmt(r.params)}`);
+    } else if (key === "dense") {
+      title("Dense connectivity — mỗi layer concat mọi feature trước");
+      const seq = [
+        ["input", `×${C}`, c0],
+        ["Conv3×3", "+32", c1],
+        ["concat", "160", null],
+        ["Conv3×3", "+32", c1],
+        ["concat", "192", null],
+        ["Conv3×3", "+32", c1],
+        ["concat", "224", success]
+      ];
+      let x = 25;
+      const w = 100, gap = 12;
+      seq.forEach((b, i) => {
+        const wid = i === 0 || i === 6 ? 110 : 100;
+        box(x, 180, wid, 70, b[0], b[1], b[2]);
+        if (i > 0) arrow(x - gap, 215, x, 215);
+        x += wid + gap;
+      });
+      outText(`output (None, ${S}, ${S}, ${C + 96})  ·  params ${fmt(r.params)}`);
+    } else {
+      title("Separable = depthwise (không gian) + pointwise (kênh)");
+      box(30, 175, 140, 90, "input", `${S}×${S}×${C}`, c0);
+      box(240, 175, 180, 90, "depthwise 3×3", `k²·C = ${fmt(9 * C)}`, c1);
+      box(500, 175, 180, 90, "pointwise 1×1", `C·F = ${fmt(C * 64)}`, c1);
+      box(710, 175, 75, 90, "+ bias", "F = 64", success);
+      arrow(170, 220, 238, 220);
+      arrow(420, 220, 498, 220);
+      arrow(680, 220, 708, 220);
+      outText(`Separable (None, ${S}, ${S}, 64) = ${fmt(pSep(C, 64, 3))}  vs  Conv2D = ${fmt(pConv(C, 64, 3))}  (${(pConv(C, 64, 3) / pSep(C, 64, 3)).toFixed(2)}×)`);
+    }
+  }
+
+  /* ── Bảng so sánh 5 khối ── */
+  function renderTable(C, S) {
+    const tb = $("compare-tbody");
+    tb.innerHTML = "";
+    const keys = ["inception", "residual", "se", "dense", "separable"];
+    keys.forEach(k => {
+      const r = calc(k, C, S);
+      const ratio = r.params <= r.base ? r.base / r.params : r.params / r.base;
+      const note = r.params <= r.base
+        ? `<span class="good">${ratio.toFixed(2)}× rẻ hơn</span>`
+        : `<span class="warn">${ratio.toFixed(2)}× baseline</span>`;
+      const tr = document.createElement("tr");
+      tr.innerHTML =
+        `<td class="mono">${BLOCKS[k].name.replace(/ \(.*\)/, "")}</td>` +
+        `<td class="num">(${S}, ${S}, ${r.outCh})</td>` +
+        `<td class="num">${fmt(r.params)}</td>` +
+        `<td class="num">${fmt(r.base)}</td>` +
+        `<td>${note}</td>`;
+      tb.appendChild(tr);
+    });
+  }
+
+  /* ── Update theo control ── */
+  function update() {
+    const key = $("blockSelect").value;
+    const C = parseInt($("chSlider").value, 10);
+    const S = parseInt($("spatialSelect").value, 10);
+    const r = calc(key, C, S);
+
+    $("blockLabel").textContent = BLOCKS[key].name;
+    $("chLabel").textContent = String(C);
+    $("canvasNote").textContent = `C=${C} · ${S}×${S}`;
+    $("valShape").textContent = `(${S}, ${S}, ${r.outCh})`;
+    $("valParams").textContent = fmt(r.params);
+    $("valBaseline").textContent = fmt(r.base);
+
+    $("valRatio").textContent = r.params <= r.base
+      ? (r.base / r.params).toFixed(2) + "× rẻ hơn"
+      : (r.params / r.base).toFixed(2) + "× baseline";
+
+    $("interpret").textContent = `${r.detail}. ${BLOCKS[key].note}`;
+
+    renderTable(C, S);
+    draw(key, C, S);
+  }
+
+  $("blockSelect").addEventListener("change", update);
+  $("chSlider").addEventListener("input", update);
+  $("spatialSelect").addEventListener("change", update);
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l145-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l145-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+</body>
+</html>

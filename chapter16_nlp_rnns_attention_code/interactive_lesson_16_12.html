@@ -1,0 +1,1623 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>BERT MLM Fill-Mask</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='3' width='12' height='10' rx='2' fill='%231f77b4'/><rect x='5' y='6' width='6' height='4' fill='%23fff'/><circle cx='8' cy='8' r='1.4' fill='%23ff7f0e'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 16.12 về BERT MLM Fill-Mask: pretrained fill-mask pipeline, điền token [MASK], masked language model, bert-base-uncased, score softmax, top-k, gap top-1, bidirectional vs causal, lỗi thiếu mask token, Hugging Face pipeline. Bài NLP transformer chương 16. Hay còn gọi là bài điền mask BERT, bài fill-mask pipeline, lesson 16.12.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/8.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Fill-mask explorer": select 1 trong 5 câu
+   thật (đã chạy 12_bert_mlm_fill_mask.py) → bar chart top-k
+   score, readouts top1/gap/sum; slider top_k 1..5; bảng so
+   sánh 5 câu + bảng tham số argparse; frame First Principles
+   + Socratic 9 tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+</head>
+<body>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 16.12</span>
+    <span class="name">BERT MLM Fill-Mask</span>
+    <span class="file mono">12_bert_mlm_fill_mask.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 16 · NLP with RNNs and Attention phần 12</span>
+    <h1>BERT MLM Fill-Mask — điền [MASK] bằng pretrained pipeline</h1>
+    <p class="lead">
+      Một lệnh <code>pipeline("fill-mask")</code> điền chỗ trống
+      <code>[MASK]</code> bằng BERT đã pretrain: câu
+      <em>The capital of France is [MASK].</em> ra
+      <strong>paris 0.4168</strong> (gấp ~5.8× dòng nhì). Nhưng câu mơ hồ
+      <em>The [MASK] sat on the mat.</em> chỉ có
+      <strong>girl 0.0690 vs man 0.0672</strong> — gap 0.0018.
+      Bài này đi vào <em>bản chất</em> của masked language model, cách đọc
+      score / top_k, và khi nào tin kết quả fill-mask.
+    </p>
+    <ul class="chips">
+      <li>fill-mask pipeline</li>
+      <li>[MASK] token</li>
+      <li>bert-base-uncased</li>
+      <li>top_k = 5</li>
+      <li>score = softmax</li>
+      <li>bidirectional MLM</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao điền [MASK] lại cần một mô hình đã pretrain?</h2>
+    <p class="intro prose">
+      Học theo Chapter 16 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron) — pretrained language models và Hugging Face,
+      qua script <code>12_bert_mlm_fill_mask.py</code>.
+    </p>
+<div class="easybox">
+<div class="easybox-h">Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> câu đố điền chỗ trống "Thủ đô của Pháp là ____" — người giỏi ngữ pháp điền "Paris" và tự tin. BERT làm y như vậy với mọi <code>[MASK]</code> trong câu, kèm một con số xác suất.</p>
+<p><strong>Bài này học gì:</strong> Tìm hiểu BERT masked language model bằng pretrained fill-mask pipeline — tại sao cần, hoạt động thế nào, khi nào dùng, khi nào không.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được MLM khác causal LM thế nào, tự chạy script, đọc được score/gap, và biết khi nào không tin top-1.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+mask = che / mặt nạ (đánh dấu chỗ trống) ·
+fill-mask = điền chỗ trống ·
+score = điểm / xác suất gợi ý ·
+pretrained = đã huấn luyện trước trên kho dữ liệu lớn ·
+pipeline = đường ống (chuỗi xử lý sẵn).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Câu có chỗ trống <code>[MASK]</code> — cần từ hợp lý nhất kèm mức chắc. Không ai train lại một language model từ đầu chỉ để điền một chỗ trống, và tự đếm n-gram thì không hiểu ngữ cảnh.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Hiểu score và gap → biết khi nào tin kết quả fill-mask; dùng pretrained MLM như một "từ điển ngữ cảnh" chạy được ngay — và biết việc nào phải chuyển sang causal LM (lab 11) hay fine-tune (16.14).</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Đếm n-gram / skip-gram trên corpus của mình (xem 16.0 — tokenization level), hoặc huấn luyện language model nhỏ từ scratch. Vừa chậm, vừa tệ khi dữ liệu ít, vừa chỉ thấy một phía của câu.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>N-gram</em> không hiểu ngữ cảnh hai phía — "The capital of France is ____" với vài câu dữ liệu thì tần suất không chốt được. <em>Train từ scratch</em> tốn compute + data. Pretrained fill-mask: 1 dòng code, có score — nhưng <em>score cao không đồng nghĩa đúng</em> (bài này: girl 0.0690 vs man 0.0672, gap 0.0018).</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">MLM — che chỗ trống, đoán lại từ ngữ cảnh hai phía</h3>
+    <div class="fx">
+      <span class="lbl">Masked Language Modeling — objective khi pretrain BERT</span>
+      che một phần token trong câu &nbsp;·&nbsp;
+      model phải reconstruct token đó từ ngữ cảnh <b>cả hai phía</b>
+      &nbsp;·&nbsp; (bidirectional encoder, không causal mask)
+    </div>
+    <ul class="vars">
+      <li>Khác <strong>causal LM</strong> (lab 11 — mini GPT): chỉ nhìn bên trái, dự đoán token <em>kế tiếp</em>. MLM nhìn cả trái lẫn phải của vị trí bị che.</li>
+      <li>MLM hợp cho việc <em>hiểu nghĩa</em> (fill-mask, classification, NER); causal LM hợp cho việc <em>sinh text</em> — chọn đúng tool cho đúng việc.</li>
+      <li>Script trong bài <strong>không train gì cả</strong> — chỉ tải checkpoint <code>google-bert/bert-base-uncased</code> đã pretrain rồi inference.</li>
+    </ul>
+
+    <h3 style="margin-top:26px">fill-mask pipeline — 3 bước trong 1 dòng</h3>
+    <div class="fx">
+      <span class="lbl">pipeline("fill-mask") → tokenizer → model → softmax vị trí mask → cắt top_k</span>
+      text có <b>[MASK]</b> &nbsp;·&nbsp;
+      logits tại vị trí mask &nbsp;·&nbsp;
+      softmax trên vocabulary &nbsp;·&nbsp;
+      lấy top_k dòng in ra
+    </div>
+    <ul class="vars">
+      <li><code>pipeline("fill-mask", model=...)</code> nạp tokenizer + model cùng lúc — API Hugging Face (bài 16.13 đi sâu hệ sinh thái này).</li>
+      <li>Script kiểm tra <code>fill.tokenizer.mask_token not in args.text</code> → thiếu là <code>SystemExit</code> ngay, không inference vớ vẩn.</li>
+      <li><code>fill(text, top_k=5)</code> trả list dict gồm <code>score</code>, <code>sequence</code> — script in đúng 2 trường đó.</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Đọc score — khi nào tin top-1</h3>
+    <div class="fx">
+      <span class="lbl">score = p(token | context) qua softmax; tin được khi gap (top1 − top2) đủ lớn</span>
+      paris <b>0.4168</b> − lille 0.0714 → gap <b>0.3454</b> &nbsp;·&nbsp;
+      girl 0.0690 − man 0.0672 → gap <b>0.0018</b>
+    </div>
+    <ul class="vars">
+      <li><strong>France</strong>: "capital of France" khóa đáp án — gap 0.3454, top-1 tin cậy.</li>
+      <li><strong>Mat</strong>: ngữ cảnh mở ("The ___ sat on the mat") — girl và man gần như ngang nhau, top-1 gần như may mắn.</li>
+      <li><strong>Top-5 không phải 100%</strong>: 5 dòng của câu France cộng lại chỉ 0.6263 — phần xác suất còn lại rải trên vocabulary (score là softmax trên <em>toàn bộ</em> vocab, cắt ra top_k để in).</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> luôn in kèm gap chứ không chỉ top-1; chạy thử một câu <em>thiếu</em> <code>[MASK]</code> để nhớ message lỗi; chuẩn bị tâm lý <em>sequence ra chữ thường</em> — model uncased nuốt hết hoa/thường của input.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Script chỉ 23 dòng, không train, không sinh file — chỉ load checkpoint
+      đã pretrain rồi inference. Mọi số trong trang này lấy từ
+      <strong>run thật</strong> trên máy này (transformers 5.16.1,
+      torch 2.14.0+cpu, checkpoint có sẵn trong cache Hugging Face).
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter16_nlp_rnns_attention_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 12_bert_mlm_fill_mask.py                 <span class="dim"># defaults: text="The capital of France is [MASK].", top-k=5</span>
+python 12_bert_mlm_fill_mask.py "I love [MASK] and machine learning." --top-k 5</pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_16_12.html</code><span>Trang bạn đang đọc — lab fill-mask explorer</span></li>
+      <li><code>12_bert_mlm_fill_mask.py</code><span>Script chính: pipeline fill-mask, 23 dòng</span></li>
+      <li><code>11_mini_gpt_causal_language_model.py</code><span>Lab 11 — causal LM (mũi đối của MLM)</span></li>
+      <li><code>13_huggingface_transformers_pipeline.py</code><span>Bài 16.13 — hệ sinh thái pipeline</span></li>
+      <li><code>14_finetune_distilbert_imdb.py</code><span>Bài 16.14 — fine-tune khi pretrained chưa đủ</span></li>
+      <li><code>requirements.txt</code><span>torch &gt;=2.1, transformers &gt;=4.40</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">main() — argparse + nạp pipeline</h3>
+    <div class="snippet">
+      <header>12_bert_mlm_fill_mask.py · main() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">main</span>():
+    p = argparse.ArgumentParser()
+    p.add_argument(<span class="tok-s">"text"</span>, nargs=<span class="tok-s">"?"</span>, default=<span class="tok-s">"The capital of France is [MASK]."</span>)
+    p.add_argument(<span class="tok-s">"--model"</span>, default=<span class="tok-s">"google-bert/bert-base-uncased"</span>)
+    p.add_argument(<span class="tok-s">"--top-k"</span>, type=int, default=<span class="tok-n">5</span>)
+    args = p.parse_args()
+    <span class="tok-k">try</span>:
+        <span class="tok-k">from</span> transformers <span class="tok-k">import</span> pipeline
+    <span class="tok-k">except</span> ImportError <span class="tok-k">as</span> exc:
+        <span class="tok-k">raise</span> SystemExit(<span class="tok-s">"Install optional Hugging Face dependencies: pip install transformers torch"</span>) <span class="tok-k">from</span> exc
+    fill = pipeline(<span class="tok-s">"fill-mask"</span>, model=args.model)</pre>
+    </div>
+
+    <h3 style="margin-top:26px">Kiểm tra mask token + in kết quả</h3>
+    <div class="snippet">
+      <header>12_bert_mlm_fill_mask.py · mask check &amp; print (trích)</header>
+<pre>    <span class="tok-k">if</span> fill.tokenizer.mask_token <span class="tok-k">not in</span> args.text:
+        <span class="tok-k">raise</span> SystemExit(<span class="tok-s">f"Input must contain the model mask token: {fill.tokenizer.mask_token}"</span>)
+    <span class="tok-k">for</span> item <span class="tok-k">in</span> fill(args.text, top_k=args.top_k):
+        <span class="tok-k">print</span>(<span class="tok-s">f"{item['score']:.4f}  {item['sequence']}"</span>)</pre>
+      <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+        Hai dòng_guard: thiếu <code>[MASK]</code> là dừng ngay; mỗi item
+        phải là dict <code>{score, sequence}</code> — với transformers
+        5.16.1, input 2 mask trả nested list thì dòng print vỡ
+        (xem terminal lỗi bên dưới).
+      </p>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 12_bert_mlm_fill_mask.py · output thật</header>
+<pre>[transformers] BertForMaskedLM LOAD REPORT from: google-bert/bert-base-uncased
+Key                         | Status     |
+----------------------------+------------+
+bert.pooler.dense.bias      | UNEXPECTED |
+bert.pooler.dense.weight    | UNEXPECTED |
+cls.seq_relationship.bias   | UNEXPECTED |
+cls.seq_relationship.weight | UNEXPECTED |
+Notes:
+- UNEXPECTED: can be ignored when loading from different task/architecture; not ok if you expect identical arch.
+0.4168  the capital of france is paris.
+0.0714  the capital of france is lille.
+0.0634  the capital of france is lyon.
+0.0444  the capital of france is marseille.
+0.0303  the capital of france is tours.
+
+<span class="dim"># --top-k 1 (cùng model, cùng text): chỉ in 1 dòng, score top-1 giữ nguyên</span>
+0.4168  the capital of france is paris.</pre>
+    </div>
+    <p class="muted" style="font-size:0.8rem;margin-top:8px">
+      Load report là output thật của transformers 5.16.1: các key
+      <code>UNEXPECTED</code> thuộc pooler/cls head — không dùng cho
+      masked LM, bỏ qua được. Chú ý <code>sequence</code> ra toàn chữ
+      thường: uncased model đã lowercase input trước khi tokenize.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> thiếu [MASK] · output thật</header>
+<pre>$ python 12_bert_mlm_fill_mask.py "The capital of France is Paris."
+Input must contain the model mask token: [MASK]</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> 2 mask trong 1 câu · output thật (transformers 5.16.1)</header>
+<pre>$ python 12_bert_mlm_fill_mask.py "The [MASK] is [MASK]." --top-k 3
+Traceback (most recent call last):
+  File "12_bert_mlm_fill_mask.py", line 23, in &lt;module&gt;
+    main()
+  File "12_bert_mlm_fill_mask.py", line 19, in main
+    print(f"{item['score']:.4f}  {item['sequence']}")
+TypeError: list indices must be integers or slices, not str</pre>
+    </div>
+    <p class="muted" style="font-size:0.8rem;margin-top:8px">
+      Cảnh báo thật: với 2 <code>[MASK]</code>, pipeline trả nested list
+      (mỗi mask một list kết quả) thay vì dict — print loop của script
+      mong dict đơn. Một mask mỗi lần gọi thì ổn định (đúng như check
+      <code>mask_token</code> đang làm).
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Fill-mask explorer — 5 câu thật, đọc gap</h2>
+    <p class="intro prose">
+      Lab dùng kết quả <strong>đã chạy thật</strong> bằng
+      <code>python 12_bert_mlm_fill_mask.py "&lt;câu&gt;"</code>
+      (bert-base-uncased, top-k=5) — browser không gọi model, mọi số
+      precomputed từ output thật. Chọn câu để xem bar chart top-k score,
+      kéo slider top-k để cắt số dòng, đọc readouts top-1/gap/sum.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <p class="mono" id="sentenceView" style="margin:0 0 10px;font-size:0.92rem;font-weight:600">The capital of France is [MASK].</p>
+        <canvas id="predCanvas" width="800" height="360" aria-label="Bar chart top-k score của fill-mask theo câu đã chọn"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Top-1</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Rank 2+</span>
+        <span class="mono" id="canvasNote">top_k=5 · score = softmax</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="sentenceSelect">Câu đã chạy thật</label>
+            <span class="c-value" id="sentenceLabel">France capital</span>
+          </div>
+          <select id="sentenceSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="0" selected>The capital of France is [MASK].</option>
+            <option value="1">I love [MASK] and machine learning.</option>
+            <option value="2">The [MASK] sat on the mat.</option>
+            <option value="3">She works at a hospital as a [MASK].</option>
+            <option value="4">Deep [MASK] models learn representations.</option>
+          </select>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="topkSlider">top_k (số dòng in ra)</label>
+            <span class="c-value" id="topkLabel">5</span>
+          </div>
+          <input type="range" id="topkSlider" min="1" max="5" value="5" style="width:100%">
+          <p class="ctrl-note">
+            <code>--top-k</code> chỉ <strong>cắt output</strong>, không đổi
+            model: với câu France, <code>--top-k 1</code> hay 5 thì top-1
+            vẫn <strong>0.4168</strong> (đã chạy thật). Kéo về 1 để thấy
+            "chỉ tin top-1", kéo lên 5 để thấy phân bố còn lại.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Câu hiện tại</h3>
+          <dl>
+            <dt>Top-1 token</dt><dd id="valTop1">—</dd>
+            <dt>Top-1 score</dt><dd class="good" id="valScore">—</dd>
+            <dt>Gap vs #2</dt><dd id="valGap">—</dd>
+            <dt>Sum top-k</dt><dd id="valSum">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · So sánh 5 câu thật (top-5 mỗi câu)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Câu (input)</th><th>Top-1</th><th>Score</th><th>Gap #2</th><th>Sum top-5</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody id="cmp-tbody">
+          <tr><td colspan="6" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 2 · Tham số script (argparse mặc định)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Tham số</th><th>Mặc định</th><th>Ý nghĩa</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="mono">text (positional)</td><td class="mono">The capital of France is [MASK].</td><td class="muted">Câu cần điền — phải chứa mask token</td></tr>
+          <tr><td class="mono">--model</td><td class="mono">google-bert/bert-base-uncased</td><td class="muted">Checkpoint pretrained; uncased = lowercase toàn bộ</td></tr>
+          <tr><td class="mono">--top-k</td><td class="num">5</td><td class="muted">Số dự đoán in ra — cắt sau khi softmax</td></tr>
+          <tr><td class="mono">mask token</td><td class="mono">[MASK]</td><td class="muted">Do <code>tokenizer.mask_token</code> quyết định — model khác token khác</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc lab:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>France</strong>: paris 0.4168 vs lille 0.0714 — gap <span class="mono good">0.3454</span>, sum top-5 0.6263. Context "capital of France" khóa đáp án, top-1 tin cậy.</li>
+      <li><strong>Hospital</strong>: nurse 0.8309 vs doctor 0.0433 — gap <span class="mono good">0.7876</span>, sum top-5 0.9227. Context mạnh nhất trong 5 câu ("works at a hospital as a" gần như 1 đáp án).</li>
+      <li><strong>Mat</strong>: girl 0.0690 vs man 0.0672 — gap <span class="mono" style="color:var(--c1-ink)">0.0018</span>, sum top-5 0.2765 → <strong>0.7235 xác suất nằm ngoài top-5</strong>. Phân bố phẳng — top-1 gần như may mắn, đừng tin blind.</li>
+      <li><strong>Love</strong>: math 0.2245 vs computers 0.1838 — gap 0.0407, nhiều ứng viên hợp lý; <strong>Deep</strong>: learning 0.4158 vs neural 0.0739 — gap 0.3419, collocation "deep learning" rất mạnh trong pretraining.</li>
+      <li><strong>Quy tắc đọc</strong>: gap lớn → tin top-1; gap &lt; 0.01 → đọc tiếp rank 2-3, cân nhắc cho người dùng chọn. Không có threshold tuyệt đối — tùy domain.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Fill-mask trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Fill-mask là "từ điển ngữ cảnh" 1 dòng — nhanh vì chỉ inference,
+      nhưng phải biết chỗ nào nó chắc và chỗ nào nó đoán bừa.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng fill-mask</div>
+        <p>Điền chỗ trống có ngữ cảnh (autocomplete, gợi ý collocation), augmentation dữ liệu (che token rồi tự điền để tăng mẫu), kiểm tra chính tả/đặt câu (candidate score thấp → flag), probe nhanh xem model "hiểu" gì. Chỉ inference — không train, một dòng <code>pipeline("fill-mask")</code>.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
+        <p>Cần sinh chuỗi tự do → causal LM (lab 11). Cần vector nhúng cho retrieval/phân loại → feature-extraction pipeline (16.13). Cần nhãn cụ thể cho domain → fine-tune (16.14). Câu không có chỗ trống rõ ràng → task khác. Text không phải tiếng Anh với model English-only → checkpoint đa ngôn ngữ.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Luôn kiểm tra mask token có mặt trước khi gọi (script đã làm); (2) chọn cased/uncased đúng domain — uncased nuốt hoa; (3) đọc gap trước khi auto-accept top-1; (4) pin version <code>transformers&gt;=4.40</code> — API đổi theo version; (5) cache checkpoint từ lần đầu, batch khi nhiều câu.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) Thiếu <code>[MASK]</code> → SystemExit "Input must contain the model mask token: [MASK]";
+          (2) 2 mask trong 1 câu → TypeError với transformers 5.16.1 (nested list);
+          (3) tin top-1 khi gap 0.0018 (câu mat);
+          (4) so score giữa 2 model khác nhau — softmax cùng vocabulary mới so được;
+          (5) tưởng top-5 cộng bằng 1 — thật ra top-5 câu France chỉ 0.6263.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>lab 11 causal GPT</strong>: sinh text, dự đoán kế tiếp, một chiều — dùng khi cần sáng tạo, không phải điền chỗ trống.
+          <strong>16.13 pipelines</strong>: wrapper cho sentiment/NER/… — fill-mask chỉ là 1 task trong hệ sinh thái.
+          <strong>16.14 fine-tune DistilBERT</strong>: khi pretrained chung chưa đủ với domain của bạn.
+          <strong>16.0 tokenization</strong>: BERT dùng WordPiece subword, khác char-level.
+          <strong>16.7 attention</strong>: toán dot-product mà encoder BERT dùng.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường — venv + pip install torch transformers</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy python 12_bert_mlm_fill_mask.py — verify top-5 với paris 0.4168</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Chạy câu thiếu [MASK] — thấy SystemExit đúng message</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Đổi --top-k 1 và 5 — so số dòng, xác nhận top-1 giữ nguyên</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Mở Interactive HTML — đổi câu + kéo top-k, đọc gap 5 câu</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Script mặc định in bao nhiêu dòng, với câu nào, top-1 là gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>5 dòng</strong> (<code>--top-k</code> mặc định 5) với text mặc định
+        <code>"The capital of France is [MASK]."</code>. Top-1:
+        <strong>0.4168 — the capital of france is paris.</strong>, rồi lille 0.0714,
+        lyon 0.0634, marseille 0.0444, tours 0.0303 (output thật, đã chạy).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Score 0.4168 nghĩa là gì — và không nghĩa là gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <strong>Nghĩa:</strong> xác suất softmax mà mô hình gán cho token "paris"
+        tại vị trí mask, trên toàn vocabulary của model. <strong>Không nghĩa là:</strong>
+        "đúng 41.68%" — đó là niềm tin <em>tương đối</em> của mô hình. Dòng nhì
+        lille 0.0714 cũng nằm trong cùng một phân bố softmax; 5 dòng top-5 cộng
+        chỉ 0.6263, phần còn lại rải khắp vocabulary.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Câu hospital cho kết quả gì? Vì sao lại chắc đến vậy?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>nurse 0.8309</strong>, doctor 0.0433, receptionist 0.0357, maid 0.0071,
+        nanny 0.0057 — gap top-1 vs #2 là <strong>0.7876</strong>, sum top-5 = 0.9227.
+        Context "She works at a hospital as a" gần như chỉ còn 1 role hợp lệ trong
+        common sense của pretraining data → phân bố chụm mạnh vào nurse.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Vì sao "The [MASK] sat on the mat." kém chắc, và đọc gì thay vì tin top-1?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Top-1 girl 0.0690 nhưng #2 man 0.0672 — <strong>gap chỉ 0.0018</strong>;
+        sum top-5 = 0.2765 → 0.7235 xác suất nằm ngoài top-5. Ngữ cảnh "___ sat
+        on the mat" mở (girl/man/dog/boy/woman đều hợp lý) → phân bố phẳng.
+        Đọc <strong>gap và sum top-k</strong>: gap &lt; 0.01 thì top-1 gần như
+        may mắn, nên đưa rank 2-3 cho người dùng chọn thay vì chốt một mình.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Input không chứa mask token thì script làm gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        Kiểm tra <code>fill.tokenizer.mask_token not in args.text</code> rồi
+        <code>raise SystemExit(...)</code> — output thật:
+        <strong>Input must contain the model mask token: [MASK]</strong>.
+        Không inference vô nghĩa, không in kết quả rác. Đây là defensive check
+        nên có ở mọi wrapper quanh pipeline.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> MLM (bài này) khác gì causal LM của lab 11?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>MLM / BERT (16.12)</strong>: pretrain bằng cách <em>che</em> token,
+        attention bidirectional — thấy cả trái và phải của vị trí mask → hợp
+        fill-mask, hiểu nghĩa, phân loại.
+        <strong>Causal / mini GPT (lab 11)</strong>: chỉ thấy bên trái (causal mask),
+        dự đoán token <em>kế tiếp</em> → hợp sinh text, tiếp tục chuỗi. Cùng họ
+        transformer, hai objective khác nhau — chọn theo task.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao BERT pretrain bằng masked LM thay vì chỉ dự đoán token kế tiếp?</summary>
+      <div class="soc-a">Dự đoán kế tiếp (causal) chỉ học được chiều trái→phải. MLM buộc model điền token từ ngữ cảnh <strong>hai phía</strong> → representation bidirectional, hợp cho "hiểu nghĩa" (fill-mask, classification, NER). Trong bài: "The capital of France is [MASK]." model dùng cả "capital of France" bên trái để chốt paris. Causal LM của lab 11 cũng đoán được paris từ câu này, nhưng khi mask nằm <em>giữa</em> câu thì chiều phải (thông tin sau mask) bị mất hoàn toàn — MLM không mất gì.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của score mà pipeline trả về?</summary>
+      <div class="soc-a">Logits tại vị trí mask → <strong>softmax trên toàn vocabulary</strong> → xác suất. Các token ứng viên chia sẻ MỘT phân bố (cộng lại = 1 trên toàn vocab, không phải trên top-5). Bài này: paris 0.4168, top-5 câu France cộng 0.6263 → còn 0.3737 rải bên ngoài. <code>sequence</code> là câu gốc đã điền token đó — với uncased model thì ra chữ thường ("the capital of france is paris.").</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao tự kiểm chứng script chạy đúng?</summary>
+      <div class="soc-a">(1) Chạy mặc định → so 5 dòng với output thật trong mục Implementation (0.4168 paris … 0.0303 tours); (2) chạy câu thiếu <code>[MASK]</code> → SystemExit đúng message; (3) <code>--top-k 1</code> → 1 dòng, score top-1 vẫn 0.4168; (4) đổi <code>--model</code> sang checkpoint khác (cần mạng) → API giữ nguyên, kết quả đổi. Mọi số trong trang lấy từ run thật trên máy này — không bịa.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu input có 2 [MASK] thì gì xảy ra?</summary>
+      <div class="soc-a">Với transformers 5.16.1 (môi trường bài này): <code>fill()</code> trả <strong>nested list</strong> — mỗi mask một list kết quả — nên <code>item['score']</code> raise <code>TypeError: list indices must be integers or slices, not str</code> (đã chạy thật, traceback ở mục Implementation). Model vẫn inference bình thường; print loop của script mới là chỗ vỡ. Fix: unwrap list theo mask, hoặc giữ quy ước <strong>một mask mỗi lần gọi</strong> — đúng như check <code>mask_token</code> đang enforce.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>top_k lớn hơn: được gì, mất gì?</summary>
+      <div class="soc-a"><strong>Được</strong>: recall — nếu đáp án thật nằm ngoài top-5 thì vẫn thấy (hữu ích cho augmentation/autocomplete cho người chọn). <strong>Mất</strong>: nhiễu — câu mat top-5 đã chỉ chiếm 0.2765, thêm dòng chỉ thêm đuôi xác suất. <strong>Chi phí tính không đổi</strong>: softmax đã tính trên toàn vocab, top_k chỉ là tham số <em>in ra</em>. Bài này: <code>--top-k 1</code> và <code>5</code> cho top-1 y hệt 0.4168 — khác mỗi số dòng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Fill-mask có thể sai / đáng ngờ thế nào?</summary>
+      <div class="soc-a">(1) Ngữ cảnh mơ hồ → gap nhỏ (mat: 0.0018); (2) domain ngoài pretraining (chuyên ngành, slang) → score cao nhưng sai nghĩa; (3) model English-only với text không phải tiếng Anh → kết quả vô nghĩa (cần checkpoint đa ngôn ngữ); (4) mask sai loại từ (che vị trí cần verb mà xung quanh là danh từ) → đáp án "hợp lệ" nhưng sai ngữ pháp; (5) tin score tuyệt đối — softmax luôn chụm vào 1 đáp án, kể cả khi <em>tất cả</em> đều dở (sum top-5 = 0.2765 nghĩa là mô hình cũng không chắc gì).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết top-1 đáng tin?</summary>
+      <div class="soc-a">Đọc <strong>gap (top1 − top2)</strong> và <strong>sum top-k</strong>, so trên nhiều câu cùng domain. Bài này: hospital gap 0.7876 và deep gap 0.3419 → tin; france 0.3454 → tin; love 0.0407 → đọc thêm; mat 0.0018 → không tin một mình. Chạy 10 câu đại diện, đếm tỷ lệ gap &gt; 0.1 → ước lượng "mô hình chắc bao nhiêu %" trên domain của bạn. Không có threshold tuyệt đối — mang tính thực nghiệm, và luôn so với ground truth khi có.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ 16.12 với các bài còn lại của chương 16?</summary>
+      <div class="soc-a">16.0 (tokenization) — WordPiece subword của BERT khác char-level; 16.7 (attention math) — dot-product attention mà encoder BERT dùng; lab 11 (mini GPT) — causal counterpart, objective đối lập; 16.13 (HF pipelines) — fill-mask là một task trong <code>pipeline()</code> đa năng; 16.14 (fine-tune DistilBERT) — khi pretrained chung chưa đủ domain của bạn; 16.15 và lab 16.16 (ViT/CLIP) — cùng họ transformer nhưng modality khác. BERT ở giữa dải "hiểu nghĩa", GPT ở dải "sinh text".</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng fill-mask vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Autocomplete / gợi ý</strong> khi người dùng gõ thiếu từ; (2) <strong>Data augmentation</strong> — che token trong mẫu labeled rồi tự điền để nhân rộng dữ liệu; (3) <strong>Kiểm tra collocation / chính tả</strong> — candidate có score thấp → flag; (4) <strong>Pseudo-labeling nhanh</strong> cho weak supervision; (5) <strong>Probe</strong> — đo model "hiểu" gì về syntax/semantics. Production: cache model 1 lần, batch câu, đặt ngưỡng theo domain, và <em>luôn</em> cho người dùng thấy rank 2-3 khi gap nhỏ.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng <code>12_bert_mlm_fill_mask.py</code>
+        — (1) viết 10 câu có <code>[MASK]</code> của riêng bạn (domain bạn quen),
+        chạy từng câu, ghi lại top-1 + gap; (2) đếm câu có gap &gt; 0.1 — mô hình
+        chắc bao nhiêu % trên domain này; (3) tìm 2 câu gap &lt; 0.01, giải thích
+        vì sao ngữ cảnh mơ hồ; (4) (khám phá) nếu có mạng: đổi <code>--model</code>
+        sang checkpoint khác, so cùng câu — top-1 đổi thế nào?
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>fill-mask = pipeline + [MASK] bắt buộc</strong> — thiếu mask token → SystemExit "Input must contain the model mask token: [MASK]" (output thật).</li>
+      <li><strong>Score là softmax probability</strong> — nurse 0.8309 (context mạnh) vs girl 0.0690 (mơ hồ); đọc gap trước khi tin top-1: 0.7876 vs 0.0018.</li>
+      <li><strong>bert-base-uncased lowercase mọi thứ</strong> — sequence ra "the capital of france is paris." kể cả input có hoa.</li>
+      <li><strong>MLM bidirectional khác causal (lab 11)</strong> — che token &amp; đoán từ hai phía; sinh text tự do thì chuyển sang causal LM.</li>
+      <li><strong>top_k chỉ cắt output</strong> — <code>--top-k 1</code> hay 5, top-1 vẫn 0.4168; softmax tính trên toàn vocabulary rồi mới cắt.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>MLM</dt><dd>Masked Language Modeling — pretrain bằng cách che token rồi dự đoán lại từ ngữ cảnh hai phía (bidirectional).</dd></div>
+      <div><dt>[MASK]</dt><dd>Token đặc biệt (<code>tokenizer.mask_token</code>) đánh dấu vị trí cần điền; bắt buộc xuất hiện trong input, không là SystemExit.</dd></div>
+      <div><dt>fill-mask</dt><dd>Task/pipeline Hugging Face: nhận câu có [MASK], trả list {score, sequence, token} sắp theo xác suất giảm dần.</dd></div>
+      <div><dt>score</dt><dd>Xác suất softmax của token đề xuất tại vị trí mask, trên toàn vocabulary; các ứng viên cùng câu chia sẻ một phân bố.</dd></div>
+      <div><dt>top_k</dt><dd>Số dự đoán in ra (mặc định 5 trong script); chỉ cắt kết quả đã tính, không đổi phân bố.</dd></div>
+      <div><dt>bidirectional</dt><dd>Attention chạy cả hai phía của token — đặc trưng encoder BERT, khác causal mask một chiều của GPT (lab 11).</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 16 · Lesson 16.12 — BERT MLM Fill-Mask</span>
+    <span class="mono">bert-base-uncased · top_k=5 · paris 0.4168 · nurse 0.8309 · gap min 0.0018</span>
+  </div>
+</footer>
+
+<script type="application/json" id="lesson-data">
+{"meta":{"lesson":"16.12","title":"BERT MLM Fill-Mask","source":"12_bert_mlm_fill_mask.py","model":"google-bert/bert-base-uncased","top_k_default":5,"runtime":"transformers 5.16.1 / torch 2.14.0+cpu","note":"mọi score lấy từ run thật của script"},"runs":[{"id":"france","label":"France capital","text":"The capital of France is [MASK].","preds":[["paris",0.4168],["lille",0.0714],["lyon",0.0634],["marseille",0.0444],["tours",0.0303]],"note":"Context mạnh: paris 0.4168 gấp ~5.8× dòng nhì — gap 0.3454, top-1 tin cậy. Top-5 cộng 0.6263.","cmpNote":"gap lớn — tin top-1"},{"id":"love","label":"Love + ML","text":"I love [MASK] and machine learning.","preds":[["math",0.2245],["computers",0.1838],["mathematics",0.0973],["science",0.0623],["robotics",0.0436]],"note":"Nhiều ứng viên hợp lý: math 0.2245 vs computers 0.1838 — gap 0.0407, top-5 cộng 0.6115. Đọc thêm rank 2-3.","cmpNote":"nhiều ứng viên"},{"id":"mat","label":"Ambiguous (mat)","text":"The [MASK] sat on the mat.","preds":[["girl",0.0690],["man",0.0672],["dog",0.0565],["boy",0.0537],["woman",0.0301]],"note":"Mơ hồ nhất: girl 0.0690 vs man 0.0672 — gap 0.0018. Top-5 cộng 0.2765 → 0.7235 xác suất ngoài top-5. Đừng tin blind top-1.","cmpNote":"mơ hồ — gap 0.0018"},{"id":"hospital","label":"Hospital role","text":"She works at a hospital as a [MASK].","preds":[["nurse",0.8309],["doctor",0.0433],["receptionist",0.0357],["maid",0.0071],["nanny",0.0057]],"note":"Context mạnh nhất: nurse 0.8309 vs doctor 0.0433 — gap 0.7876, top-5 cộng 0.9227. Mô hình rất chắc.","cmpNote":"rất chắc — gap 0.7876"},{"id":"deep","label":"Deep __ models","text":"Deep [MASK] models learn representations.","preds":[["learning",0.4158],["neural",0.0739],["computational",0.0192],["quantum",0.0162],["mathematical",0.0159]],"note":"learning 0.4158 vs neural 0.0739 — gap 0.3419. Collocation 'deep learning' rất mạnh trong pretraining data.","cmpNote":"collocation mạnh"}]}
+</script>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab fill-mask explorer: 5 câu thật, bar chart top-k ══ */
+(() => {
+  const DATA = JSON.parse(document.getElementById("lesson-data").textContent);
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  function draw() {
+    const run = DATA.runs[Number($("sentenceSelect").value)];
+    const topk = Number($("topkSlider").value);
+    const preds = run.preds.slice(0, topk);
+    const c = $("predCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height;
+    ctx.clearRect(0, 0, W, H);
+
+    const fg = cssVar("--fg") || "#151922";
+    const muted = cssVar("--muted") || "#5d6675";
+    const line = cssVar("--line") || "#dfe4ec";
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const c1 = cssVar("--c1") || "#ff7f0e";
+
+    const padL = 132, padR = 78, padT = 44, padB = 30;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const rowH = plotH / Math.max(preds.length, 1);
+    const barH = Math.min(26, rowH * 0.55);
+
+    /* lưới dọc theo xác suất 0 → 1 */
+    ctx.strokeStyle = line; ctx.lineWidth = 1;
+    ctx.fillStyle = muted;
+    ctx.font = "11px 'JetBrains Mono', monospace";
+    ctx.textAlign = "center";
+    for (let g = 0; g <= 4; g++) {
+      const x = padL + (g / 4) * plotW;
+      ctx.beginPath(); ctx.moveTo(x, padT - 6); ctx.lineTo(x, H - padB + 4); ctx.stroke();
+      ctx.fillText((g / 4).toFixed(2), x, H - padB + 18);
+    }
+
+    /* tiêu đề = câu input */
+    ctx.textAlign = "left";
+    ctx.fillStyle = fg;
+    ctx.font = "bold 13px 'JetBrains Mono', monospace";
+    ctx.fillText(run.text, padL - 120, 24);
+
+    preds.forEach((p, i) => {
+      const y = padT + i * rowH + (rowH - barH) / 2;
+      const w = Math.max(2, p[1] * plotW);
+
+      /* nhãn token (phải, sát bar) */
+      ctx.fillStyle = fg;
+      ctx.font = (i === 0 ? "bold " : "") + "13px 'JetBrains Mono', monospace";
+      ctx.textAlign = "right";
+      ctx.fillText(p[0], padL - 12, y + barH / 2 + 4);
+
+      /* thanh */
+      ctx.fillStyle = i === 0 ? c0 : c1;
+      ctx.globalAlpha = i === 0 ? 1 : 0.55;
+      ctx.fillRect(padL, y, w, barH);
+      ctx.globalAlpha = 1;
+
+      /* giá trị score */
+      ctx.fillStyle = i === 0 ? c0 : muted;
+      ctx.font = (i === 0 ? "bold " : "") + "12px 'JetBrains Mono', monospace";
+      ctx.textAlign = "left";
+      ctx.fillText(p[1].toFixed(4), padL + w + 8, y + barH / 2 + 4);
+    });
+  }
+
+  function update() {
+    const idx = Number($("sentenceSelect").value);
+    const run = DATA.runs[idx];
+    const topk = Number($("topkSlider").value);
+    const preds = run.preds.slice(0, topk);
+    const top1 = run.preds[0];
+    const gap = top1[1] - run.preds[1][1];
+    const sum = preds.reduce((a, b) => a + b[1], 0);
+
+    $("sentenceLabel").textContent = run.label;
+    $("sentenceView").innerHTML = run.text.replace(
+      "[MASK]", "<strong style=\"color:var(--accent)\">[MASK]</strong>"
+    );
+    $("topkLabel").textContent = String(topk);
+    $("valTop1").textContent = top1[0];
+    $("valScore").textContent = top1[1].toFixed(4);
+    $("valGap").textContent = gap.toFixed(4);
+    $("valSum").textContent = sum.toFixed(4);
+    $("interpret").textContent = run.note;
+    $("canvasNote").textContent = "top_k=" + topk + " · " + preds.length + "/5 dòng · score = softmax";
+    draw();
+  }
+
+  $("sentenceSelect").addEventListener("change", update);
+  $("topkSlider").addEventListener("input", update);
+  update();
+
+  /* ── Bảng so sánh 5 câu ── */
+  const tb = document.getElementById("cmp-tbody");
+  tb.innerHTML = "";
+  DATA.runs.forEach(run => {
+    const p = run.preds;
+    const gap = p[0][1] - p[1][1];
+    const sum = p.reduce((a, b) => a + b[1], 0);
+    const tr = document.createElement("tr");
+    const gapCell = gap < 0.01
+      ? "<span style=\"color:var(--c1-ink);font-weight:600\">" + gap.toFixed(4) + "</span>"
+      : "<span class=\"good\">" + gap.toFixed(4) + "</span>";
+    tr.innerHTML =
+      "<td class=\"mono\">" + run.text + "</td>" +
+      "<td class=\"mono\">" + p[0][0] + "</td>" +
+      "<td class=\"num\">" + p[0][1].toFixed(4) + "</td>" +
+      "<td class=\"num\">" + gapCell + "</td>" +
+      "<td class=\"num\">" + sum.toFixed(4) + "</td>" +
+      "<td class=\"muted\">" + run.cmpNote + "</td>";
+    tb.appendChild(tr);
+  });
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l1612-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l1612-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+
+</body>
+</html>

@@ -1,0 +1,1852 @@
+<meta charset="utf-8">
+<title>Randomized &amp; Incremental PCA</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M3 12 L6 6 L9 9 L13 4' fill='none' stroke='%231f77b4' stroke-width='1.8'/><path d='M3 13 L6 9 L9 11 L13 7' fill='none' stroke='%23ff7f0e' stroke-width='1.4' stroke-dasharray='2 2'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 8.4 về Randomized PCA và Incremental PCA: so sánh full SVD với randomized approximation và incremental mini-batch partial_fit, np.memmap out-of-core, benchmark thời gian fit, subspace angle đối chiếu, số thành phần giữ lại, bài giảm chiều chương 8. Hay còn gọi là bài PCA nhanh, incremental PCA, lesson 8.4.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/8.x (tab:blue/tab:orange). Font: Be
+   Vietnam Pro + Space Grotesk + JetBrains Mono. Layout: 5 khối
+   Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab slider k=5..30 (step5): 3 method cards
+   (Full/Randomized/Incremental) variance + MSE từ JSON curves;
+   benchmark table từ summary; quiz reveal 6 câu. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Lab: slider + canvases ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.lab-plot canvas + canvas { margin-top: 10px; }
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+.sw-line.dash { border-top-style: dashed; border-top-color: var(--c1); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+/* ── Protocol V2 additions ── */
+.v2-box{border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-top:14px;background:var(--surface-2)}
+.v2-box h4{margin:0 0 8px;font-size:0.95rem;color:var(--c1-ink)}
+.v2-box ul,.v2-box ol{margin:6px 0;padding-left:20px}
+.v2-box li{font-size:0.92rem;line-height:1.65;margin-bottom:4px}
+.v2-lvl{display:block;font-weight:600;color:var(--c0);font-size:0.9rem;margin-top:8px}
+.v2-diagram{background:var(--surface);border:1px dashed var(--line);border-radius:8px;padding:12px 14px;margin-top:12px;overflow-x:auto;font:12px/1.5 "JetBrains Mono",monospace;color:var(--fg);white-space:pre}
+.v2-mastery label{display:flex;gap:8px;align-items:flex-start;font-size:0.9rem;line-height:1.5;margin:5px 0;cursor:pointer}
+</style>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 8.4</span>
+    <span class="name">Randomized &amp; Incremental PCA</span>
+    <span class="file mono">lesson_8_4_randomized_incremental_pca.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 8 · Dimensionality Reduction phần 4</span>
+    <h1>Randomized PCA &amp; Incremental PCA</h1>
+    <p class="lead">
+      <code>PCA</code> mặc định tính <strong>full SVD</strong> — chính xác
+      nhưng tốn kém khi chỉ cần d thành phần đầu. Bài này so sánh 3 solver
+      trên cùng dataset: <strong>full</strong> (chuẩn), <strong>randomized</strong>
+      (xấp xỉ nhanh khi d ≪ n), <strong>incremental</strong> (mini-batch
+      cho dữ liệu không vừa RAM) — kèm demo <strong>memmap</strong> đọc
+      batch từ đĩa.
+    </p>
+    <ul class="chips">
+      <li>svd_solver="randomized"</li>
+      <li>IncrementalPCA · partial_fit</li>
+      <li>np.memmap out-of-core</li>
+      <li>Subspace angle đối chiếu</li>
+      <li>MNIST 784→154 (optional)</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>3 cách tính PCA — khi nào dùng cách nào?</h2>
+    <p class="intro prose">
+      Học theo Chapter 8 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron) — phần "Randomized PCA" và "Incremental PCA".
+    </p>
+
+    <div class="easybox">
+      <div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+      <p><strong>Ví dụ đời thường:</strong> Đề cương 1.000 trang mà chỉ cần 30 ý chính. Đọc từng chữ (full) mất cả ngày; đọc lướt rồi đào sâu phần quan trọng (randomized) nhanh hơn nhiều mà vẫn đủ ý; hoặc chia nhỏ đọc từng tập (incremental) — không cần bê cả chồng lên bàn.</p>
+      <p><strong>Bài này học gì:</strong> 3 cách rút gọn dữ liệu (PCA — giữ phần quan trọng nhất) để xử lý cả dữ liệu quá lớn.</p>
+      <p><strong>Sau bài này bạn sẽ:</strong> tự chọn cách tính phù hợp và giải thích vì sao.</p>
+      <div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong> full SVD = đọc hết từng chữ; randomized = đọc lướt có chọn lọc; incremental = xử lý từng phần; memmap = đọc từ đĩa thay vì bê hết vào RAM; variance = phần thông tin giữ lại.</div>
+    </div>
+
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+    <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Muốn rút <strong>30 thành phần chính</strong> từ dữ liệu 1.500×1.000 (bài này) hay 60.000×784 (MNIST của sách), nhưng <strong>full SVD</strong> phải phân rã toàn bộ ma trận — tốn 10,53s trên máy này dù chỉ giữ d=30; dữ liệu lớn hơn nữa thì không vừa RAM. </span></div>
+    <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Randomized PCA fit chỉ <strong>1,14s</strong> (~9× nhanh hơn) mà vẫn đạt variance <strong>99,93%</strong> và MSE <strong>0,021365</strong> giống full; <code>IncrementalPCA</code> + <code>np.memmap</code> stream batch từ đĩa — dữ liệu không vừa RAM vẫn fit được, output reduced (1.500×30) cũng ghi ra memmap. </span></div>
+    <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Trước đây PCA mặc định luôn tính <strong>full SVD</strong> (<code>svd_solver="full"</code>) — chính xác tuyệt đối nhưng tính cả những thành phần ta vứt đi; khi dữ liệu quá lớn thì phải chia tay/downsample thủ công hoặc mua máy nhiều RAM hơn. </span></div>
+    <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v">Full SVD chậm vô ích khi d ≪ n (10,53s vs 1,14s trong bài) và <em>không chạy nổi</em> dữ liệu không vừa RAM; downsample thủ công làm mất variance <em>trước khi</em> PCA kịp nhìn thấy, còn kết quả thì không còn là PCA trên dữ liệu thật. </span></div>
+    </div>
+
+    <div class="defn">
+      <strong>Bài toán:</strong> full SVD phân rã <em>toàn bộ</em> ma trận
+      m×n — chi phí lớn trong khi ta thường chỉ cần <strong>d thành phần
+      đầu</strong> (d ≪ n). Câu hỏi: tính xấp xỉ nhanh hơn ở đâu, và dữ
+      liệu quá lớn để vừa RAM thì làm sao?
+    </div>
+
+    <div class="v2-box v2-goals">
+      <h4>🎓 Mục tiêu bài học (§16.2)</h4>
+      <ul>
+        <li><strong>Hiểu:</strong> vì sao full SVD phân rã toàn bộ ma trận 1.500×1.000 trong khi chỉ cần d=30 thành phần đầu — và 3 solver (full / randomized / incremental) khác nhau ở constraint nào: RAM, thời gian, hay độ chính xác tuyệt đối.</li>
+        <li><strong>Giải thích được:</strong> vì sao randomized fit chỉ 1,14s (~9× nhanh hơn full 10,53s) mà variance <code>0.999295</code> và MSE <code>0.021365</code> vẫn khớp full tới ~10⁻⁹; và tại sao phải đối chiếu bằng subspace angle thay vì so trực tiếp hệ số PC.</li>
+        <li><strong>Tự chạy/code được:</strong> chạy <code>lesson_8_4_randomized_incremental_pca.py</code>, dùng <code>PCA(svd_solver="randomized")</code> và <code>IncrementalPCA(n_components=30, batch_size=300).partial_fit</code> stream từ <code>np.memmap</code> (float32, shape=(1500, 1000)) ra file đĩa.</li>
+        <li><strong>Vận dụng vào:</strong> chọn solver cho bài toán thật — d ≪ n (như MNIST 784→154) thì randomized; dữ liệu không vừa RAM thì incremental + memmap; dataset nhỏ thì overhead có thể làm full nhanh hơn, luôn đo thay vì mặc định.</li>
+      </ul>
+    </div>
+
+    <div class="v2-box v2-levels">
+      <h4>🧠 Ba cấp độ hiểu (§1.2)</h4>
+      <span class="v2-lvl">Level 1 — ELI5:</span>
+      Đề cương 1.000 trang mà chỉ cần 30 ý chính: đọc hết từng chữ (full) mất cả ngày; đọc lướt có chọn lọc (randomized) nhanh hơn mà vẫn đủ ý; chia từng tập đọc dần (incremental) thì không cần bê cả chồng lên bàn.
+      <span class="v2-lvl">Level 2 — Kỹ thuật:</span>
+      PCA chọn d eigenvector phương sai lớn nhất. Full SVD phân rã toàn bộ 1.500×1.000; randomized chiếu ngẫu nhiên để "khuếch đại" d hướng phương sai rồi SVD trên ma trận nhỏ; IncrementalPCA cộng dồn ước lượng từ mỗi batch b ≥ n_components=30 mẫu qua <code>partial_fit</code>.
+      <span class="v2-lvl">Level 3 — Engineering:</span>
+      Đánh đổi đo được trên máy này: full 10,53s (chuẩn, làm ground truth) vs randomized 1,14s (xấp xỉ, kiểm bằng subspace angle ~10⁻¹³°) vs incremental 6,03s (batch overhead nhưng chạy được out-of-core với angle ~10⁻⁵°). Timings machine-specific — kết quả variance/MSE/angle mới là bất biến mang đi so được.
+    </div>
+
+    <div class="v2-box v2-math">
+      <h4>🔢 Ví dụ số nhỏ — Math Intuition (§4)</h4>
+      <p style="font-size:0.92rem;line-height:1.65;margin:0">Công thức: <code>cumulative_variance(k) = Σ_{i=1..k} λ_i / Σ_{j=1..1000} λ_j</code> — tổng phương sai của k thành phần đầu chia tổng phương sai toàn bộ 1.000 chiều (λ = eigenvalue của covariance).</p>
+      <ul>
+        <li><strong>Bước 1 — k=5:</strong> Σλ_{1..5} / Σλ_total = <code>0.224824</code> → chỉ giữ <strong>22,48%</strong> thông tin, MSE reconstruction còn lớn <code>23.495346</code> (curves trong <code>lesson_8_4_solutions.json</code>).</li>
+        <li><strong>Bước 2 — k=25:</strong> tăng dần tới <code>0.881366</code> → <strong>88,14%</strong>, MSE giảm còn <code>3.595773</code> — còn thiếu ~11,86% variance của latent thứ 26–30.</li>
+        <li><strong>Bước 3 — k=30:</strong> Σλ_{1..30} / Σλ_total = <code>0.9992951261926596</code> → <strong>99,9295%</strong>, MSE = <code>0.021365</code> — khớp đúng số in terminal: "variance=0.999295 | reconstruction MSE=0.021365" (output thật của script, seed 42).</li>
+      </ul>
+    </div>
+
+    <pre class="v2-diagram">X 1500×1000 (seed 42, 30 latent factors)
+│
+├─ Full SVD toàn bộ ma trận ────────► components 30×1000 ─── 10.53s
+├─ Randomized: chiếu ngẫu nhiên ────► SVD ma trận nhỏ ──────► 1.14s
+└─ np.memmap float32 (1500×1000) trên đĩa
+     └─ partial_fit batch 300 mẫu × 5 ► cộng dồn ước lượng ─► 6.03s
+           │
+           ▼
+cả 3: variance 0.999295 · MSE 0.021365 · angle ~1.2e-13° / ~1.2e-5°</pre>
+
+    <h3 style="margin-top:26px">Solver 1 · Full SVD (mặc định)</h3>
+    <p class="muted" style="font-size:0.9rem">
+      <code>PCA(svd_solver="full")</code> — chính xác tuyệt đối, dùng làm
+      <em>ground truth</em> để đối chiếu. Chi phí tăng mạnh với n (số
+      feature) — dataset rộng (nghìn features) sẽ chậm.
+    </p>
+
+    <h3 style="margin-top:26px">Solver 2 · Randomized — xấp xỉ có kiểm soát</h3>
+    <div class="fx">
+      <span class="lbl">Định tính (theo sách — không ép big-O cụ thể)</span>
+      <code>PCA(svd_solver="randomized")</code> — chiếu ngẫu nhiên để "khuếch
+      đại" d thành phần lớn nhất rồi SVD trên ma trận nhỏ
+    </div>
+    <ul class="vars">
+      <li>Nhanh nhất khi <strong>d ≪ n</strong> — đúng kịch bản MNIST của sách (784 → 154)</li>
+      <li>Là <em>xấp xỉ</em>: chất lượng phụ thuộc <code>n_components</code>, <code>iterated_power</code>, <code>random_state</code></li>
+      <li>Dataset nhỏ có thể bị overhead — full lại nhanh hơn (đo bằng mắt ở bảng benchmark)</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Solver 3 · Incremental — vừa RAM bằng mini-batch</h3>
+    <div class="fx">
+      <span class="lbl">Streaming: dữ liệu không nằm gọn trong bộ nhớ</span>
+      IncrementalPCA(n_components=d, batch_size=b) &nbsp;→&nbsp;
+      model.<b>partial_fit</b>(batch) với mỗi batch b ≥ d
+    </div>
+    <ul class="vars">
+      <li>Mỗi batch phải có <strong>≥ n_components mẫu</strong> — không sẽ ValueError</li>
+      <li>Ước lượng SVD theo từng batch, cộng dồn — xấp xỉ nhưng ổn định</li>
+      <li>Kết hợp <strong>np.memmap</strong>: mảng nằm trên đĩa, đọc batch — dữ liệu TB không cần vừa RAM</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Memmap — dữ liệu trên đĩa</h3>
+    <div class="fx">
+      <span class="lbl">Ghi/đọc mảng thô, mở lại phải nhớ dtype + shape</span>
+      mm = <b>np.memmap</b>(path, dtype="float32", mode="w+", shape=(m, n))
+    </div>
+    <p class="muted" style="font-size:0.9rem;margin-top:8px">
+      File <code>.mmap</code> trong <code>outputs/</code> là demo này:
+      1.500×1.000 float32 ghi ra đĩa, IPCA stream batch từ đó, output
+      reduced (1.500×30) cũng ghi ra memmap — không lúc nào cần cả 2
+      ma trận full trong RAM.
+    </p>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Cảnh báo:</strong> thời gian fit là <em>machine-specific</em>
+      — số trong bảng benchmark thay đổi theo máy/CPU/BLAS. Điều bền vững
+      là <em>tương quan</em>: randomized ≪ full khi d nhỏ; và kết quả
+      (variance, MSE, subspace) phải khớp nhau tới xấp xỉ số — đó mới là
+      bằng chứng 3 solver "cùng giải một bài".
+    </div>
+  </div>
+</section>
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy bằng một trong hai cách —
+      Notebook (bản chính <code>lesson_8_4_randomized_incremental_pca.ipynb</code>;
+      <code>lesson_8_4_executed.ipynb</code> là bản đã chạy có output) hoặc
+      script. Offline: dataset tổng hợp 1.500×1.000 (30 latent, seed 42).
+      <code>--mnist</code> là optional, cần mạng.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup môi trường</header>
+<pre>cd chapter8_lesson_8_4
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+jupyter lab                                     <span class="dim"># cách 1 (khuyến nghị): Notebook</span>
+python lesson_8_4_randomized_incremental_pca.py  <span class="dim"># cách 2: chạy hết (offline)</span>
+python lesson_8_4_randomized_incremental_pca.py --mnist  <span class="dim"># optional: MNIST (cần mạng)</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_8_4.html</code><span>Trang bạn đang đọc — lab 3 solver</span></li>
+      <li><code>lesson_8_4_randomized_incremental_pca.ipynb</code><span>Notebook chính 23 cells</span></li>
+      <li><code>lesson_8_4_executed.ipynb</code><span>Bản đã chạy (có output)</span></li>
+      <li><code>lesson_8_4_randomized_incremental_pca.py</code><span>Script benchmark + memmap demo</span></li>
+      <li><code>lesson_8_4_solutions.json</code><span>Summary + curves cho HTML</span></li>
+      <li><code>outputs/pca_solver_comparison.csv</code><span>Bảng 3 solver</span></li>
+      <li><code>outputs/*.mmap</code><span>Demo memmap (float32 trên đĩa)</span></li>
+      <li><code>outputs/*.png</code><span>3 biểu đồ từ lần chạy thật</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Benchmark 3 solver trên cùng data</h3>
+    <div class="snippet">
+      <header>lesson_8_4_randomized_incremental_pca.py · run_main() (trích)</header>
+<pre>full, full_time = fit_timed(<span class="tok-k">PCA</span>(n_components=<span class="tok-n">30</span>, svd_solver=<span class="tok-s">"full"</span>), X)
+randomized, random_time = fit_timed(
+    <span class="tok-k">PCA</span>(n_components=<span class="tok-n">30</span>, svd_solver=<span class="tok-s">"randomized"</span>, random_state=<span class="tok-n">42</span>), X)
+incremental, inc_time = fit_incremental_partial(X, <span class="tok-n">30</span>, batch_size=<span class="tok-n">300</span>)
+<span class="tok-c"># Đối chiếu subspace (dấu PC tùy ý → so góc, không so hệ số):</span>
+angle = <span class="tok-n">np</span>.degrees(subspace_angles(full.components_.T, randomized.components_.T))</pre>
+    </div>
+
+    <h3 style="margin-top:26px">Incremental theo batch + memmap</h3>
+    <div class="snippet">
+      <header>lesson_8_4_randomized_incremental_pca.py · fit_incremental_memmap() (trích)</header>
+<pre>mm = <span class="tok-n">np</span>.memmap(raw_path, dtype=<span class="tok-s">"float32"</span>, mode=<span class="tok-s">"w+"</span>, shape=X.shape)
+mm[:] = X.astype(<span class="tok-s">"float32"</span>); mm.flush()
+
+X_mm = <span class="tok-n">np</span>.memmap(raw_path, dtype=<span class="tok-s">"float32"</span>, mode=<span class="tok-s">"r"</span>, shape=X.shape)
+model = <span class="tok-k">IncrementalPCA</span>(n_components=<span class="tok-n">30</span>, batch_size=<span class="tok-n">300</span>)
+<span class="tok-k">for</span> i <span class="tok-k">in</span> range(<span class="tok-n">0</span>, len(X_mm), <span class="tok-n">300</span>):
+    model.partial_fit(X_mm[i:i+<span class="tok-n">300</span>])   <span class="tok-c"># stream từ đĩa, không load full</span></pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python lesson_8_4_randomized_incremental_pca.py · output thật</header>
+<pre>Lesson 8.4 — Randomized PCA & Incremental PCA
+Dataset: 1500 samples × 1000 features; latent factors=30
+Target components=30; incremental batch size=300
+Full PCA           | variance=0.999295 | reconstruction MSE=0.021365 | time=10.5261s
+Randomized PCA     | variance=0.999295 | reconstruction MSE=0.021365 | time=1.1356s
+Incremental PCA    | variance=0.999295 | reconstruction MSE=0.021365 | time=6.0303s
+Largest principal angle (full vs randomized): 0.000000 degrees
+Largest principal angle (full vs incremental): 0.000012 degrees
+Memmap input: synthetic_features.mmap | shape=(1500, 1000) | dtype=float32
+Memmap reduced: synthetic_reduced.mmap | shape=(1500, 30) | IPCA fit time=8.0156s
+
+Saved CSV, JSON, figures, and memmap demonstration outputs in: outputs</pre>
+    </div>
+    <p class="muted" style="font-size:0.8rem">
+      * Thời gian là của máy này (laptop, seed 42) — máy bạn sẽ khác; hãy
+      chạy lại để lấy bảng của riêng bạn. Variance/MSE/angle là bất biến.
+    </p>
+
+    <figure class="figure">
+      <img src="outputs/01_explained_variance_comparison.png" alt="Cumulative variance 3 solver chồng lên nhau" width="920" height="540">
+      <figcaption>
+        Output thật — 3 curve cumulative variance (Full/Randomized/Incremental)
+        gần như trùng nhau: cùng dataset, cùng d=30, cùng kết quả tới
+        xấp xỉ số.
+      </figcaption>
+    </figure>
+  </div>
+</section>
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>3 solver, cùng kết quả — khác nhau ở chỗ nào?</h2>
+    <p class="intro prose">
+      Lab dùng kết quả precomputed từ script (nhúng trong
+      <code>lesson_8_4_solutions.json</code>) — trình duyệt <em>không</em>
+      fit model. Kéo slider chọn <strong>k</strong> ∈ {5…30} để so variance
+      và MSE của cả 3 solver tại cùng k; bảng benchmark cho thời gian fit
+      trên máy này.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="compareChart" width="900" height="380" aria-label="Cumulative variance theo k của 3 solver"></canvas>
+        <div class="metrics" id="methodCards" style="margin-top:12px"></div>
+      </div>
+
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-line" style="border-top-color:var(--c0)"></i>Full PCA</span>
+        <span><i class="sw-line" style="border-top-color:var(--c1)"></i>Randomized PCA</span>
+        <span><i class="sw-line" style="border-top-color:var(--success)"></i>Incremental PCA</span>
+        <span class="mono" id="chartNote">Marker = k hiện tại</span>
+      </div>
+
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="k">Số thành phần giữ lại (k)</label>
+            <span class="c-value" id="kLabel">k = 30</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="k" min="5" max="30" step="5" value="30" aria-label="Số thành phần giữ lại">
+          </div>
+          <p class="ctrl-note">
+            Các giá trị variance/MSE tại 6 mốc k được precomputed cho cả 3
+            solver. Ở k=30: cả ba chạm variance ≈ <strong>99.93%</strong> và
+            MSE ≈ <strong>0.0214</strong> — bằng chứng cùng nghiệm. Khi k
+            nhỏ (5–15), randomized vẫn bám sát full, incremental lệch đôi
+            chút do approximate theo batch.
+          </p>
+        </div>
+
+        <div class="readout">
+          <h3>Subspace angle (full vs solver khác)</h3>
+          <dl>
+            <dt>Max angle · Randomized</dt><dd class="good" id="angRand">—</dd>
+            <dt>Max angle · Incremental</dt><dd class="good" id="angIncr">—</dd>
+            <dt>Variance · cả 3 (k hiện tại)</dt><dd id="varAll">—</dd>
+            <dt>MSE · cả 3 (k hiện tại)</dt><dd id="mseAll">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Benchmark trên máy này (render từ JSON)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Method</th><th>Fit time (s)</th><th>Variance retained</th><th>Reconstruction MSE</th></tr>
+        </thead>
+        <tbody id="bench-tbody">
+          <tr><td colspan="4" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted" style="font-size:0.8rem">
+      * Thời gian <strong>machine-specific</strong> — số trên máy này (laptop,
+      seed 42); máy bạn sẽ khác. Variance/MSE/angle là bất biến. Randomized
+      là xấp xỉ — phát huy khi d ≪ n; dataset nhỏ có thể khiến full nhanh
+      hơn do overhead.
+    </p>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Kết quả gần như trùng khớp</strong>: cả 3 solver cho
+      variance <span class="mono">0.999295</span> và MSE
+      <span class="mono">0.021365</span> (khác ở chữ số ~10⁻⁹) — cùng
+      nghiệm thực tế.</li>
+      <li><strong>Subspace angle</strong>: randomized so với full =
+      <span class="mono good">~10⁻¹³°</span> (mức sai số máy — gần như
+      trùng trục), incremental = <span class="mono">~10⁻⁵°</span> — nhỏ
+      nhưng <em>thật</em>, do approximate theo batch.</li>
+      <li><strong>Thời gian (máy này)</strong>: Full <span class="mono">10.53s</span>
+      → Randomized <span class="mono good">1.14s</span> (~9× nhanh hơn) →
+      Incremental <span class="mono">6.03s</span> (batch overhead, nhưng
+      đổi lại là chạy được với dữ liệu không vừa RAM).</li>
+      <li><strong>Trade-off không miễn phí</strong>: randomized đổi độ
+      chính xác lấy tốc độ (kiểm bằng subspace angle); incremental đổi
+      tốc độ + trạng thái streaming. Chọn theo constraint thật, không
+      theo "nghe nhanh hơn".</li>
+    </ul>
+
+    <div class="grid2" style="margin-top:16px">
+      <figure class="figure" style="margin-top:0">
+        <img src="outputs/02_reconstruction_mse.png" alt="Reconstruction MSE của 3 solver" width="850" height="500">
+        <figcaption>MSE reconstruction gần như bằng nhau ở d=30 cho cả 3.</figcaption>
+      </figure>
+      <figure class="figure" style="margin-top:0">
+        <img src="outputs/03_fit_time_comparison.png" alt="Thời gian fit của 3 solver" width="850" height="500">
+        <figcaption>Fit time trên máy này — randomized nhanh nhất, full chậm nhất.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Chọn solver nào cho bài toán thật?</h2>
+    <p class="intro prose">
+      Cả 3 solver cùng giải một bài PCA — khác nhau ở constraint mà bạn
+      đang mắc: RAM, thời gian, hay độ chính xác tuyệt đối.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Full PCA — tham chiếu</div>
+        <p>Dùng khi data vừa RAM và thời gian compute chấp nhận được —
+        đây là <em>ground truth</em> để đối chiếu solver khác. Cũng là
+        lựa chọn mặc định của <code>PCA()</code>.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Randomized — d ≪ n</div>
+        <p>Giữ vài trăm PC từ dữ liệu nghìn features (MNIST 784→154 là
+        ví dụ của sách). Xấp xỉ nhưng kiểm soát được
+        (<code>iterated_power</code>, <code>random_state</code>).</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Incremental — không vừa RAM</div>
+        <p><code>partial_fit</code> theo mini-batch: mỗi batch ≥ d mẫu.
+        Streaming với <code>np.memmap</code> để dữ liệu nằm trên đĩa —
+        dataset TB không cần load full vào RAM.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Ví dụ MNIST của sách</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <code>PCA(n_components=154, svd_solver="randomized")</code> trên
+          60.000×784 — chạy <code>--mnist</code> để tái hiện (cần mạng,
+          fit 60k mẫu khá nặng). Bài offline dùng dataset tổng hợp
+          1.500×1.000 để cùng một bài benchmark chạy được mọi nơi.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy khi đo benchmark</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) Thời gian <em>machine-specific</em> — đừng mang số máy này
+          đi so máy khác; (2) warm-up/cache của BLAS làm số lắc giữa các
+          lần chạy; (3) randomized <em>phụ thuộc seed</em> — cần
+          <code>random_state</code> để tái lập; (4) so sánh công bằng
+          phải cùng n_components, cùng data, cùng máy.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và chạy imports (venv + pip install)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy Notebook từng cell — hiểu 3 solver khác nhau ở đâu</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Chạy script — đối chiếu bảng benchmark + subspace angle</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Mở Interactive HTML — kéo slider k, đọc 3 method cards</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Xem 3 biểu đồ + 4 file memmap trong outputs/</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Khi nào chọn randomized thay vì
+      full SVD?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        Khi <strong>d ≪ n</strong> (giữ ít thành phần từ dữ liệu rất
+        rộng) và chấp nhận xấp xỉ — randomized chiếu ngẫu nhiên rồi SVD
+        trên ma trận nhỏ. Dataset <em>nhỏ</em> có thể bị overhead làm
+        randomized chậm hơn full — luôn đo, đừng mặc định.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> <code>IncrementalPCA.partial_fit</code>
+      có ràng buộc gì với mỗi batch?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        Mỗi batch phải có <strong>≥ n_components mẫu</strong> — nếu không
+        sẽ ValueError (script của bài cũng check điều này). Với d=30,
+        batch_size=300 là thoải mái; tail batch cuối thiếu mẫu cần gộp
+        vào batch trước.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> 3 solver cho kết quả giống hệt
+      nhau à?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        Gần như: variance <code>0.999295</code> và MSE <code>0.021365</code>
+        giống tới ~10⁻⁹. Subspace angle: randomized ~10⁻¹³° (mức sai số
+        máy), incremental ~10⁻⁵° (nhỏ nhưng thật — approximate theo batch).
+        Randomized <em>không phải</em> chính xác tuyệt đối — đó là lý do
+        phải đối chiếu bằng angle.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Vì sao so subspace angle mà không
+      so trực tiếp hệ số của các PC?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Vì <strong>dấu của PC tùy ý</strong> (bài 8.2): v và −v cùng là
+        một trục — solver khác nhau có thể trả dấu ngược nhau dù cùng
+        nghiệm. Góc giữa 2 subspace bất biến dấu:
+        <code>scipy.linalg.subspace_angles</code>. Angle ≈ 0 → cùng trục.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> <code>np.memmap</code> giải quyết
+      vấn đề gì, và lưu ý gì khi mở lại file?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        Mảng đặt trên <strong>đĩa</strong> — đọc batch bằng page cache,
+        không cần load hết vào RAM (đúng bài toán out-of-core). Khi mở
+        lại: phải truyền <strong>đúng dtype và shape</strong> lúc ghi
+        (<code>float32</code>, (1500, 1000)) — file .mmap không tự biết
+        kích thước của nó.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Thời gian full=10.5s, randomized=1.1s
+      trên máy này — kết luận "randomized luôn nhanh 9×" được không?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>Không.</strong> Đó là một measurement trên một
+        dataset/máy/seed cụ thể (timings machine-specific). Tương quan
+        đúng là: randomized <em>có xu hướng</em> nhanh hơn khi d ≪ n;
+        overhead có thể đảo thứ hạng trên dữ liệu nhỏ. Tái lập bằng cách
+        chạy lại script trên máy bạn và so bảng riêng.
+      </div>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng <code>lesson_8_4_solutions.json</code>
+        — trong Notebook: (1) tìm k nhỏ nhất mà cả 3 solver đạt ≥95% variance
+        (dùng <code>curves</code>); (2) tính speedup = full/randomized từ
+        <code>summary</code> và nhận xét; (3) lấy max của
+        <code>subspace_angles_degrees</code> — đối chiếu với số in ra
+        terminal; (4) chạy lại script 2 lần — số nào đổi (fit_seconds),
+        số nào giữ nguyên (variance, MSE, angle), và giải thích vì sao.
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+      <p class="intro prose" style="margin-bottom:0">Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so hướng dẫn. Đây là cách một senior engineer học khi đọc paper.</p>
+      <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Nếu bạn chỉ cần 30 thành phần đầu từ ma trận 1.500×1.000, tại sao PCA mặc định vẫn tính full SVD — và điều đó lãng phí ở đâu?</summary>
+        <div class="soc-a">Full SVD phân rã <strong>toàn bộ</strong> ma trận trong khi 30 PC đầu đã giữ <strong>99,9295% variance</strong> — chi phí cho ~970 chiều còn lại bị tính rồi vứt bỏ. Trong bài, full mất <strong>10,53s</strong> còn randomized chỉ <strong>1,14s</strong> với cùng variance/MSE.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">What</span>Chiếu ngẫu nhiên trong randomized SVD &quot;khuếch đại&quot; d thành phần lớn nhất như thế nào, và vì sao hướng phương sai lớn không bị mất?</summary>
+        <div class="soc-a">Chiếu ngẫu nhiên kéo các phương sai lớn vào một không gian con ít chiều, rồi SVD trên ma trận <em>nhỏ</em> — chiếu ngẫu nhiên gần như không nén mất hướng phương sai lớn. Kiểm chứng trong bài: subspace angle full vs randomized chỉ <strong>~1,2×10⁻¹³°</strong> (mức sai số máy).</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">How</span>Dữ liệu không vừa RAM: bạn thiết kế pipeline fit PCA bằng IncrementalPCA và np.memmap ra sao?</summary>
+        <div class="soc-a">Ghi dữ liệu float32 ra file <code>.mmap</code> (1.500×1.000), mở lại với <strong>đúng dtype + shape</strong>, rồi <code>partial_fit</code> từng batch <strong>300</strong> mẫu (&gt;= n_components=30); reduced 1.500×30 cũng ghi ra memmap — không lúc nào cả 2 ma trận full nằm trong RAM.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">What if</span>Giảm batch_size xuống 20 trong khi n_components=30 thì chuyện gì xảy ra? Bài đã cảnh báo gì về batch cuối?</summary>
+        <div class="soc-a"><code>partial_fit</code> sẽ ném <strong>ValueError</strong> vì mỗi batch phải có <strong>&gt;= n_components mẫu</strong> (script của bài check điều này). Với batch_size=300 thì thoải mái, nhưng tail batch cuối thiếu mẫu phải gộp vào batch trước.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Với 3 con số fit time 10,53s / 1,14s / 6,03s của bài, bạn chọn solver nào cho production và đánh đổi điều gì?</summary>
+        <div class="soc-a">Randomized khi <strong>d ≪ n</strong> và cần tốc độ (~9× nhanh, đổi lại là xấp xỉ điều khiển bằng <code>random_state</code>/<code>iterated_power</code>); Incremental khi <strong>không vừa RAM</strong> (6,03s nhưng streaming được); full giữ làm <strong>ground truth</strong>. Chọn theo constraint thật — trên dữ liệu nhỏ overhead có thể đảo thứ hạng.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Nếu chạy randomized trên dataset rất nhỏ rồi kết luận &quot;randomized luôn nhanh 9×&quot;, bạn đã sai ở đâu? Những cái bẫy benchmark nào bài nêu?</summary>
+        <div class="soc-a">9× (10,53s → 1,14s) chỉ là <strong>một measurement</strong> trên máy/dataset/seed cụ thể — timings machine-specific. Dataset nhỏ có thể bị overhead làm randomized <em>chậm hơn</em> full, warm-up/cache BLAS làm số lắc giữa các lần chạy; randomized cũng phụ thuộc seed.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao tự kiểm chứng 3 solver &quot;cùng giải một bài&quot; thay vì tin số liệu có sẵn?</summary>
+        <div class="soc-a">Chạy <code>lesson_8_4_randomized_incremental_pca.py</code> rồi đối chiếu 3 bất biến: variance <code>0.999295</code>, MSE <code>0.021365</code> giống nhau tới ~10⁻⁹, và subspace angle full–randomized ~10⁻¹³° / full–incremental ~10⁻⁵° — đọc lại <code>outputs/pca_solver_comparison.csv</code> và bảng benchmark trong lab.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Bài 8.2, 8.3 và 8.5 đóng góp gì cho cách bạn chọn solver trong bài này?</summary>
+        <div class="soc-a">Bài <strong>8.2</strong> (PCA) cho biết dấu của PC là tùy ý nên phải so <strong>subspace angle</strong> chứ không so hệ số; bài <strong>8.3</strong> hướng chọn số thành phần k — chính là slider curves variance/MSE ở đây; bài <strong>8.5</strong> (Random Projection) là phương án chiếu ngẫu nhiên khác khi cần nhanh hơn nữa mà không cần PC đầy đủ.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Application</span>Production có dữ liệu clickstream 500 triệu dòng không vừa RAM: bạn triển khai 3 solver này thế nào trong pipeline?</summary>
+        <div class="soc-a">Fit <code>IncrementalPCA(n_components=30, batch_size=300)</code> streaming từng batch từ <code>np.memmap</code> trên đĩa, ghi reduced ra memmap cho mô hình downstream; chạy randomized trên một sample để đối chiếu nhanh, và full trên tập con làm ground truth để đo subspace angle trước khi tin pipeline.</div>
+      </details>
+      </div>
+
+    <div class="v2-box v2-exercises">
+      <h4>📝 Bài tập vận dụng (§12 C–G)</h4>
+      <ul>
+        <li><strong>C. Numerical:</strong> Từ terminal output: full = 10,5261s, randomized = 1,1356s — tính speedup = 10,5261 ÷ 1,1356 ≈ <strong>9,27×</strong>; rồi tính variance còn thiếu tại k=25 (100% − 88,14% ≈ 11,86%) và giải thích vì sao MSE khi đó vẫn là 3,595773.</li>
+        <li><strong>D. Coding:</strong> Viết cell đọc <code>lesson_8_4_solutions.json</code>, in bảng 6 mốc k ∈ {5…30} × 3 solver (variance, MSE) từ <code>curves</code>, rồi tìm k nhỏ nhất mà cả 3 đạt ≥ 95% variance — đối chiếu với <code>summary</code> (k=30, variance 0.999295).</li>
+        <li><strong>E. Debugging:</strong> Chạy <code>IncrementalPCA(n_components=30, batch_size=20)</code> — <code>partial_fit</code> ném <strong>ValueError</strong> vì mỗi batch phải có ≥ 30 mẫu. Sửa bằng cách tăng batch_size lên 300 (như script) và gộp tail batch cuối; thêm: mở lại <code>outputs/synthetic_features.mmap</code> mà quên truyền <code>dtype="float32", shape=(1500, 1000)</code> thì chuyện gì xảy ra?</li>
+        <li><strong>F. Real-world:</strong> Clickstream 500 triệu dòng không vừa RAM: thiết kế pipeline — ghi float32 ra <code>np.memmap</code>, <code>IncrementalPCA</code> stream từng batch 300 mẫu, chạy randomized trên một sample để đối chiếu subspace angle trước khi tin pipeline vào production.</li>
+        <li><strong>G. Teach-back:</strong> Giải thích cho một người bạn 3 điểm: (1) tại sao randomized ~9× nhanh hơn full khi d=30 ≪ n=1000 mà vẫn đạt variance 0.999295; (2) tại sao phải so subspace angle (~10⁻¹³° / ~10⁻⁵°) chứ không so hệ số PC; (3) điều kiện batch ≥ n_components=30 và cách memmap giữ dữ liệu ngoài RAM.</li>
+      </ul>
+    </div>
+
+    <div class="v2-box v2-mastery">
+      <h4>🎯 Mức độ thành thạo L0–L4 (§17)</h4>
+      <label><input type="checkbox"> <span><strong>L0 Unfamiliar</strong> — chưa phân biệt được full / randomized / incremental PCA, chưa nói được khi nào dùng cách nào.</span></label>
+      <label><input type="checkbox"> <span><strong>L1 Recognition</strong> — nhìn thấy <code>svd_solver="randomized"</code>, <code>partial_fit</code>, <code>np.memmap</code> trong code và gọi tên được chức năng của chúng.</span></label>
+      <label><input type="checkbox"> <span><strong>L2 Understanding</strong> — giải thích được vì sao cả 3 solver cho variance 0.999295, MSE 0.021365 nhưng thời gian fit 10,53 / 1,14 / 6,03s.</span></label>
+      <label><input type="checkbox"> <span><strong>L3 Application</strong> — tự chạy script, đọc bảng benchmark và chọn đúng solver cho d ≪ n hoặc dữ liệu không vừa RAM.</span></label>
+      <label><input type="checkbox"> <span><strong>L4 Transfer</strong> — thiết kế pipeline out-of-core cho 500 triệu dòng, tự debug ValueError batch, đối chiếu subspace angle trước khi tin kết quả.</span></label>
+    </div>
+
+    <div class="v2-box v2-reflect">
+      <h4>🪞 Tự phản tư (§16.10)</h4>
+      <ol>
+        <li>Điều gì tôi hiểu rõ nhất sau bài này (ví dụ: tại sao randomized chỉ mất 1,14s mà vẫn đạt variance 0.999295)?</li>
+        <li>Điều gì vẫn còn mơ hồ, hoặc tôi chỉ nhớ tên chứ chưa thực sự hiểu (ví dụ: cơ chế chiếu ngẫu nhiên "khuếch đại" hướng phương sai lớn)?</li>
+        <li>Sai lầm nào tôi vừa mắc phải trong lúc làm bài tập, và lần sau tôi sẽ tiếp cận vấn đề đó khác đi thế nào?</li>
+      </ol>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>3 solver, 1 nghiệm</strong> — variance 0.999295, MSE 0.021365 giống nhau; khác chi phí: full 10.5s / rand 1.1s / incr 6.0s (máy này).</li>
+      <li><strong>Randomized = xấp xỉ có kiểm soát</strong> — đúng khi d ≪ n; đối chiếu bằng subspace angle (~10⁻¹³°), không so hệ số.</li>
+      <li><strong>Incremental = out-of-core</strong> — partial_fit mỗi batch ≥ d; stream từ np.memmap (nhớ dtype + shape).</li>
+      <li><strong>Benchmark phải contextual</strong> — timings machine-specific; kết quả (variance/MSE/angle) mới là thứ mang đi so được.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>svd_solver</dt><dd>Tham số PCA: full (chuẩn), randomized (xấp xỉ nhanh), auto.</dd></div>
+      <div><dt>randomized SVD</dt><dd>Chiếu ngẫu nhiên → SVD ma trận nhỏ → xấp xỉ d thành phần đầu.</dd></div>
+      <div><dt>partial_fit</dt><dd>API incremental: fit từng mini-batch, cộng dồn ước lượng.</dd></div>
+      <div><dt>out-of-core</dt><dd>Thuật toán chạy trên dữ liệu không vừa RAM (stream batch).</dd></div>
+      <div><dt>memmap</dt><dd>Mảng NumPy đặt trên đĩa — đọc theo trang, mở lại cần dtype + shape.</dd></div>
+      <div><dt>subspace angle</dt><dd>Góc giữa 2 không gian con — bất biến dấu PC, dùng đối chiếu solver.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 8 · Lesson 8.4 — Randomized PCA &amp; Incremental PCA</span>
+    <span class="mono">seed=42 · 1500×1000 tổng hợp · timings machine-specific</span>
+  </div>
+</footer>
+<script type="application/json" id="lesson-data">{
+  "dataset": {
+    "n_samples": 1500,
+    "n_features": 1000,
+    "n_latent": 30
+  },
+  "n_components": 30,
+  "batch_size": 300,
+  "summary": [
+    {
+      "method": "Full PCA",
+      "n_components": 30,
+      "cumulative_explained_variance": 0.9992951261926596,
+      "reconstruction_mse": 0.021364514388226112,
+      "fit_seconds": 10.526073558983626
+    },
+    {
+      "method": "Randomized PCA",
+      "n_components": 30,
+      "cumulative_explained_variance": 0.9992951261926591,
+      "reconstruction_mse": 0.021364514388226112,
+      "fit_seconds": 1.1356114440131932
+    },
+    {
+      "method": "Incremental PCA",
+      "n_components": 30,
+      "cumulative_explained_variance": 0.9992951257594151,
+      "reconstruction_mse": 0.0213645143885651,
+      "fit_seconds": 6.030349456996191
+    }
+  ],
+  "subspace_angles_degrees": {
+    "randomized": [
+      1.2215555850934806e-13,
+      1.1486977509617963e-13,
+      1.0907214495372149e-13,
+      1.0466662168352582e-13,
+      1.0173855141021218e-13,
+      9.870900553630177e-14,
+      9.293754110060512e-14,
+      9.201020793141446e-14,
+      8.631882121572344e-14,
+      8.436472384136366e-14,
+      8.20427290377811e-14,
+      7.767842200136451e-14,
+      7.583808048706015e-14,
+      7.363588810537408e-14,
+      7.205305575088627e-14,
+      7.06775730934331e-14,
+      6.761944970078679e-14,
+      6.667710361017462e-14,
+      6.352912799970993e-14,
+      6.081133907191964e-14,
+      5.789446514283698e-14,
+      5.640704249857843e-14,
+      5.528971688634197e-14,
+      5.3355950135474854e-14,
+      5.176153506739122e-14,
+      5.153085717198125e-14,
+      4.7494540648947126e-14,
+      4.7266808427217194e-14,
+      4.4146370858222185e-14,
+      4.094567244413194e-14
+    ],
+    "incremental": [
+      1.164749413825233e-05,
+      1.1147869162491708e-05,
+      1.0481854110414239e-05,
+      9.356126094806546e-06,
+      8.77509844462286e-06,
+      8.179177945170533e-06,
+      7.97303677636598e-06,
+      7.65019941490666e-06,
+      7.501169887175387e-06,
+      7.324455727695667e-06,
+      6.8409541073504166e-06,
+      6.337187960015882e-06,
+      6.254403448404027e-06,
+      5.939445082991845e-06,
+      5.542992890103682e-06,
+      5.330638816216281e-06,
+      5.075018526847519e-06,
+      4.917703372892138e-06,
+      4.444195665762147e-06,
+      4.3870137216186566e-06,
+      4.285227797992151e-06,
+      4.194885774280549e-06,
+      3.9597582423125625e-06,
+      3.817132080530036e-06,
+      3.688380064215424e-06,
+      3.4336187218018764e-06,
+      3.1727603189322963e-06,
+      2.9828657890925233e-06,
+      2.816324646298814e-06,
+      2.639917455759574e-06
+    ]
+  },
+  "curves": {
+    "Full PCA": [
+      {
+        "k": 5,
+        "variance": 0.22482422038626432,
+        "mse": 23.495346152037172
+      },
+      {
+        "k": 10,
+        "variance": 0.41999783750439884,
+        "mse": 17.579692161634192
+      },
+      {
+        "k": 15,
+        "variance": 0.5918632100097514,
+        "mse": 12.370504097767961
+      },
+      {
+        "k": 20,
+        "variance": 0.7443606223476126,
+        "mse": 7.74835311679515
+      },
+      {
+        "k": 25,
+        "variance": 0.8813655978689839,
+        "mse": 3.5957732644808837
+      },
+      {
+        "k": 30,
+        "variance": 0.9992951261926596,
+        "mse": 0.021364514388226112
+      }
+    ],
+    "Randomized PCA": [
+      {
+        "k": 5,
+        "variance": 0.22438174568266459,
+        "mse": 23.50495311267746
+      },
+      {
+        "k": 10,
+        "variance": 0.41908327382223204,
+        "mse": 17.60147425394579
+      },
+      {
+        "k": 15,
+        "variance": 0.5913511011110238,
+        "mse": 12.38229061784027
+      },
+      {
+        "k": 20,
+        "variance": 0.7443606223476132,
+        "mse": 7.74835311679515
+      },
+      {
+        "k": 25,
+        "variance": 0.8813655978689842,
+        "mse": 3.5957732644808837
+      },
+      {
+        "k": 30,
+        "variance": 0.9992951261926591,
+        "mse": 0.021364514388226112
+      }
+    ],
+    "Incremental PCA": [
+      {
+        "k": 5,
+        "variance": 0.20938655426233796,
+        "mse": 23.847463076936503
+      },
+      {
+        "k": 10,
+        "variance": 0.4002820293998958,
+        "mse": 17.99028831580448
+      },
+      {
+        "k": 15,
+        "variance": 0.569205269977868,
+        "mse": 12.844727783884958
+      },
+      {
+        "k": 20,
+        "variance": 0.7242804402110138,
+        "mse": 8.176802946788385
+      },
+      {
+        "k": 25,
+        "variance": 0.870931277997446,
+        "mse": 3.8102965949190803
+      },
+      {
+        "k": 30,
+        "variance": 0.9992951257594151,
+        "mse": 0.0213645143885651
+      }
+    ]
+  },
+  "notes": {
+    "html_precomputed": true,
+    "timings_machine_specific": true,
+    "randomized_is_approximation": true,
+    "ipca_uses_partial_fit": true
+  }
+}</script>
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab 3 solver: curves precomputed, slider k ══ */
+(() => {
+  const DATA = JSON.parse(document.getElementById("lesson-data").textContent);
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const NAMES = ["Full PCA", "Randomized PCA", "Incremental PCA"];
+  const COLORS = ["--c0", "--c1", "--success"];
+  const KS = DATA.curves["Full PCA"].map(r => r.k);
+  const val = (name, k) => DATA.curves[name].find(r => r.k === k);
+
+  /* ── Canvas: variance vs k, 3 đường + marker ── */
+  function drawCompare(k) {
+    const c = $("compareChart"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height, L = 66, R = 150, T = 26, B = 46;
+    const plotW = W - L - R, plotH = H - T - B;
+    const kMin = KS[0], kMax = KS[KS.length - 1];
+    const X = x => L + (x - kMin) / (kMax - kMin) * plotW;
+    const Y = y => H - B - y / 100 * plotH;
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    ctx.clearRect(0, 0, W, H);
+    ctx.font = "13px system-ui";
+    for (let v = 0; v <= 100; v += 25) {
+      ctx.strokeStyle = lineCol; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(L, Y(v)); ctx.lineTo(W - R, Y(v)); ctx.stroke();
+      ctx.fillStyle = mutedCol; ctx.fillText(v + "%", 24, Y(v) + 4);
+    }
+    KS.forEach(x => ctx.fillText(String(x), X(x) - 8, H - 22));
+    ctx.fillText("Số thành phần k", L, H - 6);
+    ctx.save(); ctx.translate(16, H / 2); ctx.rotate(-Math.PI / 2);
+    ctx.fillText("Cumulative variance (%)", 0, 0); ctx.restore();
+    /* marker */
+    const mx = X(k);
+    ctx.strokeStyle = mutedCol; ctx.lineWidth = 1.2; ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(mx, T); ctx.lineTo(mx, H - B); ctx.stroke();
+    ctx.setLineDash([]);
+    /* 3 đường */
+    NAMES.forEach((name, i) => {
+      const col = cssVar(COLORS[i]) || "#1f77b4";
+      ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.beginPath();
+      KS.forEach((x, j) => {
+        const y = val(name, x).variance * 100;
+        j ? ctx.lineTo(X(x), Y(y)) : ctx.moveTo(X(x), Y(y));
+      });
+      ctx.stroke();
+      KS.forEach((x, j) => {
+        const y = val(name, x).variance * 100;
+        ctx.fillStyle = col;
+        ctx.beginPath(); ctx.arc(X(x), Y(y), x === k ? 6 : 4, 0, Math.PI * 2); ctx.fill();
+        if (x === k) {
+          ctx.strokeStyle = cssVar("--surface") || "#fff"; ctx.lineWidth = 2; ctx.stroke();
+        }
+      });
+      /* nhãn cuối đường */
+      const last = val(name, kMax);
+      ctx.fillStyle = col; ctx.font = "bold 13px system-ui";
+      ctx.fillText(name, X(kMax) + 10, Y(last.variance * 100) + 4);
+    });
+    ctx.font = "13px system-ui";
+  }
+
+  /* ── 3 method cards tại k ── */
+  function renderCards(k) {
+    const box = $("methodCards");
+    box.innerHTML = NAMES.map((name, i) => {
+      const d = val(name, k);
+      const col = cssVar(COLORS[i]) || "#1f77b4";
+      const pct = (d.variance * 100).toFixed(3);
+      return `<div class="metric">
+        <span style="font-size:0.8rem;color:var(--muted)">${name}</span>
+        <b>${pct}%</b>
+        <span>variance retained</span>
+        <div style="height:10px;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;overflow:hidden;margin-top:8px">
+          <i style="display:block;height:100%;width:${pct}%;background:${col}"></i>
+        </div>
+        <span style="display:block;margin-top:6px">MSE ${d.mse.toFixed(6)}</span>
+      </div>`;
+    }).join("");
+  }
+
+  /* ── Bảng benchmark từ summary ── */
+  function renderBench() {
+    const tb = $("bench-tbody");
+    tb.innerHTML = "";
+    DATA.summary.forEach(row => {
+      const tr = document.createElement("tr");
+      tr.innerHTML =
+        `<td class="mono">${row.method}</td>` +
+        `<td class="num">${row.fit_seconds.toFixed(4)}</td>` +
+        `<td class="num">${(row.cumulative_explained_variance * 100).toFixed(3)}%</td>` +
+        `<td class="num">${row.reconstruction_mse.toFixed(6)}</td>`;
+      tb.appendChild(tr);
+    });
+  }
+
+  function maxAngle(arr) { return Math.max(...arr); }
+
+  function update() {
+    const k = Number($("k").value);
+    $("kLabel").textContent = "k = " + k;
+    renderCards(k);
+    drawCompare(k);
+    $("angRand").textContent = maxAngle(DATA.subspace_angles_degrees.randomized).toExponential(2) + "°";
+    $("angIncr").textContent = maxAngle(DATA.subspace_angles_degrees.incremental).toExponential(2) + "°";
+    const vs = NAMES.map(n => (val(n, k).variance * 100).toFixed(3) + "%").join(" / ");
+    const ms = NAMES.map(n => val(n, k).mse.toFixed(6)).join(" / ");
+    $("varAll").textContent = vs;
+    $("mseAll").textContent = ms;
+    let msg;
+    if (k <= 10) msg = "k nhỏ — cả 3 solver còn giữ ít variance (~22–42%); khoảng cách giữa randomized và incremental nhìn thấy được.";
+    else if (k < 30) msg = "k trung bình — variance tăng đều, 3 solver vẫn bám sát nhau.";
+    else msg = "k=30 (mục tiêu bài): cả 3 chạm ~99.93% variance, MSE ~0.0214 — cùng nghiệm, khác nhau chỉ ở thời gian fit.";
+    $("interpret").textContent = msg;
+  }
+
+  $("k").addEventListener("input", update);
+  renderBench();
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l84-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l84-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>

@@ -1,0 +1,1617 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>12.07 Custom Training Loop (Regression)</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='2' width='5' height='5' fill='%231f77b4'/><rect x='9' y='2' width='5' height='5' fill='%23ff7f0e'/><rect x='2' y='9' width='5' height='5' fill='%2324734d'/><rect x='9' y='9' width='5' height='5' fill='%23d62728'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 12.07 về Custom Training Loop (Regression): GradientTape, minibatch, regularization loss L2, streaming metric, optimizer SGD clipnorm, vòng lặp training thủ công TensorFlow cho hồi quy, custom training loop, bài custom models và training chương 12. Hay còn gọi là bài vòng lặp training tùy chỉnh hồi quy, lesson 12.7.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/9.3 + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Training loop anatomy": slider batch_size
+   8..120 → readout steps_per_epoch / total optimizer updates /
+   draws per epoch / % điểm chưa draw (sampling with replacement);
+   select stage {batch, forward, loss+reg, tape, apply, metrics}
+   → code excerpt + trách nhiệm + bẫy; canvas 1200 ô mô phỏng
+   một epoch; bảng hyperparameter (số từ source) + bảng so sánh
+   custom loop vs model.fit(); frame First Principles + Socratic
+   9 tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+</head>
+<body>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 12.07</span>
+    <span class="name">Custom Training Loop (Regression)</span>
+    <span class="file mono">07_custom_training_loop_regression.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 12 · Custom Models and Training with TensorFlow</span>
+    <h1>Custom Training Loop (Regression)</h1>
+    <p class="lead">
+      <code>model.fit()</code> gói mọi thứ trong một câu gọi — bài này
+      <em>mở nắp</em> ra: tự lấy <strong>minibatch</strong>, tự tính
+      <strong>GradientTape</strong>, tự cộng <strong>regularization
+      loss</strong>, tự cập nhật <strong>metric</strong> và
+      <strong>optimizer</strong>. Hồi quy với 1600 mẫu, 8 epoch,
+      batch 32 — đủ nhỏ để đọc từng dòng, đủ thật để hiểu
+      <code>fit()</code> đang làm gì cho bạn.
+    </p>
+    <ul class="chips">
+      <li>GradientTape</li>
+      <li>Minibatch + replacement</li>
+      <li>L2 qua model.losses</li>
+      <li>Streaming metrics</li>
+      <li>SGD clipnorm=1.0</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao phải viết tay một training loop?</h2>
+    <p class="intro prose">
+      Học theo Chapter 12 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần Custom Training Loops — script
+      <code>07_custom_training_loop_regression.py</code>.
+    </p>
+<div class="easybox">
+<div class="easybox-h">Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> <code>model.fit()</code> giống như nấu theo gói — bấm nồi là có cơm. Custom loop là tự cầm nồi: tự vo gạo, tự canh lửa, tự nêm. Không phải lúc nào cũng cần, nhưng khi cần nêm thêm (2 optimizer, gradient clipping chủ động, early stop giữa chừng) thì phải biết cầm nồi.</p>
+<p><strong>Bài này học gì:</strong> Custom training loop cho hồi quy — tại sao cần, hoạt động thế nào (6 stage), khi nào dùng, khi nào không.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được từng dòng trong <code>train_step()</code>, tự chạy script, và biết khi nào chọn loop thay vì <code>fit()</code>.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+training loop = vòng lặp huấn luyện ·
+minibatch = lô nhỏ dữ liệu ·
+gradient = đạo hàm (hướng giảm lỗi) ·
+regularizer = trừng phạt độ phức tạp mô hình ·
+metric = thước đo (loss, mae) tích lũy qua epoch.</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v"><code>model.fit()</code> che toàn bộ bên trong — khi cần 2 optimizer (lab 08), gradient clipping chủ động, hay debug "vì sao loss không giảm", bạn không biết phải cầm đoạn code nào.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Hiểu 1 epoch thực sự gồm 6 stage (batch → forward → loss+reg → tape.gradient → apply → metric), tự viết được loop, và <em>biết khi nào <code>fit()</code> đã đủ</em> — kỹ năng đọc code TensorFlow cũng như đọc được engine của framework.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Chỉ dùng <code>fit()</code> và hy vọng tham số đúng — hoặc copy loop từ blog mà không hiểu tape scope, <code>model.losses</code>, hay tại sao phải <code>reset_state()</code> mỗi epoch.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>fit()</em> đóng gói tiện nhưng linh hoạt có hạn — khó chèn logic giữa các step. <em>Viết tay</em> thủ công dài, dễ quên reset metric, dễ quên cộng regularization, dễ để tape scope quá to (ngốn RAM). Cả hai cách đều có giá — bài này cho bạn cách chọn.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">6 stage của một train step</h3>
+    <div class="fx">
+      <span class="lbl">Batch → Forward → Loss → Gradients → Apply → Metric (lặp steps_per_epoch lần/epoch)</span>
+      (1) X_batch = random_batch(X, y, 32) &nbsp;·&nbsp;
+      (2) y_hat = model(X_batch, training=True) &nbsp;·&nbsp;
+      (3) total = mean(MSE) + sum(model.losses)
+    </div>
+    <div class="fx">
+      <span class="lbl">GradientTape ghi lại forward pass để backward</span>
+      (4) grads = tape.gradient(total, trainable_variables) &nbsp;·&nbsp;
+      (5) optimizer.apply_gradients(zip(grads, vars)) &nbsp;·&nbsp;
+      (6) metric.update_state(...)
+    </div>
+    <ul class="vars">
+      <li><strong>total_loss = main_loss + regularization</strong> — bài này <code>tf.add_n(model.losses)</code> cộng L2 của 2 tầng Dense (mỗi tầng <code>l2(0.01)</code>); <em>quên dòng này = L2 không tham gia gradient</em></li>
+      <li><strong>Minibatch với replacement</strong> — <code>rng.integers(0, len(X), size=32)</code> rút có trả lại; "epoch" = <code>1200 // 32 = 37</code> bước cố định, không phải partition dữ liệu</li>
+      <li><strong>Metric streaming</strong> — <code>Mean</code> + <code>MeanAbsoluteError</code>, <code>reset_state()</code> đầu epoch, <code>update_state()</code> mỗi step, <code>result()</code> cuối epoch</li>
+      <li><strong>SGD(learning_rate=0.03, clipnorm=1.0)</strong> — clipnorm chặn gradient norm lớn hơn 1.0, bảo vệ bước update không nổ khi batch "xấu"</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> script lưu model ra
+      <code>outputs/custom_loop_regressor.keras</code> — cùng định dạng
+      <code>fit()</code> lưu, nên downstream (load, evaluate, deploy)
+      không đổi. Custom loop thay đổi <em>cách train</em>, không thay
+      đổi <em>artifact</em>.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script. Mọi số
+      trong trang này lấy từ <code>07_custom_training_loop_regression.py</code>
+      (seed cố định). TensorFlow chưa cài trong môi trường này nên
+      terminal output dưới đây là <em>expected output (from script
+      docs)</em> — định dạng theo <code>print()</code> trong script,
+      không bịa số.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter12_custom_models_tensorflow_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt          <span class="dim"># tensorflow&gt;=2.15, numpy&gt;=1.24</span>
+python 07_custom_training_loop_regression.py</pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_12_07.html</code><span>Trang bạn đang đọc — lab 6 stage</span></li>
+      <li><code>07_custom_training_loop_regression.py</code><span>Script chính — custom loop hồi quy</span></li>
+      <li><code>README.md</code><span>Curriculum context — bảng 12 lab</span></li>
+      <li><code>requirements.txt</code><span>tensorflow&gt;=2.15, numpy&gt;=1.24</span></li>
+      <li><code>outputs/custom_loop_regressor.keras</code><span>Model lưu sau khi train (tạo khi chạy)</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">train_step — trái tim của loop</h3>
+    <div class="snippet">
+      <header>07_custom_training_loop_regression.py · train_step() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">train_step</span>(model, optimizer, loss_fn, X_batch, y_batch):
+    <span class="tok-k">with</span> tf.GradientTape() <span class="tok-k">as</span> tape:
+        predictions = model(X_batch, training=<span class="tok-k">True</span>)
+        main_loss = tf.reduce_mean(loss_fn(y_batch, predictions))
+        total_loss = main_loss + (tf.add_n(model.losses) <span class="tok-k">if</span> model.losses <span class="tok-k">else</span> <span class="tok-n">0.0</span>)
+    gradients = tape.gradient(total_loss, model.trainable_variables)
+    optimizer.apply_gradients(zip(gradients, model.trainable_variables))
+    <span class="tok-k">return</span> total_loss, predictions</pre>
+      <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+        3 điểm bắt buộc: (1) mọi phép tính loss nằm <em>bên trong</em>
+        <code>with tape</code>; (2) cộng <code>model.losses</code>
+        (L2 của 2 tầng Dense, mỗi tầng <code>l2(0.01)</code>);
+        (3) <code>apply_gradients</code> sau khi tape đóng.
+      </p>
+    </div>
+
+    <h3 style="margin-top:26px">Epoch loop + metric streaming</h3>
+    <div class="snippet">
+      <header>07_custom_training_loop_regression.py · main() (trích)</header>
+<pre><span class="tok-k">for</span> epoch <span class="tok-k">in</span> range(<span class="tok-n">1</span>, epochs + <span class="tok-n">1</span>):
+    train_loss_metric.reset_state()          <span class="tok-c"># reset mỗi epoch</span>
+    train_mae.reset_state()
+    <span class="tok-k">for</span> step <span class="tok-k">in</span> range(steps_per_epoch):      <span class="tok-c"># 1200 // 32 = 37</span>
+        X_batch, y_batch = random_batch(X_train, y_train, batch_size, rng)
+        loss, predictions = train_step(model, optimizer, loss_fn, X_batch, y_batch)
+        train_loss_metric.update_state(loss)
+        train_mae.update_state(y_batch, predictions)
+    valid_predictions = model(X_valid, training=<span class="tok-k">False</span>)
+    valid_loss = tf.reduce_mean(tf.square(y_valid - valid_predictions))
+    valid_mae = tf.reduce_mean(tf.abs(y_valid - valid_predictions))</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 07_custom_training_loop_regression.py · expected output (from script docs)</header>
+<pre><span class="dim"># TensorFlow chưa cài trong môi trường này — KHÔNG chạy thật.
+# Dạng output theo print() trong script; số cụ thể chỉ có khi chạy với TF.
+# Seed cố định (data=42, batch rng=10) → cùng môi trường TF cho cùng số.</span>
+
+Epoch 01/8 - loss: X.XXXX - mae: X.XXXX - val_loss: X.XXXX - val_mae: X.XXXX
+Epoch 02/8 - loss: X.XXXX - mae: X.XXXX - val_loss: X.XXXX - val_mae: X.XXXX
+<span class="dim">...</span>
+Epoch 08/8 - loss: X.XXXX - mae: X.XXXX - val_loss: X.XXXX - val_mae: X.XXXX
+Saved: outputs/custom_loop_regressor.keras</pre>
+    </div>
+
+    <p class="muted" style="font-size:0.85rem;margin-top:10px">
+      <strong>Đọc output:</strong> <code>loss</code>/<code>mae</code> là
+      train metric streaming (37 batch/epoch); <code>val_loss</code> =
+      MSE trung bình trên 400 mẫu valid; <code>val_mae</code> = MAE tương
+      ứng. 8 dòng Epoch + 1 dòng Saved — khớp <code>epochs = 8</code>
+      trong source.
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Training loop anatomy — 6 stage, slider batch_size</h2>
+    <p class="intro prose">
+      Lab dùng <em>phương trình đóng</em> từ source (1200 mẫu train,
+      8 epoch) — không cần TensorFlow. Kéo <strong>batch_size</strong>
+      để thấy <code>steps_per_epoch = 1200 // batch</code> thay đổi
+      thế nào; chọn <strong>stage</strong> trong <code>train_step()</code>
+      để xem code + trách nhiệm + bẫy. Canvas mô phỏng một epoch
+      (cơ chế sampling with replacement giống source — seed JS khác
+      numpy, nên % điểm chưa draw là <em>kỳ vọng</em>, không phải
+      trace thật).
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ — hãy bật JavaScript.</p></noscript>
+        <canvas id="epochCanvas" width="800" height="260" aria-label="Mô phỏng một epoch: 1200 mẫu, màu theo số lần được draw"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--surface-2);border:1px solid var(--line)"></i>Chưa draw</span>
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Draw 1+ lần</span>
+        <span class="mono" id="canvasNote">—</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="batchRange">batch_size</label>
+            <span class="c-value" id="batchLabel">32 (mặc định source)</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="batchRange" min="8" max="120" step="4" value="32" aria-label="batch_size">
+          </div>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="stageSelect">Stage trong train_step()</label>
+            <span class="c-value" id="stageLabel">—</span>
+          </div>
+          <select id="stageSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="batch">1 · random_batch — lấy minibatch</option>
+            <option value="forward">2 · forward — model(X, training=True)</option>
+            <option value="loss">3 · loss — main + regularization</option>
+            <option value="tape">4 · tape.gradient — tính gradients</option>
+            <option value="apply">5 · apply_gradients — optimizer cập nhật</option>
+            <option value="metrics">6 · metrics — update_state / validation</option>
+          </select>
+          <p class="ctrl-note" id="stageNote">—</p>
+        </div>
+        <div class="readout">
+          <h3>Batch hiện tại (1200 mẫu train, 8 epoch)</h3>
+          <dl>
+            <dt>steps_per_epoch</dt><dd class="good" id="valSteps">—</dd>
+            <dt>Total optimizer updates</dt><dd id="valUpdates">—</dd>
+            <dt>Draws per epoch</dt><dd id="valDraws">—</dd>
+            <dt>% mẫu chưa draw / epoch</dt><dd id="valUnseen">—</dd>
+          </dl>
+          <p class="desc" id="batchInterpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · Hyperparameters (đều từ source)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Tham số</th><th>Giá trị</th><th>Dòng source</th></tr>
+        </thead>
+        <tbody id="param-tbody">
+          <tr><td>seed data / batch rng</td><td class="num">42 / 10</td><td class="mono">make_data(seed=42), default_rng(10)</td></tr>
+          <tr><td>N train / valid</td><td class="num">1200 / 400</td><td class="mono">X[:1200], X[1200:] (tổng 1600, 8 features)</td></tr>
+          <tr><td>Hidden / output</td><td class="num">Dense(30, relu) → Dense(1)</td><td class="mono">tf.keras.layers.Dense(...)</td></tr>
+          <tr><td>L2 regularizer</td><td class="num">0.01 × 2 tầng</td><td class="mono">kernel_regularizer=l2(0.01)</td></tr>
+          <tr><td>Optimizer</td><td class="num">SGD lr=0.03, clipnorm=1.0</td><td class="mono">tf.keras.optimizers.SGD(...)</td></tr>
+          <tr><td>Loss</td><td class="num">MSE reduction="none"</td><td class="mono">tf.keras.losses.MeanSquaredError(...)</td></tr>
+          <tr><td>epochs / batch_size</td><td class="num">8 / 32</td><td class="mono">epochs, batch_size = 8, 32</td></tr>
+          <tr><td>steps_per_epoch</td><td class="num">37</td><td class="mono">len(X_train) // batch_size</td></tr>
+          <tr><td>Save path</td><td class="num">outputs/custom_loop_regressor.keras</td><td class="mono">model.save(...)</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 2 · Custom loop vs model.fit()</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Tiêu chí</th><th>Custom loop (bài này)</th><th>model.fit()</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Control từng step</td><td>Toàn bộ — tape, loss, metric</td><td>Keras tự quản</td></tr>
+          <tr><td>Boilerplate</td><td>Nhiều (tape, reset, apply)</td><td>Ít — 1 câu gọi</td></tr>
+          <tr><td>Regularization</td><td>Tự cộng model.losses</td><td>Tự động</td></tr>
+          <tr><td>Multi-optimizer</td><td>Dễ (xem lab 08 wide/deep)</td><td>Cần custom train_step</td></tr>
+          <tr><td>Gradient clipping</td><td>clipnorm trong optimizer hoặc tự clip</td><td>clipnorm/clipvalue qua kwargs</td></tr>
+          <tr><td>Rủi ro</td><td>Quên reset / apply / tape scope</td><td>Thấp hơn</td></tr>
+          <tr><td>Khi nào dùng</td><td>07, 08, 10, 11 — cần control</td><td>Mặc định mọi nơi khác</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc lab:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>batch=32 (mặc định)</strong>: 37 bước/epoch, 296 optimizer updates total, 1184 draws/epoch — ~36.8% mẫu kỳ vọng không được draw trong 1 epoch (với replacement).</li>
+      <li><strong>batch tăng</strong> → steps/epoch giảm, mỗi step "đậm" hơn nhưng số lần cập nhật optimizer ít hơn — trade-off giữa variance của gradient và số bước hội tụ.</li>
+      <li><strong>6 stage</strong>: đổi select để đọc code thật từ script — đặc biệt stage 3 (cộng <code>model.losses</code>) và stage 6 (<code>reset_state</code> mỗi epoch).</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Custom loop trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Custom training loop là công cụ quyền lực — nhưng không phải
+      mặc định. Biết khi nào cầm nồi, khi nào dùng gói.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào cần custom loop</div>
+        <p>Multi-optimizer (wide/deep — lab 08); gradient surgery / clipping chủ động; training step tùy biến (GAN, RL, distillation); debug chi tiết từng step; research algorithm mới không fit API. Bài này là mẫu nền cho 08, 10, 11.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG cần</div>
+        <p>Training chuẩn (classification, regression đơn giản) → <code>model.fit()</code> đã đủ, ít bug hơn. Khi chưa chắc tape scope / metric reset / regularization — dùng fit() trước, viết loop khi thật sự cần control. README chương 12 cũng nói: "Prefer fit() unless you need the control".</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Tape scope <em>chỉ</em> quanh forward+loss; (2) <code>reset_state()</code> mỗi epoch; (3) luôn cộng <code>model.losses</code> nếu có regularizer; (4) <code>clipnorm</code> cho SGD; (5) seed cố định (42/10) để tái lập; (6) verify: chạy song song với <code>fit()</code> cùng config, so loss curve.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên reset metric</strong> → loss "epoch 8" thực ra tích lũy từ epoch 1;
+          (2) <strong>Quên model.losses</strong> → L2 khai trương nhưng không tham gia gradient;
+          (3) <strong>Tape scope quá to</strong> → giữ graph cả epoch, ngốn RAM;
+          (4) <strong>apply_gradients với None gradient</strong> → crash hoặc update sai (layer không tham gia forward);
+          (5) <strong>reduction="none" rồi quên reduce_mean</strong> → loss sai thang, lr không còn ý nghĩa;
+          (6) <strong>Sampling with replacement</strong> → "epoch" không visit đủ 1200 mẫu — đừng kỳ vọng như fit(shuffle=True).
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Liên hệ anh em cùng chương</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>01</strong> GradientTape &amp; custom gradients — nền tảng autodiff;
+          <strong>02</strong> custom Huber loss — loss_fn có thể là object tùy biến;
+          <strong>04</strong> streaming metrics — cùng pattern reset/update/result;
+          <strong>05–06</strong> custom layers/models — <code>model.losses</code> đến từ đâu;
+          <strong>08</strong> 2 optimizers wide/deep — mở rộng loop này;
+          <strong>09</strong> tf.function — tăng tốc loop (lab 11 compile cả epoch);
+          <strong>10</strong> Fashion MNIST custom loop — cùng khung, thêm evaluate;
+          <strong>11</strong> @tf.function training epoch — production-ready.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường (venv + pip install -r requirements.txt)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy 07_custom_training_loop_regression.py — 8 dòng Epoch + Saved</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở Interactive HTML — kéo slider batch_size, đọc steps/updates/draws</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Duyệt 6 stage trong train_step() — giải thích từng stage</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">So sánh Bảng 2 — khi nào chọn loop, khi nào chọn fit()</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao <code>total_loss = main_loss + tf.add_n(model.losses)</code> chứ không chỉ <code>main_loss</code>?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>Regularization phải tham gia gradient.</strong> Hai tầng Dense đều có <code>kernel_regularizer=l2(0.01)</code> — các penalty này nằm trong <code>model.losses</code>, <em>không</em> nằm trong <code>loss_fn(y, predictions)</code>. Nếu chỉ backward trên <code>main_loss</code>, weight sẽ không bị L2 kéo về 0 → regularizer chỉ là trang trí. <code>fit()</code> tự cộng giúp bạn; custom loop phải tự cộng.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> <code>MeanSquaredError(reduction="none")</code> rồi <code>tf.reduce_mean(...)</code> — tại sao không dùng reduction mặc định?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <strong>Giữ per-sample loss rồi tự control cách reduce.</strong> Với <code>reduction="none"</code>, <code>loss_fn</code> trả về tensor theo từng mẫu — bạn có thể reduce theo batch (như bài này: <code>reduce_mean</code>), theo feature, hay kết hợp với sample weights. Reduction mặc định (<code>sum_over_batch_size</code>) giấu quyết định này đi. Trong bài: reduce_mean cho main_loss scalar, rồi cộng regularization scalar → total_loss scalar cho <code>tape.gradient</code>.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> <code>clipnorm=1.0</code> trong SGD làm gì? Khi nào nó đặc biệt quan trọng?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>Clip gradient theo norm L2 về tối đa 1.0</strong> trước khi optimizer áp dụng — gradient bị "cắt tỉa" theo hướng, giữ norm ≤ 1.0. Quan trọng khi: batch outliers kéo gradient nổ, learning rate lớn, hoặc loss landscape steep (epoch đầu). Kết quả: bước update không quá lớn → ổn định hơn, trade-off là có thể chậm hội tụ nếu gradient thường xuyên bị clip.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Vì sao <code>train_loss_metric.reset_state()</code> phải gọi mỗi epoch? Điều gì xảy ra nếu quên?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <strong>Metric là streaming stateful</strong> — <code>update_state()</code> <em>lũy kế</em> (Mean giữ tổng/số phần tử). Không reset → giá trị <code>result()</code> là trung bình <em>tích lũy từ epoch 1 đến hiện tại</em>, không phải epoch hiện tại. Hậu quả: loss "giảm chậm" giả tạo, không phát hiện divergence giữa các epoch. <code>fit()</code> tự reset; custom loop phải tự làm (pattern giống lab 04 streaming metrics).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> <code>random_batch</code> dùng <code>rng.integers(0, len(X), size=batch_size)</code> — sampling with replacement có ý nghĩa gì so với shuffle một lần?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <strong>Bootstrap-style sampling:</strong> mỗi step rút độc lập, mẫu có thể xuất hiện nhiều lần (hoặc không lần nào) trong cùng "epoch". Khác <code>fit(shuffle=True)</code> (partition 1200 điểm thành các batch không giao). Hệ quả: (1) "epoch" = số bước cố định (<code>1200 // 32 = 37</code>), không visit đủ data; (2) ~36.8% mẫu kỳ vọng không draw ở epoch với batch=32; (3) gradient mỗi step là bootstrap estimate — variance khác shuffle. Lab dùng đúng cơ chế này (seed JS khác numpy — chỉ mô phỏng, không trace thật).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Khi nào chọn custom loop thay vì <code>model.fit()</code>? Khi nào KHÔNG nên?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>Chọn loop khi cần control giữa các step:</strong> multi-optimizer (lab 08), gradient surgery, training step nghiên cứu (GAN/RL), debug từng step, logic phụ (auxiliary loss — lab 06). <strong>Không nên khi:</strong> training chuẩn — fit() ít bug hơn, đã optimize (graph, callback, distribution). README chương 12: "Prefer fit() unless you need the control demonstrated in labs 07, 08, và 10". Rule: viết loop khi <em>fit không biểu diễn được</em> thuật toán của bạn.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao TensorFlow phải có GradientTape thay vì tự viết backward?</summary>
+      <div class="soc-a">Autodiff (reverse-mode AD) tự dựng graph đạo hàm từ forward pass — viết backward thủ công cho MLP với ReLU + L2 là hàng trăm dòng đạo hàm, dễ sai 1 dấu. Tape <em>ghi</em> các phép tính trong <code>with</code> scope rồi <code>tape.gradient</code> replay ngược. <strong>Tự kiểm chứng:</strong> so gradient từ tape với numerical gradient (finite difference) trên model nhỏ — lab 01 đã làm việc này.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của "tape scope" là gì — vì sao loss phải nằm trong <code>with</code>?</summary>
+      <div class="soc-a">Tape chỉ ghi các tensor được tạo <em>bên trong</em> context manager. Forward + loss tính <em>ngoài</em> → tape không có đường backprop tới weights → <code>tape.gradient</code> trả None. Gradient computation phải chạy <em>trong</em> scope; <code>apply_gradients</code> thì <em>ngoài</em> (đã xong tính gradient). Pattern bất biến: <code>with tape: forward + loss → grads → apply</code>.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify custom loop đúng bằng cách so với fit()?</summary>
+      <div class="soc-a">Cùng seed, cùng model, cùng optimizer/lr/loss/epochs: (1) plot loss curve 2 đường — phải gần nhau (không cần khớp từng bit vì sampling khác nhau); (2) evaluate 2 model trên valid set — MSE/MAE cùng thang; (3) nếu lệch lớn: kiểm tra từng stage — regularization cộng chưa, metric reset chưa, clipnorm giống chưa, reduction giống chưa. Bài này output <code>custom_loop_regressor.keras</code> → load và <code>model.evaluate(X_valid, y_valid)</code> để so.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu tăng batch_size lên 120 thì chuyện gì xảy ra với loop?</summary>
+      <div class="soc-a">Source: <code>steps_per_epoch = 1200 // 120 = 10</code> (thay vì 37). Tổng optimizer updates: 10 × 8 = 80 (thay vì 296). Mỗi gradient "ít noisy hơn" (nhiều mẫu hơn) nhưng số bước ít hơn → có thể hội tụ chậm dù mỗi bước chắc hơn. Draws/epoch = 10 × 120 = 1200 — đúng bằng N, nhưng với replacement vẫn có mẫu lặp và mẫu miss (~34% miss với batch=120, 10 bước: (1-120/1200)^10 ≈ 0.349). Lab slider cho thấy trực tiếp các con số này.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Custom loop vs fit() — đánh đổi cụ thể?</summary>
+      <div class="soc-a">Loop: <strong>được</strong> control từng dòng, multi-optimizer, debug, research; <strong>mất</strong> thời gian viết, tăng bug surface (quên reset, None gradient, tape scope), mất callback/distribution mặc định. Fit: <strong>được</strong> ít code, ít bug, tích hợp callback/tensorboard/distribute; <strong>mất</strong> linh hoạt khi thuật toán không vừa API. Cost of ownership: loop là code phải maintain như mọi code production.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Custom loop có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) Quên <code>reset_state</code> → metric tích lũy sai; (2) Quên <code>model.losses</code> → L2 vô hiệu; (3) Tape scope sai → None gradient crash; (4) Gradient None cho layer không dùng trong forward (unconnected) — lọc trước khi apply; (5) Learning rate + clipnorm không hợp → hội tụ chậm hoặc divergence; (6) Không seed → không tái lập; (7) So sánh loss train (streaming) với val (full-set) mà không hiểu khác biệt sampling — kết luận sai "overfit sớm".</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết loss/mae in ra là đúng?</summary>
+      <div class="soc-a">(1) <strong>Định dạng:</strong> 8 dòng Epoch khớp <code>epochs=8</code>; (2) <strong>Quan hệ:</strong> val_loss (MSE) ≥ 0, cùng thang với train loss (cả MSE); val_mae ≈ 0.8·sqrt(val_loss) khi lỗi phân bố gần Gauss (E|e| = σ√(2/π) ≈ 0.8σ trong khi sqrt(MSE) = σ — bài này noise σ=0.2); (3) <strong>Đối chiếu:</strong> load model, <code>evaluate</code> trên valid — val_mae phải khớp dòng in ra (± làm tròn); (4) <strong>Đảo ngược regularization:</strong> nếu tắt L2 (set 0), weight norm lớn hơn — kiểm tra <code>model.losses</code> khác 0 khi bật L2.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ loop này với các bài còn lại của chương 12?</summary>
+      <div class="soc-a"><strong>01</strong> GradientTape nền tảng (tape gradient, stop_gradient); <strong>02</strong> loss_fn có thể là object tùy biến (Huber) — plug vào train_step; <strong>04</strong> streaming metric pattern giống hệt reset/update/result; <strong>05–06</strong> model.losses đến từ regularizer trong custom Layer/Model; <strong>08</strong> 2 optimizer — tách apply_gradients thành 2 nhóm variables; <strong>09–11</strong> tf.function bọc train_step/epoch để graph-mode speedup (lab 11 compile cả epoch). Loop này là "khung xương" — các bài sau lắp thêm cơ quan.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng custom loop vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Custom training algorithm</strong> — contrastive learning, knowledge distillation, adversarial; (2) <strong>Multi-tower/multi-optimizer</strong> — wide &amp; deep (lab 08), multi-task với lr riêng; (3) <strong>Debugging production</strong> — in gradient norm từng layer, phát hiện exploding/vanishing; (4) <strong>Research prototype</strong> — đổi loss/step mỗi ngày, fit() không theo kịp. <strong>Trong production:</strong> wrap loop trong <code>@tf.function</code> (lab 11), log metric như callback, checkpoint thủ công — và nếu có thể, quay lại fit() khi thuật toán đã cố định.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> nhân rộng
+        <code>07_custom_training_loop_regression.py</code> —
+        (1) thêm <em>early stopping thủ công</em>: dừng khi val_loss
+        không cải thiện 3 epoch liên tiếp; (2) log mỗi epoch ra
+        <code>outputs/history.csv</code> (epoch, loss, mae, val_loss,
+        val_mae); (3) chạy song song <code>model.fit()</code> cùng
+        config (lr=0.03, SGD, MSE, 8 epoch, batch=32, seed 42) và
+        plot 2 curve val_loss — so sánh; (4) (khám phá) tắt L2
+        (l2=0) chạy lại — weight norm có lớn hơn không?
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>6 stage train_step</strong> — batch → forward → loss+reg → tape.gradient → apply → metric; loss + tape phải cùng scope, apply ngoài.</li>
+      <li><strong>Regularization tự cộng</strong> — <code>tf.add_n(model.losses)</code>; quên = L2 không tham gia gradient (fit() tự làm, loop không).</li>
+      <li><strong>Metric streaming có state</strong> — <code>reset_state()</code> mỗi epoch, <code>update_state()</code> mỗi step, <code>result()</code> cuối epoch.</li>
+      <li><strong>Minibatch với replacement</strong> — 37 bước/epoch (1200//32), không phải partition; ~36.8% mẫu miss mỗi epoch (batch=32).</li>
+      <li><strong>Prefer fit() trừ khi cần control</strong> — README chương 12; loop là cho multi-optimizer (08), debug, research (10, 11).</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>GradientTape</dt><dd>Context manager ghi forward pass để reverse-mode AD tính gradient. Scope hẹp quanh forward+loss; gradient outside, apply outside.</dd></div>
+      <div><dt>minibatch</dt><dd>Lô mẫu mỗi step (bài này 32). Với replacement: rút độc lập, có thể lặp/miss — khác shuffle-partition của fit().</dd></div>
+      <div><dt>regularization loss</dt><dd>Penalty từ <code>kernel_regularizer</code> (L2 0.01 × 2 tầng), nằm trong <code>model.losses</code>, phải cộng vào total_loss thủ công.</dd></div>
+      <div><dt>clipnorm</dt><dd>Cắt gradient theo norm L2 về ≤ 1.0 trước khi apply — bảo vệ bước update khi gradient nổ.</dd></div>
+      <div><dt>streaming metric</dt><dd>Metric stateful (Mean, MeanAbsoluteError): reset → update → result. fit() tự quản; loop tự làm.</dd></div>
+      <div><dt>apply_gradients</dt><dd><code>optimizer.apply_gradients(zip(grads, vars))</code> — SGD lr=0.03 cập nhật trọng số; ngoài tape scope.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 12 · Lesson 12.07 — Custom Training Loop (Regression)</span>
+    <span class="mono">seed=42/10 · 1600×8 · batch=32 · epochs=8 · steps=37</span>
+  </div>
+</footer>
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab training-loop anatomy: batch slider + stage select + epoch canvas ══ */
+(function () {
+  function $(id) { return document.getElementById(id); }
+  var N_TRAIN = 1200, EPOCHS = 8;
+
+  var STAGES = {
+    batch: {
+      label: "1 · random_batch",
+      code: "indices = rng.integers(0, len(X), size=batch_size)\nX_batch, y_batch = X[indices], y[indices]",
+      note: "Rút batch_size chỉ số CÓ TRẢ LẠI từ 1200 mẫu train (seed rng=10). Khác fit(shuffle=True) — không partition, mẫu có thể lặp/miss trong cùng epoch."
+    },
+    forward: {
+      label: "2 · forward",
+      code: "predictions = model(X_batch, training=True)",
+      note: "training=True bật behavior đặc biệt của Dropout/BatchNorm (model này không có, nhưng là good habit). Kết quả predictions nằm trong tape scope để backward được."
+    },
+    loss: {
+      label: "3 · loss + regularization",
+      code: "main_loss = tf.reduce_mean(loss_fn(y_batch, predictions))\ntotal_loss = main_loss + (tf.add_n(model.losses) if model.losses else 0.0)",
+      note: "MSE(reduction='none') → reduce_mean. Cộng model.losses = L2 của 2 tầng Dense (0.01 mỗi tầng). Quên dòng này = regularizer vô hiệu."
+    },
+    tape: {
+      label: "4 · tape.gradient",
+      code: "gradients = tape.gradient(total_loss, model.trainable_variables)",
+      note: "Bên ngoài with: tape đã đóng, gradient được tính ngược. Chỉ trainable_variables (kernel+bias) — regularizer cũng nằm trên kernel."
+    },
+    apply: {
+      label: "5 · apply_gradients",
+      code: "optimizer.apply_gradients(zip(gradients, model.trainable_variables))",
+      note: "SGD lr=0.03, clipnorm=1.0: clip gradient norm ≤ 1.0 rồi W ← W - lr·g. zip cần gradients và vars CÙNG THỨ TỰ."
+    },
+    metrics: {
+      label: "6 · metrics",
+      code: "train_loss_metric.update_state(loss)\ntrain_mae.update_state(y_batch, predictions)\n# cuối epoch: valid_loss = mean(square(y_valid - pred))",
+      note: "reset_state() đầu epoch, update mỗi step, result() cuối epoch. Validation TÍNH LẠI từ đầu mỗi epoch (không streaming) — khác train metric."
+    }
+  };
+
+  function mulberry32(a) {
+    return function () {
+      var t = (a += 0x6d2b79f5);
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function cssVar(n) {
+    return getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  }
+
+  function simulateEpoch(batch, seed) {
+    var steps = Math.floor(N_TRAIN / batch);
+    var counts = new Int32Array(N_TRAIN);
+    var rnd = mulberry32(seed);
+    for (var s = 0; s < steps; s++) {
+      for (var k = 0; k < batch; k++) {
+        counts[Math.floor(rnd() * N_TRAIN)]++;
+      }
+    }
+    return { counts: counts, steps: steps };
+  }
+
+  function drawEpoch(batch) {
+    var c = $("epochCanvas");
+    if (!c || !c.getContext) return;
+    var ctx = c.getContext("2d");
+    var W = c.width, H = c.height, pad = 40;
+    ctx.clearRect(0, 0, W, H);
+
+    var sim = simulateEpoch(batch, 10);
+    var counts = sim.counts;
+    var cols = 60, rows = 20;
+    var gw = (W - 2 * pad) / cols, gh = (H - 2 * pad - 24) / rows;
+    var drawn = 0, maxC = 0;
+    for (var i = 0; i < N_TRAIN; i++) {
+      if (counts[i] > 0) drawn++;
+      if (counts[i] > maxC) maxC = counts[i];
+    }
+    if (maxC < 1) maxC = 1;
+
+    var c0 = cssVar("--c0") || "#1f77b4";
+    var surface2 = cssVar("--surface-2") || "#eef1f6";
+    var line = cssVar("--line") || "#dfe4ec";
+    var muted = cssVar("--muted") || "#5d6675";
+    var fg = cssVar("--fg") || "#151922";
+
+    for (var i2 = 0; i2 < N_TRAIN; i2++) {
+      var col = i2 % cols, row = Math.floor(i2 / cols);
+      var x = pad + col * gw, y = 34 + row * gh;
+      var t = counts[i2] / maxC;
+      if (counts[i2] === 0) {
+        ctx.fillStyle = surface2;
+        ctx.strokeStyle = line;
+        ctx.lineWidth = 0.5;
+        ctx.fillRect(x, y, gw - 1.5, gh - 1.5);
+        ctx.strokeRect(x, y, gw - 1.5, gh - 1.5);
+      } else {
+        ctx.globalAlpha = 0.25 + 0.75 * t;
+        ctx.fillStyle = c0;
+        ctx.fillRect(x, y, gw - 1.5, gh - 1.5);
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    var pct = ((N_TRAIN - drawn) / N_TRAIN * 100).toFixed(1);
+    ctx.fillStyle = muted;
+    ctx.font = "bold 13px system-ui";
+    ctx.textAlign = "left";
+    ctx.fillText("Mô phỏng 1 epoch · batch=" + batch + " · " + sim.steps + " bước · draw " + drawn + "/" + N_TRAIN + " mẫu · miss " + pct + "% (seed JS=10, khác numpy)", pad, 22);
+    ctx.fillStyle = fg;
+    ctx.font = "12px system-ui";
+    ctx.textAlign = "right";
+    ctx.fillText("max draw/sample = " + maxC, W - pad, 22);
+
+    var note = $("canvasNote");
+    if (note) note.textContent = "miss " + pct + "% · max " + maxC + " lần";
+  }
+
+  function updateBatch() {
+    var b = parseInt($("batchRange").value, 10);
+    var steps = Math.floor(N_TRAIN / b);
+    var updates = steps * EPOCHS;
+    var draws = steps * b;
+    var pMiss = Math.pow(1 - b / N_TRAIN, steps) * 100;
+
+    $("batchLabel").textContent = b === 32 ? "32 (mặc định source)" : String(b);
+    $("valSteps").textContent = String(steps);
+    $("valUpdates").textContent = String(updates);
+    $("valDraws").textContent = String(draws);
+    $("valUnseen").textContent = pMiss.toFixed(1) + "%";
+
+    var msg;
+    if (b === 32) {
+      msg = "Mặc định source: 37 bước/epoch, 296 updates total, 1184 draws — ~36.8% mẫu kỳ vọng miss mỗi epoch (replacement).";
+    } else if (b < 32) {
+      msg = "Batch nhỏ hơn 32: nhiều bước hơn (" + steps + "/epoch), gradient noisy hơn nhưng nhiều lần cập nhật optimizer hơn (" + updates + " total).";
+    } else {
+      msg = "Batch lớn hơn 32: ít bước hơn (" + steps + "/epoch), gradient ổn định hơn nhưng chỉ " + updates + " updates total — có thể hội tụ chậm hơn dù mỗi bước chắc hơn.";
+    }
+    $("batchInterpret").textContent = msg;
+    drawEpoch(b);
+  }
+
+  function updateStage() {
+    var key = $("stageSelect").value;
+    var st = STAGES[key];
+    $("stageLabel").textContent = st.label;
+    $("stageNote").innerHTML = "<strong>Code:</strong> <code>" +
+      st.code.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>") +
+      "</code><br><br>" + st.note;
+  }
+
+  $("batchRange").addEventListener("input", updateBatch);
+  $("stageSelect").addEventListener("change", updateStage);
+  updateBatch();
+  updateStage();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(function (btn) {
+  btn.addEventListener("click", function () {
+    var answer = document.getElementById(btn.dataset.answer);
+    var open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(function (box) {
+  var head = box.querySelector("header");
+  var pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  var btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async function () {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      var range = document.createRange();
+      range.selectNodeContents(pre);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(function () { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var boxes = Array.prototype.slice.call(document.querySelectorAll("#tasklist input[type=checkbox]"));
+  function updateProgress() {
+    var n = boxes.filter(function (b) { return b.checked; }).length;
+    $("pCount").textContent = n + "/" + boxes.length;
+    $("pFill").style.width = (n / boxes.length) * 100 + "%";
+    try { localStorage.setItem("l1207-progress", JSON.stringify(boxes.map(function (b) { return b.checked; }))); } catch (e) {}
+  }
+  try {
+    var saved = JSON.parse(localStorage.getItem("l1207-progress") || "null");
+    if (Array.isArray(saved)) boxes.forEach(function (b, i) { b.checked = !!saved[i]; });
+  } catch (e) {}
+  boxes.forEach(function (b) { b.addEventListener("change", updateProgress); });
+  updateProgress();
+})();
+</script>
+
+</body>
+</html>

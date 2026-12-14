@@ -1,0 +1,1662 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>13.3 tf.data Performance Patterns</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='1' y='3' width='4' height='10' rx='1' fill='%231f77b4'/><rect x='6' y='6' width='4' height='7' rx='1' fill='%23ff7f0e'/><rect x='11' y='1' width='4' height='12' rx='1' fill='%232ca02c'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 13.3 về tf.data Performance Patterns: parallel map với num_parallel_calls AUTOTUNE, cache() first pass second pass, prefetch(AUTOTUNE), đo elapsed và checksum qua cpu_transform, 3 cấu hình pipeline, batch 256, items 100000 và 200000, input pipeline bottleneck, profile before tuning, bài đo hiệu năng tf.data chương 13. Hay còn gọi là bài tối ưu tf.data, bài parallel map cache prefetch, lesson 13.3.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/8.x/9.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Pipeline patterns": 3 toggle {parallel map,
+   cache, prefetch} + slider items (100k→200k) + select pass
+   {first, second} → canvas schematic timeline, readout config /
+   stages / overlap; bảng so sánh 3 config của script; frame
+   First Principles + Socratic 9 tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+</head>
+<body>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 13.3</span>
+    <span class="name">tf.data Performance Patterns</span>
+    <span class="file mono">02_tf_data_performance_patterns.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 13 · Loading &amp; Preprocessing Data with TensorFlow</span>
+    <h1>tf.data Performance Patterns</h1>
+    <p class="lead">
+      Cùng <code>cpu_transform</code>, cùng <code>batch(256)</code> — nhưng đổi
+      cách lắp pipeline cho <strong>elapsed khác nhau</strong>. Bài này đo 3
+      cấu hình (sequential map → parallel map → + prefetch), rồi thêm
+      <strong><code>cache()</code></strong> để thấy lượt hai đọc lại dữ liệu đã
+      biến đổi mà không tốn công làm lại. Nguyên tắc xuyên suốt:
+      <em>profile before tuning</em>.
+    </p>
+    <ul class="chips">
+      <li>parallel map · AUTOTUNE</li>
+      <li>cache() first/second pass</li>
+      <li>prefetch(AUTOTUNE)</li>
+      <li>batch(256) · items 100k→200k</li>
+      <li>elapsed + checksum</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao input pipeline có thể thành bottleneck?</h2>
+    <p class="intro prose">
+      Học theo Chapter 13 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron) — mục performance của <code>tf.data</code>, với lab
+      <code>02_tf_data_performance_patterns.py</code>.
+    </p>
+
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> đầu bếp (model) nấu nhanh hay không depends vào việc bốc rau (input pipeline) có kịp dâng lên bàn không — dù rau ngon thế nào, bếp phải chờ là mất thời gian.</p>
+<p><strong>Bài này học gì:</strong> Ba pattern tối ưu pipeline — <em>parallel map</em> (song song hóa phép biến đổi), <em>cache</em> (nhớ kết quả đã tính), <em>prefetch</em> (chuẩn bị batch kế tiếp trong lúc model đang tính) — và cách đo elapsed để so sánh có bằng chứng.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> lắp được pipeline theo thứ tự đúng, giải thích được mỗi pattern cứu được chỗ nào, và tự chạy script để có số liệu trên máy mình.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+pipeline = đường ống dữ liệu (chuỗi đọc → biến đổi → batch) ·
+bottleneck = nút thắt (khâu chậm nhất quyết định tốc độ cả dây chuyền) ·
+prefetch = lấy trước (làm sẵn phần tiếp theo) ·
+profiling = đo điểm chậm (xem thời gian trôi ở đâu).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Train model mà GPU cứ "đói" — dữ liệu không kịp; đổi sang <code>num_parallel_calls=AUTOTUNE</code>, <code>cache()</code>, <code>prefetch(AUTOTUNE)</code> thì elapsed khác nhau, nhưng máy nào cũng khác nhau. Làm sao biết thay đổi nào thật sự đáng?</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Input pipeline thường là bottleneck đầu tiên của training lớn. Hiểu 3 pattern → biết mỗi cái cứu được chỗ nào (đa luồng map, bỏ việc lặp lại, overlap với compute), và biết cách <em>đo trước khi tun</em> thay vì thêm mù quáng.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Map tuần tự từng phần tử, không cache, không prefetch — mỗi batch đợi transform xong rồi model mới tính; epoch sau làm lại toàn bộ preprocessing từ đầu, "sửa" bằng cách tăng RAM hoặc mua máy nhanh hơn.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Sequential map</em> không dùng hết CPU. <em>Không cache</em> tốn công lặp lại preprocessing deterministic mỗi epoch. <em>Không prefetch</em> để model idle giữa hai batch. Mà tuning không profile thì chỉ là đoán — script cảnh báo <em>timings depend on CPU, storage, and TensorFlow build</em>.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Ba pattern — mỗi pattern một khoảng trống</h3>
+    <div class="fx">
+      <span class="lbl">Thứ tự pipeline chuẩn (README chương 13)</span>
+      đọc → parse/preprocess → <b>cache</b> (nếu phù hợp) → shuffle (training) → batch → <b>prefetch</b>
+    </div>
+    <ul class="vars">
+      <li><strong>Parallel map</strong> = <code>map(fn, num_parallel_calls=tf.data.AUTOTUNE)</code> — nhiều phần tử được transform cùng lúc thay vì chờ từng cái; <code>AUTOTUNE</code> để tf.data tự chọn số luồng theo tài nguyên máy</li>
+      <li><strong>Cache</strong> = <code>.cache()</code> — nhớ kết quả sau phép map (deterministic) để lượt sau không làm lại; đánh đổi <em>storage ↔ repeated input work</em> (lời nguyên văn script)</li>
+      <li><strong>Prefetch</strong> = <code>.prefetch(tf.data.AUTOTUNE)</code> — chuẩn bị batch kế tiếp trong lúc model đang tính batch hiện tại; overlap <em>input preparation với model computation</em></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Đo bằng elapsed — và checksum để tin số</h3>
+    <div class="fx">
+      <span class="lbl">consume(dataset) trong script — mỗi config in ra</span>
+      checksum = Σ reduce_sum(batch) &nbsp;·&nbsp;
+      elapsed = perf_counter trước/sau khi lặp hết dataset
+    </div>
+    <ul class="vars">
+      <li><code>cpu_transform</code> cố ý không nhẹ: <code>cast → reduce_sum(sin(x + range(128)))</code> — đủ nặng để thấy khác biệt giữa các pattern</li>
+      <li>Checksum bắt buộc in theo mỗi config: nếu checksum lệch giữa các config nghĩa là pipeline đã <em>đổi dữ liệu</em> (mất phần tử / sai thứ tự aggregate) — tối ưu vô nghĩa khi output khác</li>
+      <li>Script chạy 2 lượt với <code>cache()</code>: <strong>first pass</strong> (điền cache) vs <strong>second pass</strong> (đọc cache) — so sánh trực tiếp lợi ích</li>
+      <li><code>--items</code> mặc định <strong>100_000</strong>; README chạy mẫu với <strong>--items 200000</strong></li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Nguyên tắc:</strong> "Profile before tuning" — script kết luận
+      bằng chính câu này. Số elapsed cụ thể phụ thuộc CPU, storage và bản
+      TensorFlow của bạn; dùng nó làm bài tập profiling, không coi là benchmark
+      cố định. Chỉ tin sự khác biệt bạn tự đo được trên máy mình, và chỉ khi
+      checksum giữa các config khớp nhau.
+    </div>
+  </div>
+</section>
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục chương, tạo môi trường ảo rồi chạy script. Môi trường đóng
+      gói hiện tại không có TensorFlow nên trang này trình bày
+      <strong>expected output (from script docs)</strong> — mẫu output theo
+      đúng những dòng script in ra; con số <code>elapsed</code> thực tế do máy
+      của bạn sinh ra khi chạy.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter13_loading_preprocessing_tensorflow_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 02_tf_data_performance_patterns.py                  <span class="dim"># --items mặc định 100_000</span>
+python 02_tf_data_performance_patterns.py --items 200000   <span class="dim"># theo README</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_13_3.html</code><span>Trang bạn đang đọc — lab pipeline patterns</span></li>
+      <li><code>02_tf_data_performance_patterns.py</code><span>Script đo 3 config + thí nghiệm cache</span></li>
+      <li><code>README.md</code><span>Curriculum, thứ tự học, các nguyên tắc pipeline</span></li>
+      <li><code>requirements.txt</code><span>tensorflow&gt;=2.15, numpy&gt;=1.24</span></li>
+      <li><code>outputs/</code><span>Bài này không sinh figure — chỉ in checksum/elapsed ra console</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">cpu_transform — phép biến đổi cố ý không nhẹ</h3>
+    <div class="snippet">
+      <header>02_tf_data_performance_patterns.py · cpu_transform() + consume()</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">cpu_transform</span>(x: tf.Tensor) -&gt; tf.Tensor:
+    <span class="tok-c"># A deliberately non-trivial vectorized operation for pipeline comparison.</span>
+    x = tf.cast(x, tf.float32)
+    <span class="tok-k">return</span> tf.reduce_sum(tf.sin(x + tf.range(<span class="tok-n">128</span>, dtype=tf.float32)))
+
+<span class="tok-k">def</span> <span class="tok-n">consume</span>(dataset: tf.data.Dataset) -&gt; float:
+    start = time.perf_counter()
+    total = <span class="tok-n">0.0</span>
+    <span class="tok-k">for</span> batch <span class="tok-k">in</span> dataset:
+        total += float(tf.reduce_sum(batch).numpy())
+    elapsed = time.perf_counter() - start
+    print(f<span class="tok-s">"  checksum={total:.3f}; elapsed={elapsed:.3f}s"</span>)
+    <span class="tok-k">return</span> elapsed</pre>
+    </div>
+
+    <h3 style="margin-top:26px">3 cấu hình — chỉ khác cách lắp pipeline</h3>
+    <div class="snippet">
+      <header>02_tf_data_performance_patterns.py · configs + cache experiment</header>
+<pre>base = tf.data.Dataset.range(args.items)
+configs = {
+    <span class="tok-s">"sequential map + batch"</span>: base.map(cpu_transform).batch(<span class="tok-n">256</span>),
+    <span class="tok-s">"parallel map + batch"</span>: base.map(
+        cpu_transform, num_parallel_calls=tf.data.AUTOTUNE
+    ).batch(<span class="tok-n">256</span>),
+    <span class="tok-s">"parallel map + batch + prefetch"</span>: base.map(
+        cpu_transform, num_parallel_calls=tf.data.AUTOTUNE
+    ).batch(<span class="tok-n">256</span>).prefetch(tf.data.AUTOTUNE),
+}
+
+<span class="tok-c"># Experiment: add cache() after expensive deterministic preprocessing</span>
+cached = base.map(cpu_transform, num_parallel_calls=tf.data.AUTOTUNE).cache().batch(<span class="tok-n">256</span>)
+<span class="tok-c"># in "first pass:" rồi "second pass:" — mỗi lượt một dòng checksum/elapsed</span></pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 02_tf_data_performance_patterns.py · expected output (from script docs)</header>
+<pre>sequential map + batch
+  checksum=<span class="dim">&lt;float&gt;</span>; elapsed=<span class="dim">&lt;float&gt;</span>s
+parallel map + batch
+  checksum=<span class="dim">&lt;float&gt;</span>; elapsed=<span class="dim">&lt;float&gt;</span>s
+parallel map + batch + prefetch
+  checksum=<span class="dim">&lt;float&gt;</span>; elapsed=<span class="dim">&lt;float&gt;</span>s
+
+Experiment: add cache() after expensive deterministic preprocessing
+first pass:
+  checksum=<span class="dim">&lt;float&gt;</span>; elapsed=<span class="dim">&lt;float&gt;</span>s
+second pass:
+  checksum=<span class="dim">&lt;float&gt;</span>; elapsed=<span class="dim">&lt;float&gt;</span>s
+
+Interpretation: caching trades storage for less repeated input work;
+prefetch overlaps input preparation with model computation. Profile before tuning.</pre>
+    </div>
+    <p class="muted" style="font-size:0.82rem;margin-top:8px">
+      <strong>Expected output (from script docs)</strong> — đúng cấu trúc các
+      dòng script in ra theo docstring/main; <code>&lt;float&gt;</code> là chỗ
+      của checksum/elapsed thật (mỗi máy một giá trị — docstring: "timings
+      depend on CPU, storage, and TensorFlow build"). Không có số bịa trong
+      trang này.
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Lab — lắp pipeline bằng tay</h2>
+    <p class="intro prose">
+      Bật/tắt 3 pattern, kéo <code>--items</code> từ 100_000 (mặc định) tới
+      200_000 (README), chọn lượt cache để xem timeline pipeline được lắp lại
+      theo thời gian thực. Readout mô tả <em>cái gì đang overlap</em> — không
+      bịa số elapsed; số thật do bạn chạy script.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ timeline — hãy bật JavaScript.</p></noscript>
+        <canvas id="pipeCanvas" width="800" height="360" aria-label="Timeline pipeline tf.data theo cấu hình hiện tại"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Map / transform</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Model compute</span>
+        <span><i class="sw-dot" style="background:var(--success)"></i>Cache hit / prefetch buffer</span>
+        <span class="mono" id="canvasNote">Schematic — không phải số đo</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label>Pipeline patterns</label>
+            <span class="c-value" id="cfgLabel">parallel + prefetch</span>
+          </div>
+          <label style="display:flex;gap:9px;align-items:center;font-size:0.9rem;margin:7px 0;cursor:pointer">
+            <input type="checkbox" id="tgParallel" checked style="accent-color:var(--accent);width:16px;height:16px">
+            <span><code>num_parallel_calls=tf.data.AUTOTUNE</code></span>
+          </label>
+          <label style="display:flex;gap:9px;align-items:center;font-size:0.9rem;margin:7px 0;cursor:pointer">
+            <input type="checkbox" id="tgCache" style="accent-color:var(--accent);width:16px;height:16px">
+            <span><code>.cache()</code> sau map</span>
+          </label>
+          <label style="display:flex;gap:9px;align-items:center;font-size:0.9rem;margin:7px 0;cursor:pointer">
+            <input type="checkbox" id="tgPrefetch" checked style="accent-color:var(--accent);width:16px;height:16px">
+            <span><code>.prefetch(tf.data.AUTOTUNE)</code></span>
+          </label>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="rngItems">Dataset size — argparse <code>--items</code></label>
+            <span class="c-value" id="itemsLabel">100000</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="rngItems" min="100000" max="200000" step="10000" value="100000">
+          </div>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="selPass">Cache pass</label>
+          </div>
+          <select id="selPass" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="first">first pass — điền cache (không bật cache cũng là lượt này)</option>
+            <option value="second">second pass — đọc cache</option>
+          </select>
+          <p class="ctrl-note">
+            Thử <strong>chỉ parallel</strong> → map chạy đa luồng, model vẫn
+            chờ giữa 2 batch. Thêm <strong>prefetch</strong> → chuẩn bị batch
+            kế tiếp overlap với compute. Bật <strong>cache</strong> rồi chuyển
+            <strong>second pass</strong> → transform biến mất khỏi timeline
+            (script: "caching trades storage for less repeated input work").
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Readout — cấu hình hiện tại</h3>
+          <dl>
+            <dt>Config name</dt><dd id="valName">—</dd>
+            <dt>Map calls</dt><dd id="valMap">—</dd>
+            <dt>Cache</dt><dd id="valCache">—</dd>
+            <dt>Prefetch</dt><dd id="valPrefetch">—</dd>
+            <dt>Items</dt><dd id="valItems">—</dd>
+            <dt>Overlap</dt><dd id="valOverlap" class="good">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng · 3 config của script — cái gì được cô lập</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Config (tên in script)</th><th>Map</th><th>Batch</th><th>Prefetch</th><th>Cô lập điều gì</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="mono">sequential map + batch</td>
+            <td class="mono">tuần tự</td>
+            <td class="num">256</td>
+            <td>không</td>
+            <td class="muted">Baseline — mỗi phần tử transform xong mới tới phần tử sau</td>
+          </tr>
+          <tr>
+            <td class="mono">parallel map + batch</td>
+            <td class="mono">AUTOTUNE</td>
+            <td class="num">256</td>
+            <td>không</td>
+            <td class="muted">Chỉ thêm <code>num_parallel_calls</code> — khác baseline đúng 1 tham số</td>
+          </tr>
+          <tr>
+            <td class="mono">parallel map + batch + prefetch</td>
+            <td class="mono">AUTOTUNE</td>
+            <td class="num">256</td>
+            <td>AUTOTUNE</td>
+            <td class="muted">Thêm <code>prefetch</code> — overlap input prep với model computation</td>
+          </tr>
+          <tr>
+            <td class="mono">map + cache + batch <span class="muted">(thí nghiệm)</span></td>
+            <td class="mono">AUTOTUNE</td>
+            <td class="num">256</td>
+            <td>không</td>
+            <td class="muted">So <strong>first pass</strong> vs <strong>second pass</strong> — lợi ích cache</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng + đọc terminal:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Checksum phải khớp</strong> giữa các config (cùng data, cùng transform) — nếu lệch thì pipeline đã sai dữ liệu, đừng tin elapsed.</li>
+      <li><strong>First vs second pass</strong>: lượt hai đọc từ cache nên không chạy lại <code>cpu_transform</code> — đây là bằng chứng trực tiếp cho "trades storage for less repeated input work".</li>
+      <li><strong>Không có số cố định</strong>: docstring của script khẳng định timings phụ thuộc CPU/storage/TF build — hãy chạy <code>--items 200000</code> trên máy bạn và so 3 dòng elapsed.</li>
+    </ul>
+  </div>
+</section>
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>3 pattern trong pipeline thực tế</h2>
+    <p class="intro prose">
+      <code>tf.data</code> là streaming API — thiết kế theo thứ tự và overlap,
+      không phải theo indexing. Ba pattern dưới đây là "gia vị" cho pipeline
+      đọc → parse/preprocess → cache → shuffle → batch → prefetch.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Parallel map — dùng khi transform tốn CPU</div>
+        <p>Khi <code>map(fn)</code> là bottleneck (decode ảnh, parse JSON, augment nhẹ), thêm <code>num_parallel_calls=tf.data.AUTOTUNE</code> để nhiều phần tử transform song song. Chỉ có ý nghĩa với hàm vectorized/deterministic; hàm nặng một phần tử vẫn bị limit bởi core CPU.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Cache — dùng khi preprocessing deterministic &amp; lặp</div>
+        <p><code>.cache()</code> sau phép map đắt, trước shuffle/batch: lượt sau đọc lại thay vì tính lại. Đánh đổi RAM/đĩa lấy thời gian — README: chỉ cache toàn bộ vào RAM khi dung lượng phù hợp. Dataset quá lớn → cache(filename) ra file hoặc bỏ cache.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Prefetch — gần như luôn nên có</div>
+        <p><code>.prefetch(tf.data.AUTOTUNE)</code> cuối pipeline: chuẩn bị batch kế tiếp trong lúc model tính batch hiện tại — overlap input preparation với model computation. Chi phí nhỏ, áp dụng được cho hầu hết train loop.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Tune không profile</strong> → thêm cache/prefetch theo cảm tính, script dặn "Profile before tuning";
+          (2) <strong>Cache sai chỗ</strong> — cache sau shuffle/batch làm dữ liệu mất tính tái lập, cache trước map đắt thì không lợi;
+          (3) <strong>Cache dataset quá lớn</strong> → OOM, phải dùng file hoặc bỏ;
+          (4) <strong>Tin số elapsed máy khác</strong> → timings phụ thuộc CPU/storage/TF build;
+          (5) <strong>Quên checksum</strong> → tối ưu xong mới phát hiện dữ liệu đã lệch (mất phần tử, sai thứ tự).
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Liên hệ bài khác trong chương 13</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>13.1</strong> (<code>00_tf_data_api_basics.py</code>) giới thiệu <code>map/cache/prefetch</code> như API — bài này đo hiệu năng thật của chúng.
+          <strong>13.2</strong> (<code>01_csv_input_pipeline.py</code>) xây pipeline CSV — đúng chỗ để thêm 3 pattern.
+          <strong>13.4</strong> (<code>03_tfrecord_raw_and_compression.py</code>) — khi profiling cho thấy đọc/parse là bottleneck thì đổi format binary (README: không cần chuyển mọi CSV sang TFRecord).
+          <strong>13.12</strong> (<code>11_fashion_mnist_to_tfrecord_pipeline.py</code>) ghép hết lại: TFRecord shards → tf.data tối ưu → train.
+        </p>
+      </div>
+    </div>
+
+    <div class="defn" style="margin-top:14px">
+      <strong>Checklist trước khi kết luận "pipeline đã nhanh":</strong>
+      (1) checksum giữa các config khớp nhau; (2) so cùng <code>--items</code> trên cùng máy;
+      (3) chạy mỗi config vài lần, lấy xu hướng không lấy một lần may mắn;
+      (4) nếu vẫn chậm — profile xem bottleneck nằm ở map, I/O hay model compute, rồi mới đổi (TFRecord, cache file, batch size).
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường (venv + pip install -r requirements.txt)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy script mặc định (--items 100_000) — quan sát 3 config + 2 pass cache</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Chạy lại với --items 200000 — so elapsed, kiểm checksum khớp giữa các config</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Mở lab — bật/tắt 3 pattern, kéo slider items, đổi first/second pass</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Đọc bảng 3 config — chỉ ra mỗi config cô lập biến nào</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Script có 3 config — config thứ 2 khác config thứ 1 đúng một tham số nào?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong><code>num_parallel_calls=tf.data.AUTOTUNE</code></strong>. Cả hai đều là <code>base.map(cpu_transform).batch(256)</code>, nhưng config 2 chuyển map từ tuần tự sang song song với số luồng do AUTOTUNE chọn. Mọi thứ khác (transform, batch size, thứ tự phần tử) giữ nguyên — nên checksum phải khớp nhau.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Vì sao <code>cpu_transform</code> được mô tả là "deliberately non-trivial"?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        Nếu transform quá nhẹ (ví dụ <code>identity</code>) thì thời gian chuẩn bị dữ liệu không đáng kể so với vòng lặp Python — các pattern cho elapsed gần như bằng nhau, không thấy gì. <code>cast → reduce_sum(sin(x + range(128)))</code> đủ nặng để input prep thật sự cạnh tranh với compute, làm khác biệt giữa sequential/parallel/prefetch hiện ra rõ trên đồng hồ.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Giải thích hai câu kết luận của script: "caching trades storage for less repeated input work" và "prefetch overlaps input preparation with model computation".</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>Cache</strong>: bạn trả bằng RAM/đĩa (lưu kết quả đã transform) để các lượt sau không làm lại công việc input — nên <em>second pass</em> thường nhanh hơn <em>first pass</em> (lượt đầu vừa tính vừa ghi). <strong>Prefetch</strong>: thay vì model đợi batch kế tiếp được chuẩn bị xong, tf.data chuẩn bị trước trong lúc model đang tính batch hiện tại — hai quãng thời gian nằm chồng lên nhau thay vì xếp nối tiếp.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Vì sao checksum được in ra cùng mỗi dòng elapsed?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Checksum = tổng mọi <code>reduce_sum(batch)</code> trong lượt chạy — nó xác nhận <em>cùng dữ liệu đầu ra</em> giữa các config. Nếu đổi pipeline mà checksum lệch (ví dụ cache đặt sai chỗ làm mất/shuffle lệch phần tử, hay map song song ghi race) thì bạn đang so sánh hai kết quả khác nhau — elapsed nhanh hơn vô nghĩa. Tối ưu hiệu năng chỉ hợp lệ khi output giữ nguyên.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Script cảnh báo gì về con số elapsed, và điều đó ảnh hưởng thế nào tới cách bạn dùng kết quả?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        Docstring: "The timings depend on CPU, storage, and TensorFlow build; use them as a profiling exercise, not as a guaranteed benchmark." Nghĩa là: (1) không trích số elapsed của máy mình làm chuẩn cho người khác; (2) so sánh phải cùng máy, cùng <code>--items</code>, chạy nhiều lần; (3) mục tiêu là <em>tìm bottleneck trên máy bạn</em>, không phải chứng minh một thứ tự luôn nhanh hơn ở mọi nơi.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Theo README, nếu profiling cho thấy đọc/parse dữ liệu là bottleneck thì bước tiếp theo là gì — và khi nào KHÔNG cần làm?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        Bước tiếp theo: chuyển sang <strong>TFRecord</strong> (binary record, optional GZIP) — xem bài 13.4 (<code>03_tfrecord_raw_and_compression.py</code>). Nhưng README nhấn mạnh: "Không cần chuyển mọi dataset CSV sang TFRecord theo mặc định" — nếu 3 pattern + cache/prefetch đã đủ (I/O không còn là bottleneck) thì đổi format chỉ thêm công mà không lợi. Profile trước, đổi sau.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao input pipeline hay là bottleneck đầu tiên của training?</summary>
+      <div class="soc-a">Model chỉ "ăn" batch đã sẵn sàng. Pipeline phải đọc file, parse, transform cho <em>mỗi</em> phần tử, mỗi epoch. Trong khi GPU tính vài mili giây một batch thì CPU có thể mất gấp nhiều lần để decode/transform — GPU đứng chờ = tiền tính nhưng không làm việc. Ba pattern tấn công trực tiếp vào khoảng trống này: map song song (nhiều tay làm), cache (không làm lại), prefetch (làm trước).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất từng pattern là gì — overlap, parallelism, hay memoization?</summary>
+      <div class="soc-a"><strong>Parallel map</strong> = parallelism: chia việc transform cho nhiều worker, số luồng do AUTOTUNE quyết định. <strong>Cache</strong> = memoization: lưu kết quả hàm thuần (deterministic) để gọi lại không tốn compute — chỉ đúng nếu hàm cùng input cho cùng output. <strong>Prefetch</strong> = pipeline overlap: hai giai đoạn (chuẩn bị data, tính model) chạy song song trên cùng thời gian, giống assembly line.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao biết nên đặt <code>cache()</code> ở đâu trong chuỗi thao tác?</summary>
+      <div class="soc-a">Nguyên tắc từ README: đọc → parse/preprocess → <strong>cache</strong> → shuffle → batch → prefetch. Cache sau các phép deterministic đắt (parse, chuẩn hóa) và <em>trước</em> shuffle/batch. Nếu cache sau shuffle, bạn lưu một thứ tự ngẫu nhiên cụ thể (vô nghĩa cho lượt sau); nếu cache trước parse thì bạn cache dữ liệu thô chưa tốn công gì. Test: bật cache, so <em>first pass</em> vs <em>second pass</em> — nếu second không nhanh hơn thì cache đặt sai chỗ hoặc transform quá nhẹ.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu bật cả 3 pattern mà elapsed không đổi thì sao?</summary>
+      <div class="soc-a">Bốn khả năng: (1) bottleneck nằm ở nơi khác — I/O disk chậm (thử TFRecord), model compute quá nặng tới mức input không bao giờ theo kịp (prefetch không cứu được); (2) dataset quá nhỏ, pipeline chạy xong trước cả khi model cần; (3) transform quá nhẹ (bài này phải cố ý làm nặng mới thấy); (4) cache không lợi vì mỗi epoch data lại shuffle khác hẳn và bạn không lặp đủ nhiêu lần để thu hồi chi phí ghi cache. Đừng kết luận "pattern vô dụng" — profile xem CPU cores có bận không, disk đọc được bao nhiêu MB/s.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Cache đổi lấy cái gì, và khi nào đổi không đáng?</summary>
+      <div class="soc-a">Đổi lấy <strong>bộ nhớ (RAM hoặc file)</strong> và chi phí ghi lượt đầu. Đáng đổi khi: preprocessing đắt, deterministic, dataset vừa tầm, lặp nhiều epoch (train nhiều lượt). Không đáng khi: dataset lớn hơn RAM (risk OOM — dùng cache(filename) hoặc bỏ), data augmentation ngẫu nhiên mỗi lượt (không deterministic — cache sẽ "đóng băng" một phiên bản augmentation), hoặc chỉ train 1 epoch (chưa thu hồi chi phí ghi). Script chỉ demo pattern — quyết định thuộc về profiling trên máy bạn.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Những cách dùng sai 3 pattern khiến kết quả sai (không chỉ chậm)?</summary>
+      <div class="soc-a">(1) <strong>Cache sau shuffle</strong> → lượt sau dữ liệu vào model đúng một thứ tự cố định, mất tác dụng shuffle (overfit theo thứ tự); (2) <strong>Map song song với hàm có state/RNG không seed</strong> → checksum lệch giữa các config, dữ liệu không còn "cùng một bài"; (3) <strong>Prefetch buffer quá lớn</strong> với dataset streaming vô hạn → tích lũy RAM; (4) <strong>Đo elapsed khi máy đang chạy việc khác</strong> → kết quả nhiễu, kết luận sai. Checksum trong script chính là lưới an toàn để bắt (1) và (2).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao chứng minh pipeline mình đã "nhanh hơn mà vẫn đúng"?</summary>
+      <div class="soc-a">Hai trục, cả hai phải đạt: <strong>Đúng</strong> — checksum trước/sau khi thêm pattern phải khớp (script in sẵn checksum để so); với task có nhãn, accuracy/loss curve không được lệch so với baseline. <strong>Nhanh</strong> — so elapsed cùng <code>--items</code>, cùng máy, chạy vài lần lấy xu hướng; kiểm tra second pass nhanh hơn first pass khi bật cache. Nếu đúng mà không nhanh, bottleneck ở nơi khác — đọc tiếp profile, đừng đổ thêm pattern.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ bài này với 13.1, 13.2, 13.4 và 13.12?</summary>
+      <div class="soc-a"><strong>13.1</strong> (00): học API <code>Dataset.map/filter/shuffle/batch/cache/prefetch</code> — bài này lấy 3 API đó mà <em>đo</em>. <strong>13.2</strong> (01): pipeline CSV nhiều shard — nơi 3 pattern được gắn vào đầu tiên. <strong>13.4</strong> (03): khi profiling chỉ ra I/O là bottleneck → TFRecord binary + GZIP (README: đổi format khi cần, không mặc định). <strong>13.12</strong> (11): bài tổng hợp Fashion-MNIST → TFRecord shards → pipeline tối ưu (cache/prefetch trong đó) → train + TensorBoard — dùng đúng kỹ năng bài này.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng vào pipeline production thật?</summary>
+      <div class="soc-a">Workflow 5 bước: (1) chạy baseline với <code>consume()</code>-style timing + checksum; (2) thêm <code>num_parallel_calls=AUTOTUNE</code> cho map; (3) <code>cache()</code> nếu preprocessing deterministic và dataset vừa RAM; (4) <code>prefetch(AUTOTUNE)</code> cuối pipeline; (5) profile lại — nếu I/O vẫn thao túng thì đổi TFRecord shards (như lab 13.12), nếu model compute thao túng thì tăng effective batch hoặc giảm transform. Ghi lại bảng trước/sau để thuyết phục team bằng số, không bằng cảm tính.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> nhân bản <code>02_tf_data_performance_patterns.py</code>
+        thành <code>02b_my_pipeline_lab.py</code> — trong Notebook/venv: (1) thêm config thứ 4
+        <code>sequential map + batch + prefetch</code> (map tuần tự, có prefetch) để tách
+        effects của parallel và prefetch; (2) chạy cả 4 config với <code>--items 200000</code>,
+        mỗi config 3 lần, ghi bảng (tên config, elapsed trung bình, checksum);
+        (3) với config có cache, in thêm % chênh lệch giữa first và second pass;
+        (4) viết 3 câu kết luận: pattern nào đáng thêm trên máy bạn, bằng chứng nào
+        (checksum + số lần chạy) khiến bạn tin kết luận đó.
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Parallel map</strong> — <code>num_parallel_calls=AUTOTUNE</code> biến map tuần tự thành đa luồng; chỉ thêm 1 tham số so với baseline, checksum phải khớp.</li>
+      <li><strong>Cache</strong> — đánh đổi storage lấy việc bỏ lặp: so <em>first pass</em> vs <em>second pass</em>; đặt sau map đắt, trước shuffle/batch.</li>
+      <li><strong>Prefetch</strong> — overlap input preparation với model computation; gần như luôn nên có ở cuối pipeline.</li>
+      <li><strong>Đo đúng</strong> — checksum + cùng --items + chạy nhiều lần; timings phụ thuộc CPU/storage/TF build, không phải benchmark tuyệt đối.</li>
+      <li><strong>Profile before tuning</strong> — câu chốt của script: sửa bottleneck đã thấy, đừng thêm pattern theo cảm tính.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>parallel map</dt><dd><code>map(fn, num_parallel_calls=AUTOTUNE)</code> — transform nhiều phần tử cùng lúc, số luồng do tf.data tự chọn.</dd></div>
+      <div><dt>cache()</dt><dd>Lưu kết quả sau phép map để lượt sau không tính lại; đánh đổi RAM/đĩa lấy thời gian — "trades storage for less repeated input work".</dd></div>
+      <div><dt>prefetch()</dt><dd><code>prefetch(AUTOTUNE)</code> chuẩn bị batch kế tiếp trong lúc model tính batch hiện tại — overlap hai giai đoạn.</dd></div>
+      <div><dt>AUTOTUNE</dt><dd>Hằng <code>tf.data.AUTOTUNE</code> — để tf.data tự chọn số luồng/kích thước đệm theo tài nguyên máy thay vì hard-code.</dd></div>
+      <div><dt>checksum</dt><dd>Tổng <code>reduce_sum(batch)</code> trong lượt chạy — bằng chứng các config cho cùng dữ liệu đầu ra trước khi so elapsed.</dd></div>
+      <div><dt>profiling</dt><dd>Đo thời gian trôi ở từng khâu của pipeline để tìm bottleneck; "profile before tuning" — sửa cái thật sự chậm.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 13 · Lesson 13.3 — tf.data Performance Patterns</span>
+    <span class="mono">02_tf_data_performance_patterns.py · 3 configs · batch 256 · items 100_000 / 200_000</span>
+  </div>
+</footer>
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab pipeline patterns: toggle parallel/cache/prefetch + items slider ══ */
+(() => {
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  function state() {
+    return {
+      parallel: $("tgParallel").checked,
+      cache: $("tgCache").checked,
+      prefetch: $("tgPrefetch").checked,
+      items: Number($("rngItems").value),
+      pass: $("selPass").value
+    };
+  }
+
+  /* ── Canvas: schematic timeline của input prep vs model compute ── */
+  function draw() {
+    const c = $("pipeCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height;
+    ctx.clearRect(0, 0, W, H);
+    const s = state();
+
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const c1 = cssVar("--c1") || "#ff7f0e";
+    const ok = cssVar("--success") || "#24734d";
+
+    const padL = 96, padR = 24, padT = 44, padB = 34;
+    const rowH = 54, rowGap = 26;
+    const yMap = padT, yTrain = padT + rowH + rowGap;
+    const trackW = W - padL - padR;
+
+    /* nhãn 2 hàng */
+    ctx.fillStyle = mutedCol;
+    ctx.font = "bold 12px system-ui, sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText("Input prep", 14, yMap + rowH / 2 + 4);
+    ctx.fillText("Model compute", 14, yTrain + rowH / 2 + 4);
+
+    /* track nền */
+    function track(y) {
+      ctx.fillStyle = cssVar("--surface-2") || "#eef1f6";
+      ctx.strokeStyle = lineCol;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(padL, y, trackW, rowH, 8);
+      ctx.fill();
+      ctx.stroke();
+    }
+    track(yMap);
+    track(yTrain);
+
+    /* 4 batch: mỗi batch = một ô map (hoặc cache hit) + một ô train */
+    const n = 4;
+    const cell = trackW / n;
+    const gap = 7;
+    const cacheHit = s.cache && s.pass === "second";
+
+    for (let i = 0; i < n; i++) {
+      const x = padL + i * cell + gap / 2;
+      const w = cell - gap;
+
+      /* --- hàng map --- */
+      if (cacheHit) {
+        ctx.fillStyle = ok;
+        ctx.globalAlpha = 0.85;
+        ctx.beginPath();
+        ctx.roundRect(x, yMap + 8, w, rowH - 16, 6);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        if (i === 0) {
+          ctx.fillStyle = "#fff";
+          ctx.font = "bold 11px system-ui, sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText("cache hit", x + w / 2, yMap + rowH / 2 + 4);
+        }
+      } else if (s.parallel) {
+        /* 3 lane map song song */
+        const laneH = (rowH - 20) / 3;
+        for (let k = 0; k < 3; k++) {
+          ctx.fillStyle = c0;
+          ctx.globalAlpha = 0.55 + 0.15 * k;
+          ctx.beginPath();
+          ctx.roundRect(x + (k % 2) * (w * 0.18), yMap + 10 + k * (laneH + 2), w * 0.82, laneH - 2, 4);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+      } else {
+        /* sequential: 1 ô đặc */
+        ctx.fillStyle = c0;
+        ctx.globalAlpha = 0.9;
+        ctx.beginPath();
+        ctx.roundRect(x, yMap + 8, w, rowH - 16, 6);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+
+      /* --- hàng train --- */
+      ctx.fillStyle = c1;
+      ctx.globalAlpha = 0.9;
+      ctx.beginPath();
+      ctx.roundRect(x, yTrain + 8, w * 0.7, rowH - 16, 6);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
+      /* --- prefetch: đệm batch i+1 đè lên hàng train --- */
+      if (s.prefetch && i < n - 1) {
+        ctx.fillStyle = ok;
+        ctx.globalAlpha = 0.5;
+        ctx.beginPath();
+        ctx.roundRect(x + w * 0.72, yTrain + 8, w * 0.28, rowH - 16, 6);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        /* mũi tên map → train cho batch kế tiếp */
+        ctx.strokeStyle = ok;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(x + w + gap / 2, yMap + rowH - 6);
+        ctx.lineTo(x + w + gap / 2 + cell * 0.5, yTrain + 10);
+        ctx.stroke();
+      }
+    }
+
+    /* chú thích overlap */
+    ctx.fillStyle = mutedCol;
+    ctx.font = "11px system-ui, sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(
+      cacheHit
+        ? "second pass: đọc cache — không còn map"
+        : (s.parallel ? "map đa luồng (AUTOTUNE)" : "map tuần tự từng phần tử")
+      + (s.prefetch ? "  ·  prefetch: đệm batch kế tiếp đè lên compute" : "  ·  không prefetch — model chờ giữa 2 batch"),
+      padL, H - 12
+    );
+  }
+
+  /* ── Readout + diễn giải ── */
+  function update() {
+    const s = state();
+    const name = [
+      s.parallel ? "parallel map" : "sequential map",
+      s.cache ? "+ cache" : "",
+      "+ batch",
+      s.prefetch ? "+ prefetch" : ""
+    ].filter(Boolean).join(" ");
+
+    $("cfgLabel").textContent = name;
+    $("valName").textContent = name;
+    $("valMap").textContent = s.parallel ? "AUTOTUNE" : "sequential";
+    $("valCache").textContent = s.cache
+      ? (s.pass === "second" ? "second pass (hit)" : "first pass (fill)")
+      : "tắt";
+    $("valPrefetch").textContent = s.prefetch ? "AUTOTUNE" : "tắt";
+    $("valItems").textContent = s.items.toLocaleString("en-US");
+    $("itemsLabel").textContent = String(s.items);
+    $("valOverlap").textContent = s.prefetch ? "prep ∥ compute" : "không overlap";
+
+    let msg;
+    if (s.cache && s.pass === "second") {
+      msg = "Second pass đọc từ cache: " + name + " — input prep chỉ còn cache hit, không chạy lại cpu_transform. Đây là bằng chứng trực tiếp cho 'caching trades storage for less repeated input work'. So elapsed first vs second pass trên máy bạn.";
+    } else if (s.cache) {
+      msg = "First pass phải vừa transform vừa ghi cache (" + name + "). Lượt này thường chậm hơn — đổi sang second pass để thấy phần được trả lại bằng storage.";
+    } else if (s.parallel && s.prefetch) {
+      msg = "Config 3 của script: map đa luồng + prefetch — chuẩn bị batch kế tiếp overlap với compute. Đúng thứ tự README: ...batch(256) → prefetch(AUTOTUNE).";
+    } else if (s.parallel) {
+      msg = "Config 2 của script: chỉ thêm num_parallel_calls=AUTOTUNE so với baseline — nhiều phần tử transform cùng lúc, nhưng model vẫn chờ giữa hai batch vì không prefetch.";
+    } else if (s.prefetch) {
+      msg = "Map tuần tự + prefetch: prefetch vẫn overlap được với compute, nhưng bản thân map là bottleneck từng phần tử — đây là config thứ 4 trong mini project, dùng để tách effects của parallel và prefetch.";
+    } else {
+      msg = "Baseline (config 1): sequential map + batch(256), không cache, không prefetch — mỗi batch đợi transform xong rồi model mới tính. Đây là mốc để so mọi thay đổi khác.";
+    }
+    $("interpret").textContent = msg;
+    draw();
+  }
+
+  ["tgParallel", "tgCache", "tgPrefetch", "rngItems", "selPass"].forEach(id => {
+    $(id).addEventListener("input", update);
+    $(id).addEventListener("change", update);
+  });
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l133-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l133-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+</body>
+</html>

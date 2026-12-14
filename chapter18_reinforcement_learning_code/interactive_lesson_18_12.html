@@ -1,0 +1,1333 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Dueling DQN Architecture</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='5' cy='8' r='4' fill='%231f77b4'/><circle cx='11' cy='5' r='3' fill='%23ff7f0e'/><circle cx='11' cy='11' r='3' fill='%232ca02c'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 18.12 về Dueling DQN Architecture: hai nhánh value stream và advantage stream, công thức Q = V + A - max(A), identifiability của advantages, CombineValueAdvantage layer, kiến trúc Dueling DQN, so sánh DQN thường với Dueling, tham số mạng, bài biến thể DQN chương 18 Reinforcement Learning. Hay còn gọi là bài Dueling DQN, bài kiến trúc hai nhánh value advantage, lesson 18.12.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 9.3/18.1 + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Stream explorer": select rule combine
+   {max, mean, none} + slider V/A0/A1 → canvas vẽ kiến trúc
+   hai nhánh + bar chart Q0/Q1, readout Q/argmax/identifiability;
+   bảng layer params (tính từ kiến trúc) + bảng so sánh DQN vs
+   Dueling; frame First Principles + Socratic 9 tầng (protocol)
+   từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-block: 14px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font: 600 0.72rem/1 "Space Grotesk", system-ui, sans-serif;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--surface);
+  background: var(--c0);
+  padding: 6px 10px;
+  border-radius: 5px;
+}
+.topbar .name { font-weight: 600; }
+.topbar .file { margin-left: auto; font-size: 0.78rem; color: var(--muted); }
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(135deg, rgba(31, 119, 180, 0.07), rgba(255, 127, 14, 0.05)),
+    var(--surface);
+  border-bottom: 1px solid var(--line);
+  padding-block: clamp(34px, 6vw, 64px);
+}
+.hero h1 { font-size: clamp(1.9rem, 4.6vw, 3rem); margin-block: 10px 14px; }
+.hero .lead { font-size: clamp(1rem, 1.7vw, 1.14rem); color: var(--muted); max-width: 46rem; }
+.chips {
+  list-style: none; display: flex; flex-wrap: wrap; gap: 8px;
+  padding: 0; margin: 20px 0 0;
+}
+.chips li {
+  font: 600 0.78rem/1 "Space Grotesk", system-ui, sans-serif;
+  background: var(--surface-2); border: 1px solid var(--line);
+  color: var(--fg); padding: 7px 11px; border-radius: 999px;
+}
+
+/* ── Sections ── */
+.section { padding-block: clamp(34px, 5vw, 58px); border-bottom: 1px solid var(--line); }
+.section:nth-of-type(even) { background: var(--surface); }
+.block-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.block-no {
+  font: 700 0.8rem/1 "Space Grotesk", system-ui, sans-serif;
+  background: var(--c0); color: var(--surface);
+  padding: 6px 9px; border-radius: 6px; letter-spacing: 0.06em;
+}
+.section h2 { font-size: clamp(1.4rem, 3vw, 2rem); margin-bottom: 12px; }
+.section h3 { font-size: 1.12rem; margin-top: 26px; margin-bottom: 8px; }
+.intro { color: var(--muted); margin-bottom: 18px; }
+.intro code, p code, li code, td code {
+  background: var(--surface-2); border: 1px solid var(--line);
+  padding: 1px 5px; border-radius: 4px; font-size: 0.86em;
+}
+
+/* ── Easybox ── */
+.easybox {
+  background: var(--surface); border: 1px solid var(--line);
+  border-left: 4px solid var(--c1); border-radius: 10px;
+  padding: 16px 18px; margin: 18px 0;
+}
+.easybox-h { font-weight: 700; margin-bottom: 8px; }
+.easybox p { margin-bottom: 8px; font-size: 0.95rem; }
+.easybox .plain { font-size: 0.88rem; color: var(--muted); margin-top: 6px; }
+
+/* ── Frame (4 rows) ── */
+.frame {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 10px; overflow: hidden; margin: 18px 0;
+}
+.frame-row {
+  display: grid; grid-template-columns: 200px 1fr;
+  gap: 14px; padding: 13px 16px; border-bottom: 1px solid var(--line);
+  font-size: 0.94rem;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font: 600 0.78rem/1.4 "Space Grotesk", system-ui, sans-serif;
+  letter-spacing: 0.05em; text-transform: uppercase; color: var(--c0-ink);
+}
+.frame-v { color: var(--fg); }
+
+/* ── Formula box ── */
+.fx {
+  background: var(--surface-2); border: 1px solid var(--line);
+  border-radius: 10px; padding: 14px 16px; margin: 14px 0;
+  font-size: 0.95rem; overflow-x: auto;
+}
+.fx .lbl {
+  display: block; font: 600 0.74rem/1 "Space Grotesk", system-ui, sans-serif;
+  letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
+  margin-bottom: 8px;
+}
+.vars { margin: 12px 0; padding-left: 1.15rem; }
+.vars li { margin-bottom: 8px; font-size: 0.95rem; }
+.defn {
+  background: var(--surface); border: 1px solid var(--line);
+  border-left: 4px solid var(--c0); border-radius: 8px;
+  padding: 13px 16px; margin: 16px 0; font-size: 0.94rem;
+}
+
+/* ── Terminal / snippet ── */
+.terminal, .snippet {
+  background: var(--term-bg); color: var(--term-fg);
+  border-radius: 10px; overflow: hidden; margin: 16px 0;
+  border: 1px solid #232833;
+}
+.terminal header, .snippet header {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 14px; background: #1a1f29;
+  font: 600 0.76rem/1 "Space Grotesk", system-ui, sans-serif;
+  letter-spacing: 0.05em; color: var(--term-muted);
+  border-bottom: 1px solid #232833;
+}
+.terminal pre, .snippet pre {
+  margin: 0; padding: 14px 16px; overflow-x: auto;
+  font-size: 0.84rem; line-height: 1.65;
+}
+.terminal .dim, .snippet .dim { color: var(--term-muted); }
+.tok-k { color: #7aa2f7; }
+.tok-n { color: #ff9e64; }
+.tok-c { color: var(--term-muted); font-style: italic; }
+.tok-s { color: #9ece6a; }
+.copy-btn {
+  margin-left: auto; font: 600 0.72rem/1 "Space Grotesk", system-ui, sans-serif;
+  background: transparent; color: var(--term-fg);
+  border: 1px solid #3a4150; border-radius: 5px;
+  padding: 5px 9px; cursor: pointer;
+}
+.copy-btn:hover { background: #2a3140; }
+
+/* ── Files list ── */
+.files {
+  list-style: none; padding: 0; margin: 14px 0;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.files li {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 8px; padding: 10px 12px;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Lab ── */
+.lab {
+  display: grid; grid-template-columns: 1.2fr 1fr; gap: 0;
+  border: 1px solid var(--line); border-radius: 12px;
+  overflow: hidden; background: var(--surface); margin: 16px 0;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block; width: 100%; height: auto;
+  background: var(--surface); border-radius: 6px;
+}
+.legend {
+  display: flex; gap: 14px; padding: 8px 14px;
+  font-size: 0.8rem; color: var(--muted);
+  border-top: 1px solid var(--line); flex-wrap: wrap;
+}
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+
+.lab-controls { display: grid; grid-template-rows: auto 1fr; border-left: 1px solid var(--line); }
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.ctrl-head {
+  display: flex; justify-content: space-between; align-items: baseline;
+  gap: 10px; margin-bottom: 8px;
+}
+.ctrl-head label {
+  font: 600 0.82rem/1 "Space Grotesk", system-ui, sans-serif;
+  color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase;
+}
+.c-value { font: 600 0.95rem/1 "JetBrains Mono", monospace; color: var(--c0-ink); }
+.ctrl-note { font-size: 0.85rem; color: var(--muted); margin-top: 10px; line-height: 1.55; }
+.ctrl select, .ctrl input[type="range"] { width: 100%; }
+.ctrl select {
+  padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface); color: var(--fg); font: inherit; font-size: 0.9rem;
+}
+.ctrl .slider-row { display: grid; gap: 4px; margin-bottom: 10px; }
+.ctrl input[type="range"] { accent-color: var(--c0); }
+.ctrl .slider-lab {
+  display: flex; justify-content: space-between;
+  font-size: 0.82rem; color: var(--muted);
+}
+.ctrl .slider-lab b { font-family: "JetBrains Mono", monospace; color: var(--fg); }
+
+.readout h3 {
+  font: 600 0.82rem/1 "Space Grotesk", system-ui, sans-serif;
+  color: var(--muted); letter-spacing: 0.06em;
+  text-transform: uppercase; margin-bottom: 10px;
+}
+.readout dl {
+  display: grid; grid-template-columns: 1fr auto;
+  gap: 6px 14px; margin: 0;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0; font: 600 0.95rem/1 "JetBrains Mono", monospace;
+  color: var(--fg); text-align: right;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc { margin-top: 12px; font-size: 0.88rem; color: var(--muted); line-height: 1.55; }
+
+.js-error {
+  color: var(--danger-ink); background: rgba(214, 39, 40, 0.08);
+  border: 1px solid rgba(214, 39, 40, 0.25);
+  padding: 10px 12px; border-radius: 8px;
+  font-size: 0.88rem; margin: 10px 0;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin: 14px 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+table.preds { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+table.preds th, table.preds td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--line); }
+table.preds th {
+  font: 600 0.76rem/1.3 "Space Grotesk", system-ui, sans-serif;
+  letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted);
+  background: var(--surface-2);
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num { font-family: "JetBrains Mono", monospace; text-align: right; }
+table.preds td.warn, table.preds .warn { color: var(--c1-ink); font-weight: 600; }
+table.preds td.good { color: var(--success); font-weight: 600; }
+table.preds tr.total td { font-weight: 700; background: var(--surface-2); }
+
+/* ── Cards ── */
+.cards { list-style: none; padding: 0; margin: 16px 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.cards li {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 10px; padding: 15px 16px;
+}
+.cards .k { display: flex; align-items: center; gap: 8px; font-weight: 700; margin-bottom: 8px; }
+.cards .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
+.cards p { font-size: 0.9rem; color: var(--muted); }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.card {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 10px; padding: 15px 16px;
+}
+.card h3 { margin-top: 0 !important; }
+
+/* ── Progress / tasks ── */
+.progress-head {
+  display: grid; grid-template-columns: auto 1fr auto;
+  gap: 12px; align-items: center; margin: 16px 0;
+}
+.progress-head .plabel {
+  font: 600 0.78rem/1 "Space Grotesk", system-ui, sans-serif;
+  color: var(--muted); letter-spacing: 0.08em; text-transform: uppercase;
+}
+.pbar {
+  display: block; height: 8px; background: var(--surface-2);
+  border-radius: 999px; overflow: hidden; border: 1px solid var(--line);
+}
+.pbar i { display: block; height: 100%; background: var(--c0); width: 0%; transition: width 0.25s ease; }
+.pcount { font: 600 0.85rem/1 "JetBrains Mono", monospace; color: var(--c0-ink); }
+
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex; align-items: center; gap: 10px;
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 8px; padding: 10px 12px;
+}
+.tasklist input { width: 18px; height: 18px; accent-color: var(--c0); cursor: pointer; }
+.tasklist label { cursor: pointer; min-width: 0; font-size: 0.95rem; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+
+/* ── Q&A ── */
+.qbox {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 10px; padding: 14px 16px; margin: 12px 0;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font: 600 0.8rem/1 "Space Grotesk", system-ui, sans-serif;
+  padding: 8px 14px; border-radius: 6px;
+  border: 1px solid var(--c0); background: transparent;
+  color: var(--c0); cursor: pointer; letter-spacing: 0.04em;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px; padding: 12px 14px;
+  background: var(--surface-2); border-left: 3px solid var(--c0);
+  border-radius: 0 8px 8px 0; font-size: 0.92rem; line-height: 1.6;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways { list-style: none; padding: 0; margin: 14px 0; display: grid; gap: 10px; }
+.takeaways li {
+  background: var(--surface); border: 1px solid var(--line);
+  border-left: 3px solid var(--c0); border-radius: 0 8px 8px 0;
+  padding: 12px 14px; font-size: 0.92rem;
+}
+
+.glossary {
+  display: grid; grid-template-columns: repeat(2, 1fr);
+  gap: 0; margin: 14px 0; border: 1px solid var(--line);
+  border-radius: 10px; overflow: hidden; background: var(--surface);
+}
+.glossary div {
+  padding: 12px 14px; border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+}
+.glossary div:nth-child(2n) { border-right: none; }
+.glossary div:last-child { border-bottom: none; }
+.glossary div:nth-last-child(2) { border-bottom: none; }
+.glossary dt {
+  font: 600 0.85rem/1 "JetBrains Mono", monospace;
+  color: var(--c0-ink); margin-bottom: 4px;
+}
+.glossary dd { margin: 0; color: var(--muted); font-size: 0.92rem; }
+
+/* ── Socratic ── */
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 10px; overflow: hidden;
+}
+.soc summary {
+  display: grid; grid-template-columns: auto 1fr auto;
+  gap: 10px; align-items: center; padding: 12px 14px;
+  cursor: pointer; font-size: 0.95rem; list-style: none;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  font: 600 1rem/1 "JetBrains Mono", monospace;
+  color: var(--muted); transition: transform 0.2s;
+}
+.soc[open] summary::after { transform: rotate(45deg); }
+.soc-tier {
+  font: 600 0.7rem/1 "JetBrains Mono", monospace;
+  color: var(--surface); background: var(--c0);
+  padding: 4px 8px; border-radius: 4px;
+  letter-spacing: 0.06em; text-transform: uppercase;
+}
+.soc-a {
+  padding: 12px 14px 14px; background: var(--surface-2);
+  border-top: 1px solid var(--line); font-size: 0.92rem;
+  line-height: 1.6; color: var(--fg);
+}
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 14px; padding-block: 18px; flex-wrap: wrap;
+  font-size: 0.85rem; color: var(--muted);
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab { grid-template-columns: 1fr; }
+  .lab-controls { border-left: none; border-top: 1px solid var(--line); }
+  .lab-controls .ctrl { border-right: none; }
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+  .glossary { grid-template-columns: 1fr; }
+  .glossary div { border-right: none; border-bottom: 1px solid var(--line); }
+  .topbar .file { display: none; }
+}
+</style>
+</head>
+<body>
+
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 18.12</span>
+    <span class="name">Dueling DQN Architecture</span>
+    <span class="file mono">11_dueling_dqn_architecture.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 18 · Reinforcement Learning phần 12</span>
+    <h1>Dueling DQN Architecture</h1>
+    <p class="lead">
+      DQN thường học Q(s, a) bằng một Dense cuối — Dueling DQN tách mạng thành
+      <strong>hai nhánh</strong>: <strong>value stream V(s)</strong> (state đáng giá bao nhiêu) và
+      <strong>advantage stream A(s, a)</strong> (action nào tốt hơn trung bình), rồi gộp bằng
+      <strong>Q = V + A − max(A)</strong>. Bài này dựng đúng kiến trúc đó bằng TensorFlow/Keras
+      (<code>obs_dim=4</code>, <code>n_actions=2</code> cho CartPole), giải thích tại sao phải
+      center advantages (identifiability), và cho bạn lab kéo slider để nhìn hai nhánh "hợp"
+      thành Q-values thế nào.
+    </p>
+    <ul class="chips">
+      <li>Value stream V(s)</li>
+      <li>Advantage stream A(s, a)</li>
+      <li>Q = V + A − max(A)</li>
+      <li>1315 params (tính từ kiến trúc)</li>
+      <li>obs_dim=4 · n_actions=2</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao tách value và advantage thành hai nhánh?</h2>
+    <p class="intro prose">
+      Học theo Chapter 18 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần Reinforcement Learning — các biến thể của DQN,
+      trong đó Dueling DQN (Wang et al., 2016) thay đổi <em>kiến trúc</em> mạng,
+      không thay đổi công thức target.
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> thu nhập của một nhân viên = <em>mức lương cơ bản của vị trí</em> (value — vị trí đó đáng giá bao nhiêu) + <em>phần thưởng theo thành tích cá nhân</em> (advantage — người này tốt hơn mức trung bình bao nhiêu). Hai con số tách riêng thì dễ học và dễ hiểu hơn một con số tổng.</p>
+<p><strong>Bài này học gì:</strong> kiến trúc hai nhánh của Dueling DQN — value stream, advantage stream, lớp combine <code>Q = V + A − max(A)</code>, và lý do bắt buộc phải center advantages.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được cho người khác, tự chạy code, và biết khi nào áp dụng vào thực tế.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+value stream = nhánh giá trị (đánh giá state) ·
+advantage stream = nhánh lợi thế (đánh giá action so với trung bình) ·
+identifiability = tính định danh (nhiều bộ tham số cho cùng output) ·
+combine layer = lớp gộp (ghép hai nhánh thành Q) ·
+shared trunk = thân mạng chung (các lớp Dense chung trước khi tách).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">DQN thường có một Dense(n_actions) cuối cùng: mỗi state phải "học lại" cả giá trị chung của state lẫn sự khác biệt giữa các action. Khi nhiều action gần như tương đương, mạng lãng phí capacity để lặp lại cùng một con số cho mọi action.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Tách V(s) và A(s, a) cho phép value stream học từ <em>mọi</em> transition (không phụ thuộc action nào được chọn), còn advantage stream chỉ học phần "khác biệt" — học hiệu quả hơn, đặc biệt khi nhiều action có giá trị gần bằng nhau.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">DQN gốc (bài 18.9) và Double DQN (script 10_double_dqn_cartpole.py) giữ nguyên kiến trúc: trunk Dense → một Dense(n_actions) trả thẳng Q-values. Muốn tách thì phải tự thiết kế hai đầu ra rồi tự viết lớp gộp.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v">Nếu gộp V + A mà <em>không</em> center A: V + c và A − c cho cùng Q — mạng có vô số cách phân chia (không identifiable), giá trị V "nhảy" lung tung giữa các lần train. Script center bằng <code>raw_advantages − max(raw_advantages)</code> để <code>max_a Q(s, a) = V(s)</code>.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Kiến trúc hai nhánh — Dueling DQN</h3>
+    <div class="fx">
+      <span class="lbl">Công thức combine trong script (CombineValueAdvantage)</span>
+      Q(s, a) = V(s) + A(s, a) − max<sub>a'</sub> A(s, a') &nbsp;&nbsp;→&nbsp;&nbsp;
+      max<sub>a</sub> Q(s, a) = V(s)
+    </div>
+    <ul class="vars">
+      <li><strong>Shared trunk</strong>: input <code>(obs_dim,)</code> → <code>Dense(32, ELU)</code> → <code>Dense(32, ELU)</code> — hai lớp chung cho cả hai nhánh (cùng weights, gradient từ cả hai đầu ra cùng cập nhật)</li>
+      <li><strong>Value stream</strong>: <code>Dense(1, name='state_value')</code> — một số cho mỗi state, không phụ thuộc action</li>
+      <li><strong>Advantage stream</strong>: <code>Dense(n_actions, name='raw_advantage')</code> — n_actions số "lợi thế thô" cho từng action</li>
+      <li><strong>Combine</strong>: lớp custom <code>CombineValueAdvantage</code> — center advantages quanh maximum rồi cộng V</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Identifiability — tại sao phải trừ max(A)?</h3>
+    <div class="fx">
+      <span class="lbl">Bài toán định danh</span>
+      Nếu Q = V + A (không center): với bất kỳ hằng số c nào, (V + c, A − c) cho cùng Q
+      → V không có nghĩa ổn định, gradient phải "giải" vô số nghiệm tương đương
+    </div>
+    <ul class="vars">
+      <li><strong>Max-centering (script dùng)</strong>: <code>A ← A − max(A)</code> → phần tử lớn nhất của A luôn bằng 0, nên <code>max_a Q = V</code>. Giá trị V mang nghĩa rõ ràng: "state này đáng giá nhất bao nhiêu"</li>
+      <li><strong>Mean-centering</strong>: <code>A ← A − mean(A)</code> — một số thư viện dùng cách này; cùng mục tiêu định danh, khác hằng số tham chiếu</li>
+      <li><strong>Không center</strong>: model vẫn train được (gradient tự cân bằng V và A), nhưng V riêng lẻ không interpretable và việc so sánh V giữa các run trở nên khó khăn</li>
+      <li><strong>Quan trọng</strong>: cách center phải <em>nhất quán</em> giữa online network và target network — script chỉ dựng kiến trúc, phần training nằm ở bài 18.14</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Khi nào Dueling có lợi?</h3>
+    <ul class="vars">
+      <li><strong>Nhiều action gần tương đương</strong>: cùng một state mà các action cho reward tương tự → advantage gần bằng 0 cho mọi action, value stream "gánh" phần lớn việc học</li>
+      <li><strong>Nhiều state lặp lại với lựa chọn tương tự</strong>: value stream học được representation dùng lại được cho nhiều action khác nhau</li>
+      <li><strong>Kết hợp với Double DQN và PER</strong>: Dueling chỉ đổi <em>kiến trúc</em>, Double đổi <em>công thức target</em>, PER đổi <em>cách sample</em> — ba cơ chế độc lập, ghép được (bài 18.14)</li>
+      <li><strong>Chi phí gần như bằng 0</strong>: với CartPole của script, nhánh value chỉ thêm 33 tham số (tính từ kiến trúc: 32 weights + 1 bias) trên tổng 1315</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> luôn center advantages trong lớp combine và đặt tên layer rõ ràng
+      (<code>state_value</code>, <code>raw_advantage</code>) — sau này đọc <code>model.summary()</code>
+      hay visualize sẽ không phải đoán đầu ra nào là đầu ra nào.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — kiến trúc trong trang này
+      lấy từ <code>11_dueling_dqn_architecture.py</code> (mỗi layer, mỗi tên, mỗi shape
+      đều đúng theo source). Môi trường đóng gói không cài TensorFlow nên ô output bên dưới
+      là <strong>expected output (from script docs)</strong>, không phải output chụp từ máy.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter18_reinforcement_learning_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 11_dueling_dqn_architecture.py  <span class="dim"># dựng model + in summary + Q-values 1 sample</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_18_12.html</code><span>Trang bạn đang đọc — lab stream explorer</span></li>
+      <li><code>11_dueling_dqn_architecture.py</code><span>Script dựng Dueling DQN và inspect hai nhánh</span></li>
+      <li><code>common.py</code><span>Shared helpers — bài này chỉ dùng require_tensorflow()</span></li>
+      <li><code>requirements.txt</code><span>Dependencies: numpy, matplotlib, tensorflow, gymnasium</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Xây dựng mạng hai nhánh — code chính</h3>
+    <div class="snippet">
+      <header>11_dueling_dqn_architecture.py · build_dueling_dqn() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">build_dueling_dqn</span>(obs_dim=<span class="tok-n">4</span>, n_actions=<span class="tok-n">2</span>):
+    tf = require_tensorflow()
+
+    <span class="tok-k">class</span> <span class="tok-n">CombineValueAdvantage</span>(tf.keras.layers.Layer):
+        <span class="tok-k">def</span> <span class="tok-n">call</span>(self, inputs):
+            state_value, raw_advantages = inputs
+            <span class="tok-c"># Identifiability: center action advantages around their maximum.</span>
+            advantages = raw_advantages - tf.reduce_max(raw_advantages, axis=<span class="tok-n">1</span>, keepdims=<span class="tok-k">True</span>)
+            <span class="tok-k">return</span> state_value + advantages
+
+    inputs = tf.keras.layers.Input(shape=(obs_dim,))
+    x = tf.keras.layers.Dense(<span class="tok-n">32</span>, activation=<span class="tok-s">'elu'</span>)(inputs)
+    x = tf.keras.layers.Dense(<span class="tok-n">32</span>, activation=<span class="tok-s">'elu'</span>)(x)
+    value = tf.keras.layers.Dense(<span class="tok-n">1</span>, name=<span class="tok-s">'state_value'</span>)(x)
+    advantage = tf.keras.layers.Dense(n_actions, name=<span class="tok-s">'raw_advantage'</span>)(x)
+    q_values = CombineValueAdvantage(name=<span class="tok-s">'combine_value_advantage'</span>)([value, advantage])
+    <span class="tok-k">return</span> tf.keras.Model(inputs, q_values, name=<span class="tok-s">'dueling_dqn'</span>)</pre>
+      <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+        Trunk 2× Dense(32, ELU) chung → tách head value (1 output) và head advantage (n_actions outputs)
+        → lớp combine center quanh max rồi cộng. Model name: <code>dueling_dqn</code>.
+      </p>
+    </div>
+
+    <h3 style="margin-top:26px">Lớp combine — center quanh maximum</h3>
+    <div class="snippet">
+      <header>11_dueling_dqn_architecture.py · CombineValueAdvantage.call() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">call</span>(self, inputs):
+    state_value, raw_advantages = inputs
+    <span class="tok-c"># Identifiability: center action advantages around their maximum.</span>
+    advantages = raw_advantages - tf.reduce_max(raw_advantages, axis=<span class="tok-n">1</span>, keepdims=<span class="tok-k">True</span>)
+    <span class="tok-k">return</span> state_value + advantages</pre>
+      <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+        <code>axis=1, keepdims=True</code>: max theo chiều actions cho mỗi sample trong batch →
+        broadcast trừ vào từng action. Sau khi center: <code>max_a A = 0</code> nên <code>max_a Q = V</code>.
+      </p>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 11_dueling_dqn_architecture.py · expected output (from script docs)</header>
+<pre><span class="dim"># Docstring: "Build a Dueling DQN model and inspect its value/advantage streams."</span>
+<span class="dim"># Môi trường đóng gói chưa cài TensorFlow — số dưới đây SUY DIỄN từ kiến trúc</span>
+<span class="dim"># trong source (shape + tham số tính đúng), không phải output chụp từ máy:</span>
+Model: "dueling_dqn"
+_________________________________________________________________
+ Layer (type)                   Output Shape              Param #
+=================================================================
+ input (InputLayer)             [(None, 4)]               0
+ dense (Dense)                  (None, 32)                160
+ dense_1 (Dense)                (None, 32)                1056
+ state_value (Dense)            (None, 1)                 33
+ raw_advantage (Dense)          (None, 2)                 66
+ combine_value_advantage        (None, 2)                 0
+=================================================================
+Total params: 1,315
+Trainable params: 1,315
+Q-values for one sample: [[... 2 giá trị float ...]]
+ <span class="dim"># Giá trị Q cụ thể phụ thuộc weight init ngẫu nhiên khi chạy —</span>
+ <span class="dim"># script không fix seed, nên không in sẵn số ở đây (không bịa số).</span></pre>
+    </div>
+  </div>
+</section>
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Stream explorer — kéo slider xem hai nhánh hợp thành Q</h2>
+    <p class="intro prose">
+      Lab mô phỏng đúng công thức <code>Q = V + A − max(A)</code> của script. Kéo 3 slider
+      (V, A<sub>0</sub>, A<sub>1</sub>) và chọn rule combine (max / mean / none) để xem Q-values
+      thay đổi thế nào, argmax có đổi không, và tại sao "none" lại gây ra vấn đề identifiability.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="archCanvas" width="800" height="500" aria-label="Kiến trúc Dueling DQN + bar chart Q-values"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Value V(s)</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Advantage A(s,a)</span>
+        <span><i class="sw-dot" style="background:var(--success)"></i>Q = V + A centered</span>
+        <span class="mono" id="canvasNote">Rule = max-center (default)</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="ruleSelect">Combine rule</label>
+            <span class="c-value" id="ruleLabel">max</span>
+          </div>
+          <select id="ruleSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="max">max-center (script dùng): Q = V + A − max(A)</option>
+            <option value="mean">mean-center: Q = V + A − mean(A)</option>
+            <option value="none">không center: Q = V + A (ambiguity!)</option>
+          </select>
+
+          <div style="margin-top:14px">
+            <div class="slider-row">
+              <div class="slider-lab"><span>V(s) — state value</span><b id="vVal">1.50</b></div>
+              <input type="range" id="vSlider" min="-3" max="3" step="0.05" value="1.5">
+            </div>
+            <div class="slider-row">
+              <div class="slider-lab"><span>A(s, a=0) — raw advantage</span><b id="a0Val">0.40</b></div>
+              <input type="range" id="a0Slider" min="-2" max="2" step="0.05" value="0.4">
+            </div>
+            <div class="slider-row">
+              <div class="slider-lab"><span>A(s, a=1) — raw advantage</span><b id="a1Val">−0.20</b></div>
+              <input type="range" id="a1Slider" min="-2" max="2" step="0.05" value="-0.2">
+            </div>
+          </div>
+
+          <p class="ctrl-note">
+            Kéo slider để thay đổi output của hai nhánh. Rule <strong>max</strong> luôn cho
+            <code>max(Q) = V</code>. Rule <strong>none</strong> cho V "trôi" — cùng Q nhưng V
+            có thể nhảy tùy init.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Tại cấu hình hiện tại</h3>
+          <dl>
+            <dt>V(s)</dt><dd id="rV">—</dd>
+            <dt>A<sub>raw</sub>[0], A<sub>raw</sub>[1]</dt><dd id="rA">—</dd>
+            <dt>center offset</dt><dd id="rOff">—</dd>
+            <dt>A<sub>centered</sub>[0], A<sub>centered</sub>[1]</dt><dd id="rAc">—</dd>
+            <dt>Q[0], Q[1]</dt><dd id="rQ" class="good">—</dd>
+            <dt>argmax Q</dt><dd id="rArg">—</dd>
+            <dt>max(Q) − V</dt><dd id="rDiff">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · Layer parameters (tính từ kiến trúc)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Layer</th><th>Type</th><th>Output shape</th><th>Params</th><th>Công thức</th></tr>
+        </thead>
+        <tbody id="layer-tbody">
+          <tr><td colspan="5" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 2 · So sánh DQN thường vs Dueling DQN</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Aspect</th><th>DQN thường (bài 18.9)</th><th>Dueling DQN (bài này)</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Đầu cuối mạng</td><td class="mono">Dense(n_actions)</td><td class="mono">V: Dense(1) + A: Dense(n_actions) + combine</td></tr>
+          <tr><td>Số params (CartPole)</td><td class="num">1282</td><td class="num">1315 (+33)</td></tr>
+          <tr><td>Target formula</td><td class="mono">r + γ·max<sub>a'</sub> Q(s', a')</td><td class="mono">giống hệt — Dueling chỉ đổi kiến trúc</td></tr>
+          <tr><td>Khi nào tốt hơn</td><td>action khác biệt rõ</td><td>nhiều action gần tương đương</td></tr>
+          <tr><td>Kết hợp Double DQN</td><td>—</td><td>có (script 10_double_dqn_cartpole.py + bài này)</td></tr>
+          <tr><td>Kết hợp PER</td><td>—</td><td>có (bài 18.14)</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Bảng 1 (layer params)</strong>: tính đúng theo source — trunk 2× Dense(32) = 160 + 1056, value head = 33, advantage head = 66, combine = 0 (chỉ là phép toán). Tổng 1315.</li>
+      <li><strong>Bảng 2 (so sánh)</strong>: Dueling thêm rất ít params (+33 so với DQN thường 1282) nhưng tách được hai nhiệm vụ — value stream học "state này tốt bao nhiêu", advantage stream học "action nào tốt hơn trung bình".</li>
+      <li><strong>Thí nghiệm lab</strong>: kéo A<sub>0</sub> và A<sub>1</sub> về cùng giá trị → advantage centered = [0, 0] → Q[0] = Q[1] = V. Đây chính là trường hợp Dueling có lợi nhất: khi action tương đương, value stream "gánh" hết.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Dueling DQN trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Kiến trúc Dueling gần như luôn được dùng trong các DQN agent hiện đại (Rainbow, IQN,
+      QR-DQN). Đây là một trong 3 cải tiến "gần như miễn phí" của chương 18.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng Dueling</div>
+        <p>Khi có <em>nhiều action</em> mà tại nhiều state, các action cho reward tương tự nhau
+        (ví dụ: game mà phần lớn thời gian "không làm gì sai" cũng được, chỉ cần chọn đúng
+        vào thời khắc quyết định). Atari với 18 actions là ví dụ kinh điển — Dueling + Double + PER = Rainbow.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG cần</div>
+        <p>Action space nhỏ (2–4) và mỗi action rõ ràng khác biệt (CartPole: đẩy trái vs đẩy
+        phải — rất khác nhau). Dueling vẫn chạy được nhưng lợi ích không đáng kể so với DQN
+        thường. Trong bài này, Dueling chỉ thêm 33 params — overhead không đáng kể, nên cứ dùng.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Luôn center advantages (max hoặc mean — chọn 1 và giữ nhất quán); (2) Đặt tên
+        layer rõ ràng (<code>state_value</code>, <code>raw_advantage</code>); (3) Kiểm tra
+        <code>model.summary()</code> để verify số params đúng kỳ vọng; (4) Ghép với Double DQN
+        (script 10_double_dqn_cartpole.py) và PER (bài 18.13) để được Rainbow-lite.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên center</strong>: V "trôi" — cùng Q nhưng V khác nhau giữa các run,
+          không so sánh được; (2) <strong>Center sai axis</strong>: <code>axis=0</code> thay vì
+          <code>axis=1</code> → center theo batch thay vì theo actions, phá model; (3) <strong>Không
+          dùng keepdims</strong>: shape không broadcast được, lỗi runtime; (4) <strong>Đặt tên
+          layer trùng</strong>: <code>model.summary()</code> khó đọc, không debug được; (5) <strong>
+          Ghép Dueling + target network nhưng quên copy weights đúng</strong>: target network cũng
+          phải có kiến trúc Dueling y hệt.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Liên hệ bài khác trong chương</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>18.9 (DQN cơ bản)</strong>: kiến trúc 1 đầu ra Q — bài này tách thành 2.
+          <strong>18.10 (target network)</strong>: target network cũng phải là Dueling.
+          <strong>Double DQN (script 10_double_dqn_cartpole.py)</strong>: đổi công thức target, giữ nguyên kiến trúc — ghép được.
+          <strong>18.13 (PER)</strong>: đổi cách sample, giữ nguyên kiến trúc — ghép được.
+          <strong>18.14 (Double + Dueling + PER)</strong>: kết hợp cả 3 cải tiến trên CartPole.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Đọc source <code>11_dueling_dqn_architecture.py</code> — hiểu từng layer</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy script, verify <code>model.summary()</code> ra 1315 params</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở Interactive HTML — kéo slider, đổi rule, xem Q thay đổi</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Xem 2 bảng — layer params + so sánh DQN vs Dueling</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Hiểu tại sao phải center advantages (identifiability)</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Dueling DQN tách mạng thành hai nhánh nào, mỗi nhánh học gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>Value stream V(s)</strong>: một scalar cho mỗi state — học "state này đáng giá bao nhiêu"
+        (tổng discounted return kỳ vọng), không phụ thuộc action.<br>
+        <strong>Advantage stream A(s, a)</strong>: n_actions scalar — học "action này tốt hơn trung bình
+        bao nhiêu" tại state này. Khi kết hợp: <code>Q = V + A</code> (sau khi center).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Công thức combine trong script là gì? Tại sao phải có phần trừ max(A)?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <code>Q(s, a) = V(s) + A(s, a) − max<sub>a'</sub> A(s, a')</code>.<br>
+        Lý do: <strong>identifiability</strong>. Nếu chỉ <code>Q = V + A</code>, với bất kỳ hằng số c nào,
+        (V + c, A − c) cho cùng Q — mạng có vô số cách phân chia, V không ổn định. Trừ max(A) buộc
+        <code>max_a A = 0</code>, nên <code>max_a Q = V</code> — V mang nghĩa rõ ràng.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Với CartPole (obs_dim=4, n_actions=2), tổng số params của Dueling DQN trong script là bao nhiêu? Tính thế nào?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>1315 params</strong>. Tính từ kiến trúc:<br>
+        · <code>Dense(32)</code> từ input 4: 4×32 + 32 = <strong>160</strong><br>
+        · <code>Dense(32)</code> từ 32: 32×32 + 32 = <strong>1056</strong><br>
+        · Value head <code>Dense(1)</code> từ 32: 32×1 + 1 = <strong>33</strong><br>
+        · Advantage head <code>Dense(2)</code> từ 32: 32×2 + 2 = <strong>66</strong><br>
+        · Combine layer: <strong>0</strong> (chỉ là phép toán, không có weights)<br>
+        Tổng: 160 + 1056 + 33 + 66 = 1315.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Dueling DQN thay đổi gì so với DQN thường — kiến trúc hay công thức target?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <strong>Chỉ thay đổi kiến trúc</strong>. Công thức target (Bellman equation, TD target) giữ nguyên:
+        <code>y = r + γ · max<sub>a'</sub> Q<sub>target</sub>(s', a')</code>. Dueling chỉ thay cách mạng
+        "tính" Q từ state — tách thành V + A thay vì một Dense(n_actions) trực tiếp. Đây là lý do
+        Dueling ghép được với Double DQN (đổi target) và PER (đổi sampling).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Trong lab, nếu kéo A<sub>0</sub> = A<sub>1</sub> = 0.5 và chọn rule = max, thì Q[0] và Q[1] bằng bao nhiêu (theo V)?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        A<sub>raw</sub> = [0.5, 0.5]. max(A) = 0.5. A<sub>centered</sub> = [0.5 − 0.5, 0.5 − 0.5] = [0, 0].<br>
+        Q[0] = V + 0 = <strong>V</strong>, Q[1] = V + 0 = <strong>V</strong>.<br>
+        Hai action cho cùng Q — đúng kỳ vọng: khi advantage bằng nhau, value stream "gánh" hết.
+        Đây chính là trường hợp Dueling có lợi nhất.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Nếu dùng rule = "none" (không center) trong lab, điều gì xảy ra với V khi bạn kéo A<sub>0</sub> và A<sub>1</sub> cùng tăng 1.0?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        Với rule "none": <code>Q = V + A</code> (không trừ gì). Nếu A tăng 1.0 cho cả 2 actions,
+        Q tăng 1.0 — nhưng <strong>V không đổi</strong> (vì V là slider cố định).<br>
+        Vấn đề: trong training thật, gradient sẽ "đổ lỗi" cho V hoặc A tùy init — cùng một Q target
+        nhưng mạng có thể học V = 5, A = [0, 0] hoặc V = 3, A = [2, 2] — không identifiable.
+        Max-centering buộc A lớn nhất = 0, nên V luôn = max(Q).
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao phải tách value và advantage thành hai nhánh?</summary>
+      <div class="soc-a">Vì hai nhiệm vụ khác nhau: V(s) đánh giá state (không phụ thuộc action), A(s, a) đánh giá action (so với trung bình). Tách ra cho phép value stream học từ <em>mọi</em> transition (kể cả khi action được chọn là tệ), còn advantage stream chỉ học phần "khác biệt". <strong>Tự kiểm chứng:</strong> trong lab, kéo A<sub>0</sub> = A<sub>1</sub> → advantage = 0, Q = V — value stream "gánh" hết, không lãng phí capacity học sự khác biệt không tồn tại.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của identifiability trong Dueling là gì?</summary>
+      <div class="soc-a">Là bài toán "nhiều bộ tham số cho cùng output". Nếu Q = V + A, thì (V+c, A−c) cho cùng Q với mọi c — mạng có vô số nghiệm tương đương, gradient không biết chọn nghiệm nào → V "nhảy" lung tung. Centering (trừ max hoặc mean) là một <em>ràng buộc</em> (constraint) để nghiệm duy nhất: max-centering buộc max(A) = 0, nên V = max(Q). <strong>Tự kiểm chứng:</strong> lab rule "none" → V không đổi khi kéo A, nhưng trong training thật V sẽ nhảy tùy init.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify kiến trúc Dueling dựng đúng?</summary>
+      <div class="soc-a">(1) Chạy <code>model.summary()</code> — verify 5 layer (input, 2× Dense trunk, state_value, raw_advantage, combine); (2) Đếm params: 160 + 1056 + 33 + 66 = 1315; (3) Kiểm tra output shape: input (None, 4) → output (None, n_actions); (4) Test với 1 sample: Q-values phải là 2 số float; (5) Check tên layer: <code>state_value</code>, <code>raw_advantage</code>, <code>combine_value_advantage</code> — rõ ràng, không trùng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu dùng mean-centering thay vì max-centering thì sao?</summary>
+      <div class="soc-a">Cùng mục tiêu identifiability, khác hằng số tham chiếu. Mean-centering: <code>A ← A − mean(A)</code> → <code>mean(A) = 0</code>, nên <code>mean_a Q = V</code> (V = trung bình Q, không phải max). Một số paper (và thư viện như RLlib) dùng mean. Script này dùng max vì paper gốc (Wang et al., 2016) đề xuất. <strong>Quan trọng:</strong> chọn 1 và giữ nhất quán giữa online và target network.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Dueling vs DQN thường — đánh đổi gì?</summary>
+      <div class="soc-a">Dueling thêm rất ít params (+33 cho CartPole) và thêm 1 lớp combine (0 params, chỉ là phép toán) — overhead gần như bằng 0. Lợi ích: học hiệu quả hơn khi nhiều action tương đương. Nhược: code phức tạp hơn (phải viết custom layer), debug khó hơn (phải hiểu 2 nhánh). <strong>Kết luận:</strong> gần như luôn nên dùng Dueling — chi phí thấp, lợi ích rõ, đặc biệt với action space lớn.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Dueling DQN có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) <strong>Quên center</strong>: V "trôi", không so sánh được giữa các run; (2) <strong>Center sai axis</strong>: <code>axis=0</code> thay vì <code>axis=1</code> → center theo batch, phá model; (3) <strong>Shape mismatch</strong>: quên <code>keepdims=True</code> → broadcast lỗi; (4) <strong>Target network không cùng kiến trúc</strong>: online là Dueling, target là DQN thường → target sai; (5) <strong>Action space quá nhỏ, action quá khác biệt</strong>: Dueling không có lợi, chỉ thêm phức tạp.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết Dueling có thực sự giúp ích cho bài toán?</summary>
+      <div class="soc-a">(1) Train DQN thường và Dueling DQN cùng hyperparameter, cùng seed; (2) Đo mean ± std return over 100 episode; (3) So sánh learning curve (return vs episode) — Dueling nên hội tụ nhanh hơn hoặc đạt return cao hơn; (4) Nếu action space nhỏ và action khác biệt (CartPole), chênh lệch có thể không đáng kể; (5) Nếu action space lớn (Atari 18 actions), Dueling thường tốt hơn rõ rệt. <strong>Trong bài này:</strong> script chỉ dựng kiến trúc, chưa train — bài 18.14 sẽ train và so sánh.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ bài này với các bài còn lại của chương 18?</summary>
+      <div class="soc-a">18.9 (DQN cơ bản): kiến trúc 1 đầu ra. 18.10 (target network): target cũng phải là Dueling. Double DQN (script 10_double_dqn_cartpole.py): đổi target formula, giữ nguyên kiến trúc — ghép được. 18.13 (PER): đổi sampling, giữ nguyên kiến trúc — ghép được. 18.14 (Double + Dueling + PER): kết hợp cả 3, đạt CartPole solved (~400 steps). Dueling là 1 trong 3 cải tiến "gần như miễn phí" của chương.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng Dueling DQN vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Recommendation system</strong>: action = recommend item, nhiều item có value tương tự → Dueling giúp value stream học "user này đáng giá bao nhiêu" riêng; (2) <strong>Robot control</strong>: action = motor command, nhiều command cho cùng kết quả → Dueling tách "state này tốt bao nhiêu" và "command nào tốt hơn"; (3) <strong>Game AI</strong>: Atari, StarCraft — action space lớn, nhiều action tương đương ở hầu hết state → Dueling + Double + PER = Rainbow, SOTA. <strong>Trong production:</strong> luôn verify kiến trúc bằng <code>model.summary()</code> trước khi train.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> trong Notebook: (1) dựng Dueling DQN với obs_dim=8, n_actions=4
+        (ví dụ: LunarLander), đếm params; (2) thử mean-centering thay vì max-centering, so sánh Q-values
+        với cùng input; (3) vẽ histogram của V(s) và A(s, a) sau khi train 100 episode — V có ổn định
+        không? (4) (khám phá) thêm 1 lớp Dense(64) vào trunk, params thay đổi thế nào?
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Kiến trúc hai nhánh</strong>: shared trunk → value stream V(s) + advantage stream A(s, a) → combine layer.</li>
+      <li><strong>Công thức combine</strong>: <code>Q = V + A − max(A)</code> (max-centering) → <code>max_a Q = V</code>, identifiability đảm bảo.</li>
+      <li><strong>1315 params</strong> cho CartPole (obs_dim=4, n_actions=2): trunk 1216 + value 33 + advantage 66.</li>
+      <li><strong>Chỉ đổi kiến trúc</strong>, không đổi target formula — ghép được với Double DQN và PER.</li>
+      <li><strong>Lợi ích lớn nhất</strong>: khi nhiều action tương đương, value stream "gánh" hết, không lãng phí capacity học sự khác biệt không tồn tại.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>value stream</dt><dd>Nhánh mạng học V(s) — giá trị của state, không phụ thuộc action. Trong script: <code>Dense(1, name='state_value')</code>.</dd></div>
+      <div><dt>advantage stream</dt><dd>Nhánh mạng học A(s, a) — lợi thế của action so với trung bình. Trong script: <code>Dense(n_actions, name='raw_advantage')</code>.</dd></div>
+      <div><dt>identifiability</dt><dd>Tính chất "nhiều bộ tham số cho cùng output". Dueling giải bằng cách center advantages (trừ max hoặc mean).</dd></div>
+      <div><dt>combine layer</dt><dd>Lớp custom <code>CombineValueAdvantage</code> — center advantages rồi cộng V. Không có trainable params.</dd></div>
+      <div><dt>shared trunk</dt><dd>Các lớp Dense chung trước khi tách hai nhánh. Trong script: 2× Dense(32, ELU).</dd></div>
+      <div><dt>max-centering</dt><dd>Cách center: <code>A ← A − max(A)</code>. Buộc <code>max(A) = 0</code>, nên <code>max(Q) = V</code>. Script dùng cách này.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 18 · Lesson 18.12 — Dueling DQN Architecture</span>
+    <span class="mono">obs_dim=4 · n_actions=2 · 1315 params · Q = V + A − max(A)</span>
+  </div>
+</footer>
+
+<script type="application/json" id="lesson-data">{
+  "meta": {
+    "lesson": "18.12",
+    "title": "Dueling DQN Architecture",
+    "script": "11_dueling_dqn_architecture.py",
+    "obs_dim": 4,
+    "n_actions": 2
+  },
+  "layers": [
+    {"name": "input", "type": "InputLayer", "out": "(None, 4)", "params": 0, "formula": "—"},
+    {"name": "dense", "type": "Dense(32, ELU)", "out": "(None, 32)", "params": 160, "formula": "4×32 + 32"},
+    {"name": "dense_1", "type": "Dense(32, ELU)", "out": "(None, 32)", "params": 1056, "formula": "32×32 + 32"},
+    {"name": "state_value", "type": "Dense(1)", "out": "(None, 1)", "params": 33, "formula": "32×1 + 1"},
+    {"name": "raw_advantage", "type": "Dense(2)", "out": "(None, 2)", "params": 66, "formula": "32×2 + 2"},
+    {"name": "combine_value_advantage", "type": "CombineValueAdvantage", "out": "(None, 2)", "params": 0, "formula": "V + A − max(A)"}
+  ],
+  "total_params": 1315
+}</script>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab stream explorer: sliders + rule select → canvas + readout ══ */
+(() => {
+  const DATA = JSON.parse(document.getElementById("lesson-data").textContent);
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  /* ── Canvas: kiến trúc 2 nhánh + bar chart Q ── */
+  function draw(V, A0, A1, rule) {
+    const c = $("archCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height;
+    ctx.clearRect(0, 0, W, H);
+
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const vCol = cssVar("--c0") || "#1f77b4";
+    const aCol = cssVar("--c1") || "#ff7f0e";
+    const qCol = cssVar("--success") || "#24734d";
+    const surfCol = cssVar("--surface") || "#ffffff";
+
+    /* ── Tính Q theo rule ── */
+    let offset, Ac0, Ac1, Q0, Q1;
+    if (rule === "max") {
+      offset = Math.max(A0, A1);
+      Ac0 = A0 - offset; Ac1 = A1 - offset;
+    } else if (rule === "mean") {
+      offset = (A0 + A1) / 2;
+      Ac0 = A0 - offset; Ac1 = A1 - offset;
+    } else { /* none */
+      offset = 0; Ac0 = A0; Ac1 = A1;
+    }
+    Q0 = V + Ac0; Q1 = V + Ac1;
+
+    /* ── Vẽ kiến trúc (trái → phải): input → trunk → [V head, A head] → combine → Q ── */
+    const pad = 40;
+    const colX = [pad, pad + 140, pad + 280, pad + 420, pad + 560];
+    const midY = H / 2;
+
+    /* input node */
+    ctx.fillStyle = surfCol; ctx.strokeStyle = lineCol; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.roundRect(colX[0], midY - 25, 100, 50, 8); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = mutedCol; ctx.font = "bold 12px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("Input (4)", colX[0] + 50, midY + 4);
+
+    /* trunk node */
+    ctx.fillStyle = surfCol;
+    ctx.beginPath(); ctx.roundRect(colX[1], midY - 35, 110, 70, 8); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = mutedCol;
+    ctx.fillText("Trunk", colX[1] + 55, midY - 10);
+    ctx.font = "11px system-ui";
+    ctx.fillText("2× Dense(32, ELU)", colX[1] + 55, midY + 10);
+
+    /* V head (trên) */
+    ctx.fillStyle = vCol; ctx.globalAlpha = 0.15;
+    ctx.beginPath(); ctx.roundRect(colX[2], midY - 90, 110, 50, 8); ctx.fill();
+    ctx.globalAlpha = 1; ctx.strokeStyle = vCol; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.roundRect(colX[2], midY - 90, 110, 50, 8); ctx.stroke();
+    ctx.fillStyle = vCol; ctx.font = "bold 12px system-ui";
+    ctx.fillText("V(s) head", colX[2] + 55, midY - 68);
+    ctx.font = "11px system-ui";
+    ctx.fillText("Dense(1) = " + V.toFixed(2), colX[2] + 55, midY - 50);
+
+    /* A head (dưới) */
+    ctx.fillStyle = aCol; ctx.globalAlpha = 0.15;
+    ctx.beginPath(); ctx.roundRect(colX[2], midY + 40, 110, 50, 8); ctx.fill();
+    ctx.globalAlpha = 1; ctx.strokeStyle = aCol; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.roundRect(colX[2], midY + 40, 110, 50, 8); ctx.stroke();
+    ctx.fillStyle = aCol; ctx.font = "bold 12px system-ui";
+    ctx.fillText("A(s,a) head", colX[2] + 55, midY + 62);
+    ctx.font = "11px system-ui";
+    ctx.fillText("Dense(2) = [" + A0.toFixed(2) + ", " + A1.toFixed(2) + "]", colX[2] + 55, midY + 80);
+
+    /* combine node */
+    ctx.fillStyle = surfCol; ctx.strokeStyle = qCol; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.roundRect(colX[3], midY - 30, 110, 60, 8); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = qCol; ctx.font = "bold 12px system-ui";
+    ctx.fillText("Combine", colX[3] + 55, midY - 10);
+    ctx.font = "11px system-ui";
+    const ruleTxt = rule === "max" ? "V + A − max(A)" : rule === "mean" ? "V + A − mean(A)" : "V + A";
+    ctx.fillText(ruleTxt, colX[3] + 55, midY + 10);
+
+    /* Q output (bar chart) */
+    const barW = 40, barGap = 20;
+    const maxAbs = Math.max(Math.abs(Q0), Math.abs(Q1), Math.abs(V), 1);
+    const scale = 80 / maxAbs;
+    const baseX = colX[4] + 30;
+
+    /* Q0 bar */
+    ctx.fillStyle = qCol;
+    const h0 = Q0 * scale;
+    ctx.fillRect(baseX, midY - h0, barW, h0);
+    ctx.fillStyle = mutedCol; ctx.font = "bold 12px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("Q[0]", baseX + barW/2, midY + 100);
+    ctx.fillStyle = qCol; ctx.font = "bold 13px 'JetBrains Mono', monospace";
+    ctx.fillText(Q0.toFixed(2), baseX + barW/2, midY - h0 - 8);
+
+    /* Q1 bar */
+    ctx.fillStyle = qCol;
+    const h1 = Q1 * scale;
+    ctx.fillRect(baseX + barW + barGap, midY - h1, barW, h1);
+    ctx.fillStyle = mutedCol; ctx.font = "bold 12px system-ui";
+    ctx.fillText("Q[1]", baseX + barW + barGap + barW/2, midY + 100);
+    ctx.fillStyle = qCol; ctx.font = "bold 13px 'JetBrains Mono', monospace";
+    ctx.fillText(Q1.toFixed(2), baseX + barW + barGap + barW/2, midY - h1 - 8);
+
+    /* zero line */
+    ctx.strokeStyle = lineCol; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(baseX - 10, midY); ctx.lineTo(baseX + 2*barW + barGap + 10, midY); ctx.stroke();
+
+    /* arrows nối */
+    ctx.strokeStyle = mutedCol; ctx.lineWidth = 1.5;
+    const arrow = (x1, y1, x2, y2) => {
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    };
+    arrow(colX[0] + 100, midY, colX[1], midY);
+    arrow(colX[1] + 110, midY - 15, colX[2], midY - 65);
+    arrow(colX[1] + 110, midY + 15, colX[2], midY + 65);
+    arrow(colX[2] + 110, midY - 65, colX[3], midY - 15);
+    arrow(colX[2] + 110, midY + 65, colX[3], midY + 15);
+    arrow(colX[3] + 110, midY, colX[4], midY);
+
+    /* title */
+    ctx.fillStyle = mutedCol; ctx.font = "bold 13px system-ui"; ctx.textAlign = "left";
+    ctx.fillText(`Rule = ${rule} · V = ${V.toFixed(2)} · A = [${A0.toFixed(2)}, ${A1.toFixed(2)}]`, pad, 22);
+
+    /* update readout */
+    $("rV").textContent = V.toFixed(2);
+    $("rA").textContent = `[${A0.toFixed(2)}, ${A1.toFixed(2)}]`;
+    $("rOff").textContent = offset.toFixed(2);
+    $("rAc").textContent = `[${Ac0.toFixed(2)}, ${Ac1.toFixed(2)}]`;
+    $("rQ").textContent = `[${Q0.toFixed(2)}, ${Q1.toFixed(2)}]`;
+    const argmax = Q0 > Q1 ? "a=0" : Q1 > Q0 ? "a=1" : "tie";
+    $("rArg").textContent = argmax;
+    const diff = Math.max(Q0, Q1) - V;
+    $("rDiff").textContent = diff.toFixed(3);
+    $("rDiff").className = Math.abs(diff) < 1e-5 ? "good" : "warn";
+
+    let msg;
+    if (rule === "max" && Math.abs(diff) < 1e-5) {
+      msg = `Rule max: max(Q) = V = ${V.toFixed(2)} — identifiability đảm bảo. Argmax = ${argmax}.`;
+    } else if (rule === "mean") {
+      msg = `Rule mean: mean(Q) = V = ${V.toFixed(2)}. max(Q) − V = ${diff.toFixed(3)} (khác 0 vì mean ≠ max).`;
+    } else { /* none */
+      msg = `Rule none: không center → V không mang nghĩa "max(Q)". max(Q) − V = ${diff.toFixed(3)} — trong training, V sẽ "trôi" tùy init.`;
+    }
+    $("interpret").textContent = msg;
+    $("canvasNote").textContent = `Rule = ${rule}${rule === 'max' ? '-center (default)' : rule === 'mean' ? '-center' : ' (ambiguity!)'}`;
+  }
+
+  /* ── Bảng layer params ── */
+  function renderLayerTable() {
+    const tb = $("layer-tbody");
+    tb.innerHTML = "";
+    DATA.layers.forEach(row => {
+      const tr = document.createElement("tr");
+      tr.innerHTML =
+        `<td class="mono">${row.name}</td>` +
+        `<td class="muted">${row.type}</td>` +
+        `<td class="mono">${row.out}</td>` +
+        `<td class="num">${row.params}</td>` +
+        `<td class="muted">${row.formula}</td>`;
+      tb.appendChild(tr);
+    });
+    /* total row */
+    const tr = document.createElement("tr");
+    tr.className = "total";
+    tr.innerHTML = `<td colspan="3">Total params</td><td class="num">${DATA.total_params}</td><td class="muted">160+1056+33+66+0</td>`;
+    tb.appendChild(tr);
+  }
+
+  /* ── Update theo slider + select ── */
+  function update() {
+    const V = parseFloat($("vSlider").value);
+    const A0 = parseFloat($("a0Slider").value);
+    const A1 = parseFloat($("a1Slider").value);
+    const rule = $("ruleSelect").value;
+    $("vVal").textContent = V.toFixed(2);
+    $("a0Val").textContent = A0.toFixed(2);
+    $("a1Val").textContent = (A1 < 0 ? "−" : "") + Math.abs(A1).toFixed(2);
+    $("ruleLabel").textContent = rule;
+    draw(V, A0, A1, rule);
+  }
+
+  ["vSlider", "a0Slider", "a1Slider"].forEach(id => $(id).addEventListener("input", update));
+  $("ruleSelect").addEventListener("change", update);
+  renderLayerTable();
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l1812-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l1812-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+
+</body>
+</html>

@@ -1,0 +1,2179 @@
+<meta charset="utf-8">
+<title>Gradient Boosting Tuning</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M2 12 L5 8 L8 10 L11 4 L14 6' fill='none' stroke='%231f77b4' stroke-width='1.6'/><circle cx='5' cy='8' r='1.4' fill='%23ff7f0e'/><circle cx='11' cy='4' r='1.4' fill='%23d62728'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 7.9 về Gradient Boosting Tuning: GridSearchCV cho GradientBoostingClassifier trên make_moons, early stopping chọn n_estimators tối ưu (n=30 → test 0.928), subsample stochastic GB, so sánh baseline test 0.904 với tuned 0.912, data leakage khi chọn n theo test curve, lab vẽ đường train/test theo n_estimators từ JSON nhúng. Hay còn gọi là bài tune gradient boosting, tham số GB, lesson 7.9, Hands-On ML chương 7.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa nguyên khối bài 6.1: token --c0/--c1, font Be Vietnam
+   Pro + Space Grotesk + JetBrains Mono, 5 khối Theory →
+   Implementation → Experiment → Engineering → Assessment.
+   Lab 7.9: SVG line chart đường train/test theo n_estimators
+   (render từ JSON nhúng, không .fit()), bảng top-10 grid search
+   và subsample cũng render từ JSON. Theme toggle trên topbar. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shade0: rgba(31, 119, 180, 0.10);
+  --shade1: rgba(255, 127, 14, 0.11);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shade0: rgba(86, 160, 221, 0.14);
+    --shade1: rgba(255, 161, 92, 0.13);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shade0: rgba(86, 160, 221, 0.14);
+  --shade1: rgba(255, 161, 92, 0.13);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+.en {
+  display: block;
+  font-size: 0.88rem;
+  color: var(--muted);
+  border-left: 3px solid var(--line);
+  padding-left: 12px;
+  margin-bottom: 8px;
+}
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.theme-btn {
+  margin-left: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.theme-btn:hover { color: var(--accent); border-color: var(--accent); }
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+.chips li.bad {
+  color: var(--danger-ink);
+  border-color: var(--danger);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards.four { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition (EN/VI) ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+.defn .en { border: none; padding: 0; margin-bottom: 6px; font-style: italic; }
+.defn.warn { border-left-color: var(--danger); }
+.defn.warn strong:first-child { color: var(--danger-ink); }
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .bad { color: var(--danger-ink); font-weight: 600; }
+table.preds td .good { color: var(--success); font-weight: 600; }
+tr.hl { background: var(--shade0); }
+th .th-sub {
+  display: block;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0.02em;
+  font-size: 0.68rem;
+  opacity: 0.8;
+}
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Lab tương tác ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; position: relative; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-dot.o { background: var(--c1); }
+.sw-dot.r { background: var(--danger); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--sv); }
+.sw-line.dash { border-top-style: dashed; border-color: var(--danger); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.check-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.check-row label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+}
+.check-row input { accent-color: var(--accent); width: 15px; height: 15px; flex: none; }
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.bad { color: var(--danger-ink); }
+.readout dd.good { color: var(--success); }
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .cards.four, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .check-row { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+/* ── Protocol V2 additions ── */
+.v2-box{border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-top:14px;background:var(--surface-2)}
+.v2-box h4{margin:0 0 8px;font-size:0.95rem;color:var(--c1-ink)}
+.v2-box ul,.v2-box ol{margin:6px 0;padding-left:20px}
+.v2-box li{font-size:0.92rem;line-height:1.65;margin-bottom:4px}
+.v2-lvl{display:block;font-weight:600;color:var(--c0);font-size:0.9rem;margin-top:8px}
+.v2-diagram{background:var(--surface);border:1px dashed var(--line);border-radius:8px;padding:12px 14px;margin-top:12px;overflow-x:auto;font:12px/1.5 "JetBrains Mono",monospace;color:var(--fg);white-space:pre}
+.v2-mastery label{display:flex;gap:8px;align-items:flex-start;font-size:0.9rem;line-height:1.5;margin:5px 0;cursor:pointer}
+</style>
+
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 7.9</span>
+    <span class="name">Gradient Boosting Tuning</span>
+    <span class="file mono">generate_solutions.py</span>
+    <button class="theme-btn" id="themeBtn" type="button" aria-label="Đổi theme">Light/Dark</button>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 7 · Ensemble Learning phần 9</span>
+    <h1>Gradient Boosting Tuning</h1>
+    <p class="lead">
+      Gradient Boosting (GB) mạnh nhưng nhạy với <code>n_estimators</code>,
+      <code>learning_rate</code> và <code>max_depth</code>. Bài này dùng
+      <strong>GridSearchCV</strong> quét grid nhỏ trên make_moons, đo
+      <strong>early stopping</strong> bằng đường cong theo
+      <code>n_estimators</code>, và thử <strong>subsample</strong> (stochastic
+      GB). Mọi con số đều tự chạy scikit-learn xác minh — kể cả những kết quả
+      tie và cảnh báo data leakage.
+    </p>
+    <ul class="chips">
+      <li>make_moons · 500 mẫu · noise 0.30</li>
+      <li>Baseline n=100 → test 0.904</li>
+      <li>Grid best: n=50, lr=0.1, d=3 → CV 0.9067 / test 0.912</li>
+      <li>Early-stop n=30 → test 0.928</li>
+      <li>Hold-out 75/25 · seed 42</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>GridSearchCV, early stopping và subsample</h2>
+    <p class="intro prose">
+      Học theo sách <em>Hands-On Machine Learning</em> (Aurélien Géron), phần
+      Gradient Boosting — mỗi khái niệm có bản tiếng Anh bên cạnh bản tiếng
+      Việt (diễn giải theo sách, không trích nguyên văn). Số liệu trong bài
+      lấy từ <code>generate_solutions.py</code> trên máy này.
+    </p>
+    <div class="easybox">
+      <div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+      <p><strong>Ví dụ đời thường:</strong> Bạn luyện thi nhóm 4 người, người sau sửa lỗi người trước. Tuning là chọn: bao nhiêu người, học nhanh hay chậm, nghĩ sâu mấy bước. Đúng thì tiến nhanh, sai thì tốn công.</p>
+      <p><strong>Bài này học gì:</strong> Tìm cấu hình tốt nhất cho Gradient Boosting — nhiều mô hình nhỏ nối tiếp sửa lỗi dần.</p>
+      <p><strong>Sau bài này bạn sẽ:</strong> Tự chạy GridSearchCV tối ưu Gradient Boosting không cần đoán mò.</p>
+      <div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong> Gradient Boosting = mô hình nhỏ nối tiếp sửa lỗi; Hyperparameter = cài đặt trước khi học; GridSearchCV = thử mọi tổ hợp, chọn tốt nhất; Early stopping = dừng trước khi học thuộc lòng; Overfitting = thuộc bài cũ, làm bài mới sai.</div>
+    </div>
+
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Đội ML thường ship <code>GradientBoostingClassifier</code> với default <code>n_estimators=100</code> trên bài toán tabular (churn, gian lận) rồi không revisit — baseline của bài chỉ test <strong>0.904</strong>, trong khi cấu hình (50, 0.1, 3) đạt <strong>0.912</strong> và thêm cây bừa bãi (n≥200) vẫn kẹt 0.904 với train=1.000.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Tuning có kỷ luật (GridSearchCV, early stopping, subsample) chọn được n, lr, depth đúng lúc — 18 tổ hợp × 3 fold = <strong>54 lần fit</strong> chạy trong giây trên make_moons — tiết kiệm compute so với quét thô và tránh overfit do thêm cây thừa.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Trước đây giữ default <code>n_estimators=100</code>, chỉnh tay từng tham số theo cảm tính, mặc định "nhiều cây hơn = tốt hơn", rồi nhìn test accuracy lặp lại để phán đoán cấu hình.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v">Cách cũ kẹt ở 0.904 dù grid best đã 0.912, không phân biệt được cải thiện thật với noise ±1 mẫu/125 (sweep subsample 0.904–0.912), và chọn n theo test curve sẽ rò rỉ dữ liệu khiến con số như 0.928 thành ước lượng thiên vị.</span></div>
+    </div>
+
+
+    <div class="defn">
+      <span class="en">GridSearchCV exhaustively trains one model per combination of hyperparameters, scores each combination with cross-validation, and keeps the one with the highest mean CV score; that configuration is then refit on the full training set.</span>
+      <strong>Tiếng Việt:</strong> GridSearchCV huấn luyện
+      <strong>một mô hình cho mỗi tổ hợp hyperparameter</strong> trong grid,
+      chấm điểm từng tổ hợp bằng cross-validation (CV), rồi giữ tổ hợp có
+      <strong>mean CV score cao nhất</strong>. Mô hình thắng được
+      <em>refit</em> trên toàn bộ tập train trước khi đánh giá test. Grid
+      search "cầm tay chỉ việc" nhưng tốn compute theo
+      |grid| × K-fold.
+    </div>
+    <div class="fx">
+      <span class="lbl">GridSearchCV — chọn hyperparameter</span>
+      θ* = argmax<sub>θ∈grid</sub> &nbsp;(1/K) Σ<sub>k=1..K</sub>
+      <b>score</b>(f<sub>θ</sub>, val<sub>k</sub>) &nbsp;&nbsp;·&nbsp;&nbsp;
+      refit f<sub>θ*</sub> trên toàn bộ train
+    </div>
+    <div class="fx">
+      <span class="lbl">Chi phí grid của bài này (đã verify)</span>
+      |grid| = 3 (n) × 3 (lr) × 2 (depth) = <b>18 tổ hợp</b>
+      &nbsp;·&nbsp; cv=3 → <b>54 lần fit</b> (+ 1 refit best)
+    </div>
+    <p class="muted" style="font-size:0.9rem;margin-top:10px">
+      Grid của bài (đúng như trong script):
+      <code>n_estimators ∈ {50, 100, 200}</code>,
+      <code>learning_rate ∈ {0.05, 0.1, 0.2}</code>,
+      <code>max_depth ∈ {2, 3}</code>. CV mặc định của scikit-learn cho
+      phân loại là StratifiedKFold — mỗi fold giữ tỉ lệ lớp.
+    </p>
+
+        <div class="v2-box v2-goals">
+      <h4>🎓 Mục tiêu bài học (§16.2)</h4>
+      <ul>
+        <li>Hiểu vì sao <code>GradientBoostingClassifier</code> với default <code>n_estimators=100</code> chỉ đạt test 0.904 trên make_moons 500 mẫu, và vì sao cần quy trình tuning có kỷ luật thay vì mặc định "nhiều cây hơn = tốt hơn".</li>
+        <li>Giải thích được cách <code>GridSearchCV</code> quét grid 18 tổ hợp × 3 fold = 54 lần fit để chọn (50, 0.1, 3) với mean CV 0.9067 và test sau refit 0.912.</li>
+        <li>Tự chạy/code được <code>generate_solutions.py</code> — dựng baseline, grid search, đường cong n_estimators và subsample sweep — khớp đúng các readout 0.904 / 0.9067 / 0.912 / 0.928.</li>
+        <li>Vận dụng vào cảnh báo data leakage: phát hiện lỗi chọn n theo test curve (n=30 → 0.928) và viết lại quy trình chọn n sạch bằng validation, rồi đo test một lần cuối.</li>
+      </ul>
+    </div>
+
+    <div class="v2-box v2-levels">
+      <h4>🧠 Ba cấp độ hiểu (§1.2)</h4>
+      <span class="v2-lvl">Level 1 — ELI5:</span>
+      <p>Giống đội 4 người luyện thi, người sau sửa lỗi người trước. Tuning là chọn bao nhiêu người tham gia, mỗi người học nhanh hay chậm, và nghĩ sâu mấy bước — thêm người không phải lúc nào cũng tốt.</p>
+      <span class="v2-lvl">Level 2 — Kỹ thuật:</span>
+      <p>Gradient Boosting cộng stage-wise <code>F_m = F_{m−1} + ν · h_m</code> (mỗi cây fit residual); GridSearchCV chọn θ* = argmax mean CV score trên grid n × lr × depth; early stopping chọn n tại đỉnh đường cong validation; stochastic GB dùng subsample &lt; 1 để mỗi cây huấn luyện trên một phần mẫu.</p>
+      <span class="v2-lvl">Level 3 — Engineering:</span>
+      <p>Trade-off lr ↔ n rõ trong top-10: ν=0.1 + n=50 đạt 0.9067, còn ν=0.05 cần n=100/200 chỉ được 0.9013. Chi phí grid = 54 lần fit (chạy trong giây trên 375 mẫu train). Test chỉ 125 mẫu nên ±1 mẫu = ±0.008 — cải thiện dưới ngưỡng đó là noise; chọn n theo test curve làm 0.928 thành ước lượng thiên vị.</p>
+    </div>
+
+    <div class="v2-box v2-math">
+      <h4>🔢 Ví dụ số nhỏ — Math Intuition (§4)</h4>
+      <p><strong>Bài toán:</strong> accuracy = số mẫu dự đoán đúng / tổng mẫu — dùng để so baseline 0.904 với grid best 0.912 của bài.</p>
+      <ol>
+        <li><strong>Bước 1 — cỡ test set:</strong> 500 mẫu × test_size 0.25 = <strong>125 mẫu test</strong> (stratify 250/250, seed 42).</li>
+        <li><strong>Bước 2 — đổi accuracy ra số mẫu:</strong> baseline 0.904 × 125 = <strong>113 mẫu đúng</strong>; grid best (50, 0.1, 3) 0.912 × 125 = <strong>114 mẫu đúng</strong>.</li>
+        <li><strong>Bước 3 — diễn giải:</strong> 114 − 113 = <strong>1 mẫu</strong> → 1/125 = 0.008 = <strong>+0.8 điểm phần trăm</strong> — khớp câu "tuned hơn baseline 0.8 điểm" và test 0.912 trong bảng "So sánh 3 mốc". Cải thiện có thật nhưng khiêm tốn.</li>
+      </ol>
+    </div>
+
+    <pre class="v2-diagram">make_moons(500, noise=0.30, seed=42)
+        |
+        v
+train_test_split 75/25 stratify -> Xtr 375 / Xte 125
+        |
+        +-- GridSearchCV: 18 orgs x 3 fold = 54 fit
+        |     -> best (50, 0.1, 3) CV 0.9067 -> refit -> test 0.912
+        +-- curve n=10..500 (lr=0.1, depth=3)
+        |     -> n=30: 0.928 leakage | n=100: 0.904 baseline | n>=130 train=1.000
+        +-- subsample 0.5..1.0 -> test 0.904-0.912 (±1 mẫu/125)
+    </pre>
+
+<h3 style="margin-top:26px">Kết quả grid — best, tie, và khoảng cách CV ↔ test</h3>
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Best params (đã verify)</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <code>n_estimators=50</code>, <code>learning_rate=0.1</code>,
+          <code>max_depth=3</code> — mean CV <strong>0.9067</strong>,
+          test sau refit <strong>0.912</strong>. Baseline
+          (n=100, lr=0.1, depth=3) chỉ test <strong>0.904</strong> — tuned
+          hơn baseline <strong>0.8 điểm phần trăm</strong>.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Tie ở đầu bảng</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (50, 0.1, 3) và (50, 0.2, 3) cùng CV <strong>0.9067</strong>.
+          sklearn chọn theo thứ tự trong grid — không phải "0.1 tốt hơn 0.2
+          tuyệt đối". Nhiều tổ hợp nữa tie 0.9013 / 0.8987. Dataset nhỏ →
+          CV score phân giải thấp (mỗi fold ~125 mẫu).
+        </p>
+      </div>
+    </div>
+    <div class="defn" style="margin-top:14px">
+      <strong>Hiểu đúng CV 0.9067 vs test 0.912:</strong>
+      CV score là trung bình trên <em>3 fold của tập train</em> — ước lượng
+      generalize trong lúc search. Test là lần đo <em>một lần duy nhất</em>
+      trên tập chưa từng đụng tới. Test có thể cao hoặc thấp hơn CV —
+      <strong>không được chọn hyperparameter theo test</strong> (xem cảnh
+      báo early stopping bên dưới).
+    </div>
+
+    <h3 style="margin-top:26px">n_estimators và early stopping</h3>
+    <div class="defn">
+      <span class="en">Gradient boosting adds trees one after another; each tree fits the current residual errors. You can watch validation error while training and stop adding trees when it stops improving — that count is your n_estimators.</span>
+      <strong>Tiếng Việt:</strong> Gradient boosting cộng thêm cây từng cái
+      một; mỗi cây fit phần lỗi (residual) còn lại của ensemble hiện tại.
+      Có thể <em>theo dõi lỗi validation trong lúc train</em> và
+      <strong>dừng thêm cây khi lỗi không còn cải thiện</strong> — số cây
+      tại thời điểm đó chính là <code>n_estimators</code> tối ưu
+      (early stopping). Scikit-learn còn hỗ trợ
+      <code>n_iter_no_change</code> + <code>validation_fraction</code>
+      để làm việc này tự động.
+    </div>
+    <div class="fx">
+      <span class="lbl">Gradient Boosting — thêm một cây (stage-wise, learning rate ν)</span>
+      F<sub>m</sub>(x) = F<sub>m−1</sub>(x) + <b>ν</b> · h<sub>m</sub>(x)
+      &nbsp;&nbsp;·&nbsp;&nbsp;
+      F<sub>0</sub> = log-odds / mean khởi tạo
+    </div>
+    <div class="fx">
+      <span class="lbl">Early stopping trên đường cong — số liệu bài này (lr=0.1, depth=3)</span>
+      n=10 → test 0.896 &nbsp;·&nbsp; n=30 → test <b>0.928</b> (đỉnh) &nbsp;·&nbsp;
+      n=100 (baseline) → test 0.904 &nbsp;·&nbsp; n=500 → test 0.904
+    </div>
+
+    <div class="defn warn" style="margin-top:18px">
+      <strong>CẢNH BÁO PEDAGOGICAL — data leakage:</strong>
+      Trong bài này, <code>early_stopping_best_n = 30</code> được chọn bằng
+      cách <em>argmax trên chính đường cong TEST</em> (n=10..500). Làm vậy
+      là <strong>data leakage</strong>: test set đã "nhìn" vào quyết định
+      chọn n, nên test 0.928 là <em>ước lượng bị thiên vị</em>, không phải
+      performance trung thực. <strong>Trong thực tế</strong>: chia
+      validation từ train (hoặc dùng CV), chọn n theo validation curve,
+      rồi mới đo test <strong>một lần cuối</strong>. Số 0.928 vẫn đúng
+      như số liệu mô tả đường cong — nhưng không được "bán" như test
+      score sạch.
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Learning rate ν — shrinkage</h3>
+        <p class="muted" style="font-size:0.9rem">
+          ν nhân vào đóng góp của mỗi cây. ν nhỏ → từng cây góp ít, cần nhiều
+          cây hơn nhưng thường generalize tốt hơn (Hands-On ML: đây là
+          trade-off cổ điển với <code>n_estimators</code>). Grid bài có
+          ν ∈ {0.05, 0.1, 0.2}; top-10 cho thấy depth=3 + ν=0.1/0.2 + n=50
+          là đầu bảng.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Vì sao tuned beat baseline — khiêm tốn</h3>
+        <p class="muted" style="font-size:0.9rem">
+          Baseline 0.904 → grid best 0.912 (+0.8 điểm) và early-stop 0.928
+          (+2.4 điểm, nhưng có leakage). Cải thiện <em>có thật nhưng nhỏ</em>
+          trên 125 mẫu test (0.008 ≈ 1 mẫu). Đừng kỳ vọng tuning "biến
+          accuracy" — nó mainly tránh over/under-fit và tránh mất điểm do
+          cấu hình sai.
+        </p>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">subsample — stochastic gradient boosting</h3>
+    <div class="defn">
+      <span class="en">Stochastic gradient boosting trains each tree on a random fraction of the training samples (subsample &lt; 1), adding randomness that regularizes the ensemble much like bagging.</span>
+      <strong>Tiếng Việt:</strong> Stochastic GB huấn luyện mỗi cây trên
+      một <strong>phần ngẫu nhiên</strong> của mẫu train
+      (<code>subsample &lt; 1</code>), thay vì toàn bộ. Sự ngẫu nhiên này
+      qui hoạch ensemble theo cách tương tự bagging — giảm variance, có thể
+      cải thiện test khi full GB đang overfit. Sweep bài (n=200, lr=0.1,
+      depth=3): subsample 0.5/0.7/0.9 → test 0.912; 0.8/1.0 → 0.904;
+      <strong>train = 1.000 cho mọi subsample</strong>.
+    </div>
+    <div class="fx">
+      <span class="lbl">subsample — stochastic GB</span>
+      mỗi cây h<sub>m</sub> fit trên S<sub>m</sub> ⊂ train,
+      |S<sub>m</sub>| = <b>subsample</b> × n &nbsp;&nbsp;(subsample = 1.0 → full GB)
+    </div>
+    <p class="muted" style="font-size:0.9rem;margin-top:10px">
+      Train luôn 1.000 nghĩa là với n=200 cây depth=3, ensemble vẫn "học
+      thuộc" train — subsample không cứu được train fit. Test dao động
+      0.904–0.912 (tức ±1 mẫu trên 125) — <strong>không đủ bằng chứng
+      để chọn một subsample "thắng"</strong>; đó là noise của dataset nhỏ.
+      Đây là kết quả trung thực, không phải bug.
+    </p>
+
+    <div class="defn" style="border-left-color:var(--c1);margin-top:18px">
+      <strong>Hiểu đúng "nhiều cây hơn không phải tốt hơn":</strong>
+      Trên đường cong của bài, n=50 → test 0.912 nhưng n=100 → 0.904 và
+      phần lớn n ≥ 200 kẹt ở 0.904 với train=1.000. Thêm cây sau khi train
+      đã khớp chỉ fit nhiễu thêm — đó chính là lý do cần early stopping /
+      chọn n cẩn thận, thay vì mặc định n_estimators=100 rồi hy vọng.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học trong Terminal, tạo môi trường ảo, cài dependency,
+      rồi chạy script sinh số liệu cho trang tương tác này.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup môi trường</header>
+<pre>cd chapter7_9
+
+python3 -m venv .venv
+source .venv/bin/activate
+
+pip install -r requirements.txt
+
+python generate_solutions.py         <span class="dim"># GridSearchCV + early-stop curve + subsample → JSON/CSV/PNG</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_7_9.html</code><span>Trang bạn đang đọc — lab curve, bảng grid/subsample</span></li>
+      <li><code>generate_solutions.py</code><span>Baseline, GridSearchCV, curve n=10..500, subsample sweep</span></li>
+      <li><code>lesson_7_9_solutions.json</code><span>meta + top-10 grid + curve 50 điểm + subsample 5 dòng (nhúng trang)</span></li>
+      <li><code>requirements.txt</code><span>scikit-learn, matplotlib, pandas</span></li>
+      <li><code>outputs/lesson_7_9_metrics.csv</code><span>Đường cong train/test theo n + bảng subsample</span></li>
+      <li><code>outputs/01_grid_search.png</code><span>Biểu đồ top-10 tổ hợp (3-fold CV)</span></li>
+      <li><code>outputs/02_early_stopping.png</code><span>Đường train/test theo n_estimators, vạch best n=30</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Bước 1 · Dataset và baseline Gradient Boosting</h3>
+    <div class="snippet">
+      <header>generate_solutions.py · DATASET + BASELINE</header>
+<pre>X, y = <span class="tok-k">make_moons</span>(n_samples=<span class="tok-n">500</span>, noise=<span class="tok-n">0.30</span>, random_state=<span class="tok-n">42</span>)
+Xtr, Xte, ytr, yte = <span class="tok-k">train_test_split</span>(
+    X, y, test_size=<span class="tok-n">0.25</span>, random_state=<span class="tok-n">42</span>, stratify=y
+)
+
+baseline = <span class="tok-k">GradientBoostingClassifier</span>(
+    n_estimators=<span class="tok-n">100</span>, learning_rate=<span class="tok-n">0.1</span>, max_depth=<span class="tok-n">3</span>,
+    random_state=<span class="tok-n">42</span>
+).<span class="tok-k">fit</span>(Xtr, ytr)
+<span class="tok-c"># baseline: train=0.9893  test=0.904</span></pre>
+    </div>
+    <p class="muted" style="font-size:0.9rem;margin-top:10px">
+      make_moons 500 mẫu noise=0.30 — ranh giới hai mặt trăng "mờ", vừa
+      đủ khó để GB khác nhau theo hyperparameter. Stratify giữ tỉ lệ lớp
+      250/250 ở cả train và test.
+    </p>
+
+    <h3 style="margin-top:26px">Bước 2 · GridSearchCV trên 18 tổ hợp</h3>
+    <div class="snippet">
+      <header>generate_solutions.py · GRID SEARCH</header>
+<pre>small_grid = {
+    <span class="tok-s">"n_estimators"</span>: [<span class="tok-n">50</span>, <span class="tok-n">100</span>, <span class="tok-n">200</span>],
+    <span class="tok-s">"learning_rate"</span>: [<span class="tok-n">0.05</span>, <span class="tok-n">0.1</span>, <span class="tok-n">0.2</span>],
+    <span class="tok-s">"max_depth"</span>: [<span class="tok-n">2</span>, <span class="tok-n">3</span>],
+}
+gs = <span class="tok-k">GridSearchCV</span>(
+    <span class="tok-k">GradientBoostingClassifier</span>(random_state=<span class="tok-n">42</span>),
+    param_grid=small_grid,
+    cv=<span class="tok-n">3</span>,
+    scoring=<span class="tok-s">"accuracy"</span>,
+    n_jobs=-<span class="tok-n">1</span>,
+).<span class="tok-k">fit</span>(Xtr, ytr)
+
+<span class="tok-k">print</span>(<span class="tok-s">f"Best params: {gs.best_params_}"</span>)
+<span class="tok-k">print</span>(<span class="tok-s">f"Best CV score: {gs.best_score_:.4f}"</span>)
+best_te = <span class="tok-k">accuracy_score</span>(yte, gs.best_estimator_.<span class="tok-k">predict</span>(Xte))</pre>
+    </div>
+
+    <h3 style="margin-top:26px">Bước 3 · Đường cong n_estimators (early stopping)</h3>
+    <div class="snippet">
+      <header>generate_solutions.py · N_ESTIMATORS CURVE</header>
+<pre>n_est_list = <span class="tok-k">list</span>(<span class="tok-k">range</span>(<span class="tok-n">10</span>, <span class="tok-n">501</span>, <span class="tok-n">10</span>))
+<span class="tok-k">for</span> n <span class="tok-k">in</span> n_est_list:
+    m = <span class="tok-k">GradientBoostingClassifier</span>(
+        n_estimators=n, learning_rate=<span class="tok-n">0.1</span>, max_depth=<span class="tok-n">3</span>,
+        random_state=<span class="tok-n">42</span>
+    ).<span class="tok-k">fit</span>(Xtr, ytr)
+    train_scores.append(<span class="tok-k">round</span>(accuracy_score(ytr, m.<span class="tok-k">predict</span>(Xtr)), <span class="tok-n">4</span>))
+    test_scores.append(<span class="tok-k">round</span>(accuracy_score(yte, m.<span class="tok-k">predict</span>(Xte)), <span class="tok-n">4</span>))
+
+<span class="tok-c"># ⚠️ pedagogical: chọn best n theo TEST curve = data leakage</span>
+best_n = n_est_list[<span class="tok-k">int</span>(np.<span class="tok-k">argmax</span>(test_scores))]   <span class="tok-c"># → 30</span></pre>
+    </div>
+    <p class="muted" style="font-size:0.9rem;margin-top:10px">
+      Curve dùng đúng lr=0.1, depth=3 — nên điểm n=100 chính là baseline
+      (train 0.9893 / test 0.904) và điểm n=50 chính là mô hình grid-best
+      (test 0.912). Mọi thứ nhất quán với nhau.
+    </p>
+
+    <h3 style="margin-top:26px">Bước 4 · Subsample sweep (stochastic GB)</h3>
+    <div class="snippet">
+      <header>generate_solutions.py · SUBSAMPLE</header>
+<pre><span class="tok-k">for</span> s <span class="tok-k">in</span> [<span class="tok-n">0.5</span>, <span class="tok-n">0.7</span>, <span class="tok-n">0.8</span>, <span class="tok-n">0.9</span>, <span class="tok-n">1.0</span>]:
+    m = <span class="tok-k">GradientBoostingClassifier</span>(
+        n_estimators=<span class="tok-n">200</span>, learning_rate=<span class="tok-n">0.1</span>, max_depth=<span class="tok-n">3</span>,
+        subsample=s, random_state=<span class="tok-n">42</span>
+    ).<span class="tok-k">fit</span>(Xtr, ytr)
+    <span class="tok-k">print</span>(<span class="tok-s">f"subsample={s:&lt;4} train={tr:.3f} test={te:.3f}"</span>)</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python generate_solutions.py · output thật</header>
+<pre>=== DATASET ===
+X=(500, 2), counts=[250, 250]
+Baseline: train=0.989 test=0.904
+
+Best params: {'learning_rate': 0.1, 'max_depth': 3, 'n_estimators': 50}
+Best CV score: 0.9067
+Test score (best): 0.9120
+
+Early stopping: best n_estimators=30 (test=0.9280)
+subsample=0.5  train=1.000 test=0.912
+subsample=0.7  train=1.000 test=0.912
+subsample=0.8  train=1.000 test=0.904
+subsample=0.9  train=1.000 test=0.912
+subsample=1.0  train=1.000 test=0.904
+
+Saved: .../chapter7_9/lesson_7_9_solutions.json (4351 bytes)
+Saved: .../chapter7_9/outputs/lesson_7_9_metrics.csv
+Saved 2 plots to outputs/</pre>
+    </div>
+
+    <figure class="figure">
+      <img src="outputs/01_grid_search.png" alt="Bar chart top-10 hyperparameter combinations GridSearchCV 3-fold CV trên Gradient Boosting" width="1400" height="840">
+      <figcaption>
+        Output thật từ <code>generate_solutions.py</code> — top-10 tổ hợp
+        (n, lr, depth) theo mean 3-fold CV accuracy. Hai dòng đầu cùng
+        0.9067: (50, 0.1, 3) và (50, 0.2, 3); baseline (100, 0.1, 3) đứng
+        thứ ba với 0.904.
+      </figcaption>
+    </figure>
+
+    <figure class="figure">
+      <img src="outputs/02_early_stopping.png" alt="Line chart train và test accuracy theo n_estimators 10 đến 500 với best n=30" width="1120" height="672">
+      <figcaption>
+        Output thật — đường train (xanh) tăng dần tới 1.000, đường test
+        (cam) đạt đỉnh <strong>0.928 tại n=30</strong> rồi dao động quanh
+        0.904–0.92. Vạch đỏ đứt là best n theo test curve —
+        <em>chỉ mang tính pedagogical</em> (leakage), không phải quy trình
+        chọn n sạch.
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Đường cong n_estimators, bảng grid và subsample</h2>
+    <p class="intro prose">
+      Đây là trung tâm của bài. Biểu đồ vẽ <strong>đường train/test theo
+      n_estimators</strong> (lr=0.1, depth=3) từ JSON nhúng — trình duyệt
+      chỉ render, không <code>.fit()</code>. Ba marker nổi bật:
+      early-stop n=30, grid-best n=50, baseline n=100. Bảng bên dưới cũng
+      render từ cùng JSON.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ tương tác — hãy bật JavaScript trong trình duyệt.</p></noscript>
+        <svg id="curveSvg" viewBox="0 0 900 480" role="img" aria-label="Line chart train và test accuracy theo n_estimators từ 10 đến 500"></svg>
+      </div>
+
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-line" style="border-color:var(--c0)"></i>Train accuracy</span>
+        <span><i class="sw-line" style="border-color:var(--c1)"></i>Test accuracy</span>
+        <span><i class="sw-dot r"></i>Early-stop n=30 (test 0.928)</span>
+        <span><i class="sw-dot b"></i>Grid best n=50 (test 0.912)</span>
+        <span><i class="sw-dot o"></i>Baseline n=100 (test 0.904)</span>
+      </div>
+
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label>Hiển thị</label>
+            <span class="c-value mono" id="configLabel">curve · lr=0.1 · depth=3</span>
+          </div>
+          <div class="check-row">
+            <label><input type="checkbox" id="showTrain" checked> Đường train</label>
+            <label><input type="checkbox" id="showTest" checked> Đường test</label>
+            <label><input type="checkbox" id="showMarks" checked> Marker 3 mốc</label>
+            <label><input type="checkbox" id="showBaseline"> Vạch baseline test 0.904</label>
+          </div>
+          <p class="ctrl-note">
+            Hover (hoặc chạm) lên biểu đồ để đọc giá trị train/test tại gần
+            nhất. 50 điểm curve = 50 mô hình đã train sẵn với
+            <code>n_estimators = 10, 20, …, 500</code>, lr=0.1, depth=3 —
+            render từ <code>lesson_7_9_solutions.json</code>, không fit
+            trong browser.
+          </p>
+        </div>
+
+        <div class="readout">
+          <h3>Điểm đang đọc</h3>
+          <dl>
+            <dt>n_estimators</dt><dd id="roN">—</dd>
+            <dt>Train accuracy</dt><dd id="roTrain">—</dd>
+            <dt>Test accuracy</dt><dd id="roTest">—</dd>
+            <dt>Δ vs baseline</dt><dd id="roDelta">—</dd>
+            <dt>Vai trò</dt><dd id="roRole">—</dd>
+          </dl>
+          <p class="ctrl-note" style="margin-top:0">
+            Δ so với baseline test 0.904 (n=100). "Vai trò" ghi chú mốc
+            gần nhất: early-stop / grid-best / baseline / trong-đường-cong.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">So sánh 3 mốc — baseline vs tuned vs early-stop</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr>
+            <th>Mô hình</th>
+            <th>n</th>
+            <th>lr</th>
+            <th>depth</th>
+            <th>Train</th>
+            <th>Test</th>
+            <th>Ghi chú</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Baseline</td><td class="num">100</td><td class="num">0.1</td><td class="num">3</td>
+            <td class="num">0.9893</td><td class="num">0.904</td>
+            <td>Điểm n=100 trên curve</td>
+          </tr>
+          <tr class="hl">
+            <td><strong>GridSearch best</strong></td><td class="num">50</td><td class="num">0.1</td><td class="num">3</td>
+            <td class="num">0.968</td><td class="num"><span class="good">0.912</span></td>
+            <td>CV 0.9067 · = điểm n=50 trên curve</td>
+          </tr>
+          <tr>
+            <td>Early-stop (test curve)</td><td class="num">30</td><td class="num">0.1</td><td class="num">3</td>
+            <td class="num">0.9387</td><td class="num"><span class="good">0.928</span></td>
+            <td>⚠ leakage — chỉ pedagogical</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="tbl-cap">
+      Train của grid-best = train tại n=50 trên cùng đường cong (cùng lr,
+      depth) — 0.968. Mọi số trong bảng đều khớp JSON/output thật.
+    </p>
+
+    <h3 style="margin-top:26px">Top-10 tổ hợp GridSearchCV (3-fold CV)</h3>
+    <div class="tbl-wrap">
+      <table class="preds" id="gridTable">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>n_estimators</th>
+            <th>learning_rate</th>
+            <th>max_depth</th>
+            <th>Mean CV accuracy</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p class="tbl-cap">
+      Render từ <code>grid_search_top10</code> trong JSON. Hai dòng đầu
+      cùng 0.9067 — sklearn trả về theo thứ tự grid khi tie.
+    </p>
+
+    <h3 style="margin-top:26px">Đường cong n_estimators — các mốc chính</h3>
+    <div class="tbl-wrap">
+      <table class="preds" id="curveTable">
+        <thead>
+          <tr>
+            <th>n_estimators</th>
+            <th>Train</th>
+            <th>Test</th>
+            <th>Δ vs baseline</th>
+            <th>Mốc</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p class="tbl-cap">
+      Trích từ <code>n_estimators_curve</code> (50 điểm, step 10). Train
+      chạm 1.000 lần đầu tại n=130; test phần lớn ≥200 kẹt 0.904.
+    </p>
+
+    <h3 style="margin-top:26px">Subsample sweep (n=200, lr=0.1, depth=3)</h3>
+    <div class="tbl-wrap">
+      <table class="preds" id="subTable">
+        <thead>
+          <tr>
+            <th>subsample</th>
+            <th>Train acc</th>
+            <th>Test acc</th>
+            <th>Δ vs baseline</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p class="tbl-cap">
+      Render từ <code>subsample_sweep</code>. Train = 1.000 tất cả —
+      stochastic GB không hạ train fit ở cấu hình này; test chỉ lệch
+      ±1 mẫu so với baseline.
+    </p>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng — insight chính:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Tuned beat baseline nhưng khiêm tốn</strong>: grid best
+      test <strong>0.912</strong> vs baseline <strong>0.904</strong> —
+      +0.8 điểm ≈ 1 mẫu/125. Early-stop 0.928 lớn hơn nhưng
+      <strong>bị leakage</strong> khi chọn n theo test. Tuning chủ yếu
+      tránh cấu hình sai, không phải "phép màu".</li>
+      <li><strong>Nhiều tie ở đầu grid</strong>: hai tổ hợp 0.9067, bốn
+      tổ hợp 0.9013, ba tổ hợp 0.8987. Với 125 mẫu/fold × 3 fold, phân
+      giải CV quá thô để xếp hạng chặt — hãy coi "top cluster" hơn là
+      "vô địch tuyệt đối".</li>
+      <li><strong>Nhiều cây không tự động tốt hơn</strong>: n=50 (0.912)
+      > n=100 (0.904) ≈ n=200 (0.904). Train đã 1.000 từ n=130 — thêm
+      cây chỉ fit nhiễu. Đây là lý do early stopping / chọn n theo
+      validation.</li>
+      <li><strong>Curve chứa cả baseline lẫn grid-best</strong>: cùng
+      lr=0.1, depth=3 nên n=100 và n=50 trên curve trùng khớp số liệu
+      hai mô hình đó — sanity check nội bộ của script.</li>
+      <li><strong>subsample không "thắng" rõ ràng</strong>: 0.5/0.7/0.9 →
+      0.912, 0.8/1.0 → 0.904; train luôn 1.000. Khác biệt 1 mẫu —
+      kết quả trung thực là "không đủ bằng chứng", không phải chọn
+      subsample=0.5 rồi tuyên bố chiến thắng.</li>
+    </ul>
+    <p class="muted" style="font-size:0.8rem">
+      * Mọi số liệu tự chạy xác minh bằng scikit-learn trên máy này
+      (make_moons 500, noise 0.30, split 75/25 stratify, random_state=42).
+      Các giá trị thuộc dataset và split cụ thể của bài — không phải
+      accuracy đảm bảo trên dataset khác.
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Tune Gradient Boosting trong dự án thật</h2>
+    <p class="intro prose">
+      GridSearchCV và early stopping là công cụ chuẩn — nhưng cost, rò rỉ
+      test và noise phải được kiểm soát. Dưới đây là khi nào dùng, khi nào
+      không, tips và giới hạn.
+    </p>
+
+    <div class="cards four">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>1 · Khi nào dùng</div>
+        <p>Hyperparameter ít (3–5 nhánh) và dataset vừa — grid 18×3 fold
+        của bài chạy được trong giây. Dùng <strong>early stopping</strong>
+        (validation) khi chưa biết <code>n_estimators</code>; dùng
+        <strong>GridSearchCV</strong> khi muốn so có hệ thống
+        n × lr × depth. So baseline luôn — tuning vô nghĩa nếu baseline
+        đã bằng best.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>2 · Khi nào không / cẩn thận</div>
+        <p><strong>Không chọn tham số theo test</strong> (bài này cố ý
+        minh họa leakage ở early-stop). Không grid thô trên dữ liệu lớn
+        (|grid|×K×n_trees tốn vượt); đừng tin "vô địch" khi top-10 full
+        tie (0.9067 × 2, 0.9013 × 4). Không tune subsample 0.1% mỗi bước
+        trên 125 mẫu test.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>3 · Tips thực hành</div>
+        <p>Thứ tự hay gặp: (1) baseline n=100 lr=0.1 depth=3;
+        (2) early-stop n theo validation; (3) grid nhỏ quanh best;
+        (4) subsample 0.7–0.9 nếu nghi overfit; (5) lr ↔ n trade-off
+        (giảm lr, tăng n). <code>n_iter_no_change</code> +
+        <code>validation_fraction</code> làm early stop tự động trong
+        sklearn.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--danger)"></span>4 · Giới hạn</div>
+        <p>GB tune thủ công vẫn kém <code>HistGradientBoosting</code> +
+        early-stop tự nhiên ở dữ liệu lớn. Grid discrete — optimum có thể
+        nằm giữa các giá trị (random search / Bayesian hay hơn khi
+        dimensionality cao). Test 125 mẫu: ±1 mẫu = ±0.008 — mọi
+        "cải thiện" dưới ngưỡng này là noise.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Validation thay test như thế nào</h3>
+        <p class="muted" style="font-size:0.9rem">
+          Cách sạch: tách <code>Xtr → (X_fit, X_val)</code> (ví dụ 80/20),
+          vẽ curve trên <strong>X_val</strong>, chọn n*, refit trên toàn
+          Xtr với n*, rồi đo Xte <em>một lần</em>. Hoặc để
+          <code>GridSearchCV(cv=5)</code> lo phần chọn, chỉ dùng test ở
+          cuối cùng. Trang này giữ test-curve để <em>nhận ra</em> leakage,
+          không để bắt chước.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">GB vs Random Forest khi tune</h3>
+        <p class="muted" style="font-size:0.9rem">
+          RF thường ít hyperparameter nhạy hơn (n_estimators cao gần như
+          luôn ổn, chỉ max_features/depth đáng lo). GB nhạy cả n, lr, depth
+          — <strong>chi phí tuning cao hơn nhưng upside cũng rõ hơn</strong>
+          khi baseline đang under/over-fit. Bài 7.8 đã thấy GB mạnh; bài
+          này giữ đúng config tốt mà không overfit grid.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi chạy script — tiến độ lưu ngay trong trình
+      duyệt của bạn. Rồi thử trả lời 4 câu hỏi bên dưới bằng lời, không
+      chỉ nhớ công thức.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và chạy <code>pip install -r requirements.txt</code></label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy <code>generate_solutions.py</code> — khớp baseline 0.904, best CV 0.9067, n=30 → 0.928</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Giải thích vì sao (50, 0.1, 3) và (50, 0.2, 3) cùng CV 0.9067</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Mở HTML, hover curve — xác nhận n=100 trùng baseline, n=50 trùng grid best</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Tự giải thích data leakage khi chọn n theo test curve (cảnh báo 0.928)</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Đọc bảng subsample: vì sao train luôn 1.000 và không chọn "winner"?</label></li>
+    </ul>
+
+    <div class="qbox">
+      <p class="q">
+        <strong>Q1.</strong> GridSearchCV của bài (cv=3) tìm được best
+        params gì? Mean CV và test là bao nhiêu?
+      </p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <code>n_estimators=50</code>, <code>learning_rate=0.1</code>,
+        <code>max_depth=3</code> — mean CV <strong>0.9067</strong>,
+        test sau refit <strong>0.912</strong>. Nhớ: CV 0.9067 ≠ test
+        0.912; và hai tổ hợp đầu bảng (thêm lr=0.2) cùng 0.9067.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q">
+        <strong>Q2.</strong> Vì sao chọn <code>n_estimators=30</code> bằng
+        cách argmax trên <em>test</em> curve là data leakage? Quy trình
+        đúng nên làm gì?
+      </p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        Test set đã tham gia quyết định chọn n → test 0.928 bị
+        <strong>thiên vị</strong> (lần đo test không còn "mới"). Quy trình
+        đúng: chọn n theo <strong>validation</strong> (tách từ train, hoặc
+        CV), refit trên train với n*, rồi đo test <strong>một lần cuối</strong>.
+        Scikit-learn hỗ trợ <code>validation_fraction</code> +
+        <code>n_iter_no_change</code> cho early stopping hợp lệ.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q">
+        <strong>Q3.</strong> Baseline test 0.904, grid best 0.912, early-stop
+        0.928 — con số nào được dùng "làm sạch"? Vì sao?
+      </p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>0.912</strong> (grid best) là test sạch: hyperparameter
+        chọn bằng CV trên train, test chỉ chạm một lần. <strong>0.928</strong>
+        chọn n theo test → leakage, chỉ dùng để minh họa đường cong.
+        <strong>0.904</strong> là baseline trung thực nhưng là cấu hình
+        mặc định, không phải "tuned". Cải thiện thật của tuning ≈
+        <strong>+0.8 điểm</strong>, không phải +2.4.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q">
+        <strong>Q4.</strong> Subsample sweep cho train=1.000 tất cả và test
+        0.904–0.912. Kết luận đúng là gì?
+      </p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Train 1.000 nghĩa là n=200 cây depth=3 vẫn khớp train mọi subsample
+        — stochasticity không hạ train fit ở đây. Test chỉ lệch
+        <strong>±1 mẫu/125</strong> (0.008) giữa các subsample —
+        <strong>noise, không đủ bằng chứng</strong> để chọn "subsample
+        tốt nhất". Kết luận trung thực: subsample không hỏng, cũng không
+        chứng minh thắng trên dataset này; cần repeated CV / dữ liệu lớn
+        hơn để phán.
+      </div>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> sửa <code>generate_solutions.py</code>
+        để chọn n_estimators <em>sạch</em>: tách <code>validation_fraction=0.2</code>
+        từ train (hoặc <code>train_test_split</code> thủ công), vẽ curve
+        theo <strong>validation</strong> thay test, chọn n* = argmax val,
+        refit <code>GradientBoostingClassifier(n_estimators=n*)</code> trên
+        toàn train, rồi so test một lần với baseline 0.904 và với n*=30
+        (bản leakage). Viết 3 câu: n* khác 30 bao nhiêu, test mới là bao,
+        vì sao con số này đáng tin hơn 0.928.
+      </p>
+    </div>
+
+    
+<h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+<p class="intro prose" style="margin-bottom:0">Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so hướng dẫn. Đây là cách một senior engineer học khi đọc paper.</p>
+<div class="socratic">
+  <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao Gradient Boosting — đã mạnh từ bài 7.8 — vẫn cần một quy trình tuning có kỷ luật thay vì yên tâm với default n_estimators=100?</summary>
+    <div class="soc-a"><strong>Cấu hình sai tạo ra sai lệch thật</strong>: baseline (100, 0.1, 3) chỉ test 0.904, grid best (50, 0.1, 3) đạt 0.912, và từ n≥130 train đã kẹt 1.000 trong khi test quanh 0.904 — thêm cây chỉ fit nhiễu. Không có quy trình, bạn không phân biệt được underfit, overfit hay chỉ là noise của 125 mẫu test.</div>
+  </details>
+  <details class="soc"><summary><span class="soc-tier">What</span>Trên make_moons 500 mẫu, đầu bảng grid search đầy tie — vậy "best params" thực sự nghĩa là gì và nên đọc top-10 ra sao?</summary>
+    <div class="soc-a">(50, 0.1, 3) và (50, 0.2, 3) cùng CV <strong>0.9067</strong>, rồi bốn tổ hợp 0.9013 và ba 0.8987 — mỗi fold chỉ ~125 mẫu nên phân giải CV quá thô. "Best" ở đây là <strong>thứ tự grid khi tie</strong>, không phải 0.1 tuyệt đối hơn 0.2; hãy coi đó là top cluster và chỉ chạm test một lần sau refit (0.912).</div>
+  </details>
+  <details class="soc"><summary><span class="soc-tier">How</span>Quy trình chọn n_estimators "sạch" từ đường cong sẽ đi từng bước thế nào, với cấu trúc split 75/25 stratify seed 42 của bài?</summary>
+    <div class="soc-a">Tách <code>Xtr</code> thành fit/validation (ví dụ <code>validation_fraction=0.2</code>), vẽ curve n=10..500 trên validation, chọn n* = argmax validation, refit <code>GradientBoostingClassifier(n_estimators=n*)</code> trên toàn Xtr, rồi đo Xte đúng một lần. sklearn hỗ trợ tự động bằng <code>n_iter_no_change</code> + <code>validation_fraction</code>; bài này cố ý argmax trên <em>test</em> curve nên mới có cảnh báo 0.928 bị leakage.</div>
+  </details>
+  <details class="soc"><summary><span class="soc-tier">What if</span>Nếu giữ n=50, depth=3 nhưng đẩy learning_rate từ 0.1 lên 0.2, CV score có thể ra sao — và điều đó liên quan thế nào tới tie 0.9067?</summary>
+    <div class="soc-a">Chính xác là đã xảy ra: (50, 0.2, 3) cũng CV <strong>0.9067</strong> như (50, 0.1, 3), nên "best" chỉ là thứ tự grid. ν lớn làm bước boosting to hơn — cần ít cây hơn nhưng noisy hơn — và với fold ~125 mẫu, dataset không đủ độ phân giải để tách hai lựa chọn này.</div>
+  </details>
+  <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Trade-off giữa learning_rate và n_estimators hiện thực cụ thể ở những dòng nào trong top-10 grid của bài?</summary>
+    <div class="soc-a">ν=0.1 + n=50 đạt 0.9067, còn ν=0.05 phải n=100/200 mới được 0.9013 — <strong>lr nhỏ hơn cần nhiều cây hơn</strong>. Trên curve cùng lr=0.1: n=50 → test 0.912 beat n=100 → 0.904; chi phí tune là 18 tổ hợp × 3 fold = <strong>54 lần fit</strong>.</div>
+  </details>
+  <details class="soc"><summary><span class="soc-tier">Failure</span>Bài có hai "kết quả" trông hấp dẫn nhưng sai methodology — đó là gì, và con số nào bị thiên vị?</summary>
+    <div class="soc-a">(1) Chọn n=30 bằng argmax trên <em>test</em> curve → test 0.928 bị <strong>data leakage</strong>, chỉ mang tính pedagogical; (2) "subsample thắng" 0.5/0.7/0.9 → 0.912 vs 0.8/1.0 → 0.904 chỉ lệch <strong>±1 mẫu/125</strong> trong khi train luôn 1.000 — đó là noise, không phải bằng chứng cải thiện.</div>
+  </details>
+  <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao tự kiểm chứng các claim 0.904 / 0.9067 / 0.912 / 0.928 thay vì chỉ tin trang HTML?</summary>
+    <div class="soc-a">Chạy <code>python generate_solutions.py</code> trong thư mục bài: output phải khớp baseline test 0.904, Best CV 0.9067, test 0.9120, early-stop n=30 → 0.9280 và 5 dòng subsample. Rồi mở lab, hover curve: <strong>n=100 trùng baseline, n=50 trùng grid best</strong> (cùng lr=0.1, depth=3) — sanity check giữa script, JSON nhúng và biểu đồ.</div>
+  </details>
+  <details class="soc"><summary><span class="soc-tier">Connection</span>Bài 7.9 nối với những bài nào trong chương 7, và mỗi bài đóng góp gì cho bức tranh này?</summary>
+    <div class="soc-a"><strong>Bài 7.8</strong> đưa đến GradientBoostingClassifier — 7.9 chỉ tune n, lr, depth cho đúng config đó; <strong>bài 7.2</strong> (bagging) giải thích vì sao <code>subsample &lt; 1</code> trong stochastic GB tạo randomness qui hoạch ensemble như bagging; <strong>bài 7.5</strong> (Random Forest) là đối thủ nhạy hyperparameter hơn — phần Engineering so sánh trực tiếp chi phí tune GB vs RF.</div>
+  </details>
+  <details class="soc"><summary><span class="soc-tier">Application</span>Ở production với dữ liệu tabular hàng triệu dòng, bạn sẽ thay pipeline baseline → grid → early-stop của bài này bằng quy trình nào?</summary>
+    <div class="soc-a">Giữ tinh thần nhưng làm sạch: early stop bằng <code>n_iter_no_change</code> + <code>validation_fraction</code> trên validation, grid nhỏ quanh best bằng <code>GridSearchCV(cv=3)</code> chỉ trên train/val, hold-out test đo đúng một lần cuối. Data lớn → <code>HistGradientBoostingClassifier</code> (mục Giới hạn) và random/Bayesian search thay grid thô; chỉ thêm subsample 0.7–0.9 khi nghi overfit.</div>
+  </details>
+</div>
+    <div class="v2-box v2-exercises">
+      <h4>📝 Bài tập vận dụng (§12 C–G)</h4>
+      <ul>
+        <li><strong>C. Numerical:</strong> Test set 125 mẫu. Baseline 0.904 = 113 mẫu đúng; grid best 0.912 = 114 mẫu đúng. Tính chênh lệch (mẫu và điểm phần trăm). Với 375 mẫu train, tại n=130 train accuracy chạm 1.000 — ensemble đã khớp bao nhiêu mẫu train?</li>
+        <li><strong>D. Coding:</strong> Viết đoạn Python tái tạo grid của bài — <code>n_estimators ∈ {50,100,200}</code>, <code>learning_rate ∈ {0.05,0.1,0.2}</code>, <code>max_depth ∈ {2,3}</code>, <code>cv=3</code> — rồi in <code>best_params_</code> và <code>best_score_</code>; kỳ vọng khớp (50, 0.1, 3) với CV 0.9067.</li>
+        <li><strong>E. Debugging:</strong> Đồng nghiệp viết <code>best_n = n_list[int(np.argmax(test_scores))]</code> rồi báo "mô hình tốt nhất test=0.928". Tìm lỗi methodology và sửa: tách <code>validation_fraction=0.2</code> từ Xtr, chọn n theo validation curve, refit trên toàn Xtr, rồi đo Xte đúng một lần.</li>
+        <li><strong>F. Real-world:</strong> Dự án churn 1 triệu dòng tabular: so sánh pipeline baseline → grid 18×3 fold của bài với <code>HistGradientBoostingClassifier</code> + <code>n_iter_no_change</code>. Nêu chi phí ước tính, tín hiệu nào early stop nên theo dõi, và vì sao ngưỡng noise ±0.008 của bài 125 mẫu không còn phù hợp khi test set lớn hơn.</li>
+        <li><strong>G. Teach-back:</strong> Giải thích lại cho một người bạn — 3 trọng tâm: (1) vì sao 0.928 không phải test sạch, (2) vì sao n=50 beat n=100 dù cùng lr=0.1, depth=3, (3) vì sao subsample sweep không chọn được "winner" khi train luôn 1.000.</li>
+      </ul>
+    </div>
+
+    <div class="v2-box v2-mastery">
+      <h4>🎯 Mức độ thành thạo L0–L4 (§17)</h4>
+      <label><input type="checkbox"> <span><strong>L0 Unfamiliar</strong> — Chưa phân biệt được GridSearchCV, early stopping và subsample trong bài 7.9.</span></label>
+      <label><input type="checkbox"> <span><strong>L1 Recognition</strong> — Nhận diện được best (50, 0.1, 3), CV 0.9067 và ba mốc test 0.904 / 0.912 / 0.928.</span></label>
+      <label><input type="checkbox"> <span><strong>L2 Understanding</strong> — Giải thích được vì sao chọn n theo test curve là data leakage và vì sao top-10 grid đầy tie.</span></label>
+      <label><input type="checkbox"> <span><strong>L3 Application</strong> — Tự chạy generate_solutions.py, sửa script chọn n theo validation và đối số với baseline 0.904.</span></label>
+      <label><input type="checkbox"> <span><strong>L4 Transfer</strong> — Thiết kế pipeline tune cho dữ liệu tabular lớn (grid/random/Bayesian, HistGB) và tự debug khi test lệch CV.</span></label>
+    </div>
+
+    <div class="v2-box v2-reflect">
+      <h4>🪞 Tự phản tư (§16.10)</h4>
+      <ol>
+        <li>Điều gì tôi hiểu rõ nhất về GridSearchCV, early stopping và subsample của bài này?</li>
+        <li>Điều nào còn mơ hồ — tôi chỉ nhớ con số (0.9067, 0.912, 0.928) chứ chưa giải thích được cơ chế đằng sau?</li>
+        <li>Sai lầm nào tôi vừa mắc (ví dụ chọn tham số theo test, đọc tie thành "vô địch tuyệt đối") và lần sau tôi sẽ tiếp cận khác thế nào?</li>
+      </ol>
+    </div>
+
+<h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>GridSearchCV</strong> — 18 tổ hợp × 3 fold = 54 fit; best (50, 0.1, 3) CV 0.9067, test 0.912 &gt; baseline 0.904; top-10 nhiều tie.</li>
+      <li><strong>Early stopping</strong> — curve test đỉnh n=30 → 0.928 nhưng <em>chọn n theo test = leakage</em>; thực tế chọn theo validation rồi test một lần.</li>
+      <li><strong>Nhiều cây không tốt hơn</strong> — n≥130 train=1.000, test kẹt ~0.904; n=50 beat n=100. Learning rate ↔ n_estimators là cặp trade-off.</li>
+      <li><strong>subsample</strong> — stochastic GB; train luôn 1.000, test ±1 mẫu → không đủ bằng chứng "winner". Mọi số tự chạy sklearn xác minh.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>GridSearchCV</dt><dd>Quét toàn bộ tổ hợp hyperparameter, chọn theo mean CV score, refit best trên train.</dd></div>
+      <div><dt>early stopping</dt><dd>Dừng thêm cây khi validation ngừng cải thiện — cách chuẩn chọn n_estimators.</dd></div>
+      <div><dt>data leakage</dt><dd>Thông tin test rò vào quyết định mô hình → test score bị thiên vị (ví dụ chọn n theo test curve).</dd></div>
+      <div><dt>learning_rate</dt><dd>ν shrinkage — đóng góp mỗi cây; nhỏ hơn thường cần nhiều cây hơn, hay generalize tốt hơn.</dd></div>
+      <div><dt>subsample</dt><dd>Tỉ lệ mẫu ngẫu nhiên mỗi cây (stochastic GB); =1.0 là full GB.</dd></div>
+      <div><dt>shrinkage</dt><dd>Thu nhỏ step của boosting — regularization cổ điển song song với learning rate.</dd></div>
+      <div><dt>hold-out</dt><dd>Train/test split 75/25 stratify seed 42 — test chỉ chạm sau khi chọn tham số.</dd></div>
+      <div><dt>tie</dt><dd>Nhiều tổ hợp cùng CV score — dataset nhỏ phân giải thô, coi top cluster thay vì số 1 đơn lẻ.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 7 · Lesson 7.9 — Gradient Boosting Tuning</span>
+    <span class="mono">make_moons 500 · split 75/25 stratify seed 42 · GridSearchCV cv=3 · early-stop leakage có chủ đích</span>
+  </div>
+</footer>
+
+<script type="application/json" id="lesson-data">{"meta": {"dataset": "make_moons(n_samples=500, noise=0.30, random_state=42)", "split": "75/25 stratify, random_state=42", "n_samples": 500, "baseline_train": 0.9893, "baseline_test": 0.904, "best_cv_params": {"learning_rate": 0.1, "max_depth": 3, "n_estimators": 50}, "best_cv_score": 0.9067, "best_test_score": 0.912, "early_stopping_best_n": 30, "early_stopping_best_test": 0.928}, "grid_search_top10": [{"params": {"n_estimators": 50, "learning_rate": 0.1, "max_depth": 3}, "mean_test_score": 0.9067}, {"params": {"n_estimators": 50, "learning_rate": 0.2, "max_depth": 3}, "mean_test_score": 0.9067}, {"params": {"n_estimators": 100, "learning_rate": 0.1, "max_depth": 3}, "mean_test_score": 0.904}, {"params": {"n_estimators": 100, "learning_rate": 0.05, "max_depth": 3}, "mean_test_score": 0.9013}, {"params": {"n_estimators": 200, "learning_rate": 0.05, "max_depth": 3}, "mean_test_score": 0.9013}, {"params": {"n_estimators": 200, "learning_rate": 0.1, "max_depth": 2}, "mean_test_score": 0.9013}, {"params": {"n_estimators": 100, "learning_rate": 0.2, "max_depth": 3}, "mean_test_score": 0.9013}, {"params": {"n_estimators": 200, "learning_rate": 0.05, "max_depth": 2}, "mean_test_score": 0.8987}, {"params": {"n_estimators": 200, "learning_rate": 0.1, "max_depth": 3}, "mean_test_score": 0.8987}, {"params": {"n_estimators": 50, "learning_rate": 0.2, "max_depth": 2}, "mean_test_score": 0.8987}], "n_estimators_curve": [{"n_estimators": 10, "train": 0.904, "test": 0.896}, {"n_estimators": 20, "train": 0.92, "test": 0.896}, {"n_estimators": 30, "train": 0.9387, "test": 0.928}, {"n_estimators": 40, "train": 0.9387, "test": 0.928}, {"n_estimators": 50, "train": 0.968, "test": 0.912}, {"n_estimators": 60, "train": 0.9707, "test": 0.904}, {"n_estimators": 70, "train": 0.976, "test": 0.904}, {"n_estimators": 80, "train": 0.976, "test": 0.904}, {"n_estimators": 90, "train": 0.984, "test": 0.912}, {"n_estimators": 100, "train": 0.9893, "test": 0.904}, {"n_estimators": 110, "train": 0.992, "test": 0.912}, {"n_estimators": 120, "train": 0.9973, "test": 0.912}, {"n_estimators": 130, "train": 1.0, "test": 0.912}, {"n_estimators": 140, "train": 1.0, "test": 0.92}, {"n_estimators": 150, "train": 1.0, "test": 0.92}, {"n_estimators": 160, "train": 1.0, "test": 0.912}, {"n_estimators": 170, "train": 1.0, "test": 0.92}, {"n_estimators": 180, "train": 1.0, "test": 0.92}, {"n_estimators": 190, "train": 1.0, "test": 0.912}, {"n_estimators": 200, "train": 1.0, "test": 0.904}, {"n_estimators": 210, "train": 1.0, "test": 0.904}, {"n_estimators": 220, "train": 1.0, "test": 0.904}, {"n_estimators": 230, "train": 1.0, "test": 0.904}, {"n_estimators": 240, "train": 1.0, "test": 0.912}, {"n_estimators": 250, "train": 1.0, "test": 0.904}, {"n_estimators": 260, "train": 1.0, "test": 0.904}, {"n_estimators": 270, "train": 1.0, "test": 0.904}, {"n_estimators": 280, "train": 1.0, "test": 0.904}, {"n_estimators": 290, "train": 1.0, "test": 0.904}, {"n_estimators": 300, "train": 1.0, "test": 0.904}, {"n_estimators": 310, "train": 1.0, "test": 0.904}, {"n_estimators": 320, "train": 1.0, "test": 0.904}, {"n_estimators": 330, "train": 1.0, "test": 0.904}, {"n_estimators": 340, "train": 1.0, "test": 0.904}, {"n_estimators": 350, "train": 1.0, "test": 0.904}, {"n_estimators": 360, "train": 1.0, "test": 0.904}, {"n_estimators": 370, "train": 1.0, "test": 0.904}, {"n_estimators": 380, "train": 1.0, "test": 0.904}, {"n_estimators": 390, "train": 1.0, "test": 0.904}, {"n_estimators": 400, "train": 1.0, "test": 0.904}, {"n_estimators": 410, "train": 1.0, "test": 0.904}, {"n_estimators": 420, "train": 1.0, "test": 0.904}, {"n_estimators": 430, "train": 1.0, "test": 0.904}, {"n_estimators": 440, "train": 1.0, "test": 0.904}, {"n_estimators": 450, "train": 1.0, "test": 0.904}, {"n_estimators": 460, "train": 1.0, "test": 0.904}, {"n_estimators": 470, "train": 1.0, "test": 0.904}, {"n_estimators": 480, "train": 1.0, "test": 0.904}, {"n_estimators": 490, "train": 1.0, "test": 0.904}, {"n_estimators": 500, "train": 1.0, "test": 0.904}], "subsample_sweep": [{"subsample": 0.5, "train_acc": 1.0, "test_acc": 0.912}, {"subsample": 0.7, "train_acc": 1.0, "test_acc": 0.912}, {"subsample": 0.8, "train_acc": 1.0, "test_acc": 0.904}, {"subsample": 0.9, "train_acc": 1.0, "test_acc": 0.912}, {"subsample": 1.0, "train_acc": 1.0, "test_acc": 0.904}]}</script>
+<script>
+"use strict";
+/* Nếu JS gặp lỗi, hiển thị ngay trong ô biểu đồ thay vì để ô trống câm. */
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab: curve n_estimators + bảng grid/subsample — render từ JSON, không .fit() ══ */
+(() => {
+  /* ── Nạp JSON nhúng (guard nếu thiếu / sai cấu trúc) ── */
+  let data;
+  try {
+    const el = document.getElementById("lesson-data");
+    if (!el) throw new Error("thiếu thẻ script#lesson-data");
+    data = JSON.parse(el.textContent);
+    if (!data || !data.meta || !data.n_estimators_curve || !data.grid_search_top10 || !data.subsample_sweep) {
+      throw new Error("lesson-data rỗng hoặc sai cấu trúc");
+    }
+  } catch (err) {
+    const box = document.querySelector(".lab-plot");
+    if (box) {
+      const p = document.createElement("p");
+      p.className = "js-error";
+      p.textContent = "Không nạp được JSON nhúng: " + err.message;
+      box.insertBefore(p, box.firstChild);
+    }
+    return;
+  }
+
+  const svg = document.getElementById("curveSvg");
+  const roN = document.getElementById("roN");
+  const roTrain = document.getElementById("roTrain");
+  const roTest = document.getElementById("roTest");
+  const roDelta = document.getElementById("roDelta");
+  const roRole = document.getElementById("roRole");
+  const configLabel = document.getElementById("configLabel");
+  const showTrain = document.getElementById("showTrain");
+  const showTest = document.getElementById("showTest");
+  const showMarks = document.getElementById("showMarks");
+  const showBaseline = document.getElementById("showBaseline");
+
+  const curve = data.n_estimators_curve;
+  const meta = data.meta;
+  const baselineTest = meta.baseline_test;
+  const bestN = meta.early_stopping_best_n;
+  const bestTest = meta.early_stopping_best_test;
+  const gridN = meta.best_cv_params.n_estimators;
+  const gridTest = meta.best_test_score;
+
+  const W = 900, H = 480;
+  const margin = { l: 62, r: 24, t: 22, b: 52 };
+  const plotW = W - margin.l - margin.r;
+  const plotH = H - margin.t - margin.b;
+
+  const nMin = curve[0].n_estimators;
+  const nMax = curve[curve.length - 1].n_estimators;
+  /* y domain cố định như matplotlib: 0.70 – 1.02 */
+  const yMin = 0.70, yMax = 1.02;
+
+  const sx = n => margin.l + (n - nMin) / (nMax - nMin) * plotW;
+  const sy = v => margin.t + (yMax - v) / (yMax - yMin) * plotH;
+
+  let hoverIdx = -1;
+  let drawKey = "";
+
+  function theme() {
+    const cs = getComputedStyle(document.documentElement);
+    const g = n => (cs.getPropertyValue(n) || "").trim();
+    return {
+      c0: g("--c0") || "#1f77b4",
+      c1: g("--c1") || "#ff7f0e",
+      c0ink: g("--c0-ink") || g("--c0") || "#1f77b4",
+      c1ink: g("--c1-ink") || g("--c1") || "#ff7f0e",
+      danger: g("--danger") || "#d62728",
+      muted: g("--muted") || "#5d6675",
+      line: g("--line") || "#dfe4ec",
+      sv: g("--sv") || "#101318",
+      surface: g("--surface") || "#ffffff",
+      fg: g("--fg") || "#151922"
+    };
+  }
+  function rgba(hex, a) {
+    let h = String(hex).trim().replace("#", "");
+    if (h.length === 3) h = h.split("").map(c => c + c).join("");
+    const n = parseInt(h, 16);
+    if (isNaN(n)) return "rgba(0,0,0," + a + ")";
+    return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")";
+  }
+  const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+  function roleOf(n) {
+    if (n === bestN) return "early-stop ⚠";
+    if (n === gridN) return "grid-best";
+    if (n === Math.round(meta.baseline_train * 1000) / 10 && n === 100) return "baseline";
+    if (n === 100) return "baseline";
+    return "trong đường cong";
+  }
+
+  function findNearest(mx, my) {
+    /* mx, my là tọa độ trong không gian SVG */
+    let best = -1, bestD = Infinity;
+    for (let i = 0; i < curve.length; i++) {
+      const dx = sx(curve[i].n_estimators) - mx;
+      const dy = sy(curve[i].test) - my;
+      const dd = dx * dx + dy * dy;
+      if (dd < bestD) { bestD = dd; best = i; }
+    }
+    /* ưu tiên điểm test gần trỏ theo khoảng cách tổng hợp cả train */
+    let best2 = -1, bestD2 = Infinity;
+    for (let i = 0; i < curve.length; i++) {
+      const dx = sx(curve[i].n_estimators) - mx;
+      const dy = Math.min(Math.abs(sy(curve[i].test) - my), Math.abs(sy(curve[i].train) - my));
+      const dd = dx * dx + dy * dy;
+      if (dd < bestD2) { bestD2 = dd; best2 = i; }
+    }
+    return bestD2 < 90 * 90 ? best2 : best;
+  }
+
+  function renderChart() {
+    const t = theme();
+    const key = [t.c0, t.c1, t.danger, t.muted, t.line, t.sv, t.surface, t.fg,
+      showTrain.checked, showTest.checked, showMarks.checked, showBaseline.checked].join("|");
+    if (key === drawKey) { updateReadout(); return; }
+    drawKey = key;
+
+    let out = "";
+    out += '<rect x="0" y="0" width="' + W + '" height="' + H + '" fill="' + t.surface + '"/>';
+
+    /* grid + ticks */
+    out += '<g font-family="JetBrains Mono, monospace" font-size="11" fill="' + t.muted + '">';
+    for (let v = 0.70; v <= 1.001; v += 0.05) {
+      const y = sy(v);
+      out += '<line x1="' + margin.l + '" y1="' + y + '" x2="' + (W - margin.r) + '" y2="' + y +
+        '" stroke="' + t.line + '" stroke-width="1"/>';
+      out += '<text x="' + (margin.l - 8) + '" y="' + (y + 4) + '" text-anchor="end">' + v.toFixed(2) + '</text>';
+    }
+    for (let n = 100; n <= 500; n += 100) {
+      const x = sx(n);
+      out += '<line x1="' + x + '" y1="' + margin.t + '" x2="' + x + '" y2="' + (H - margin.b) +
+        '" stroke="' + t.line + '" stroke-width="1"/>';
+      out += '<text x="' + x + '" y="' + (H - margin.b + 18) + '" text-anchor="middle">' + n + '</text>';
+    }
+    /* 10, 30, 50 nhãn thêm */
+    for (const n of [10, 30, 50]) {
+      const x = sx(n);
+      out += '<text x="' + x + '" y="' + (H - margin.b + 18) + '" text-anchor="middle">' + n + '</text>';
+    }
+    out += '</g>';
+
+    /* axis labels */
+    out += '<text x="' + (margin.l + plotW / 2) + '" y="' + (H - 10) +
+      '" text-anchor="middle" font-family="Be Vietnam Pro, sans-serif" font-size="13" fill="' + t.fg +
+      '">n_estimators</text>';
+    out += '<text x="16" y="' + (margin.t + plotH / 2) +
+      '" text-anchor="middle" font-family="Be Vietnam Pro, sans-serif" font-size="13" fill="' + t.fg +
+      '" transform="rotate(-90 16 ' + (margin.t + plotH / 2) + ')">accuracy</text>';
+
+    /* baseline reference line */
+    if (showBaseline.checked) {
+      const y = sy(baselineTest);
+      out += '<line x1="' + margin.l + '" y1="' + y + '" x2="' + (W - margin.r) + '" y2="' + y +
+        '" stroke="' + t.muted + '" stroke-width="1.2" stroke-dasharray="4 4"/>';
+      out += '<text x="' + (W - margin.r - 4) + '" y="' + (y - 6) +
+        '" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="10.5" fill="' + t.muted +
+        '">baseline 0.904</text>';
+    }
+
+    /* series paths */
+    const pathOf = field => curve.map((p, i) =>
+      (i === 0 ? "M" : "L") + sx(p.n_estimators).toFixed(2) + " " + sy(p[field]).toFixed(2)).join(" ");
+
+    if (showTrain.checked) {
+      out += '<path d="' + pathOf("train") + '" fill="none" stroke="' + t.c0 +
+        '" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>';
+    }
+    if (showTest.checked) {
+      out += '<path d="' + pathOf("test") + '" fill="none" stroke="' + t.c1 +
+        '" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>';
+    }
+
+    /* markers: early-stop / grid-best / baseline */
+    if (showMarks.checked) {
+      const marks = [
+        { n: bestN, color: t.danger, label: "n=" + bestN + " → " + bestTest.toFixed(3) },
+        { n: gridN, color: t.c0, label: "n=" + gridN + " → " + gridTest.toFixed(3) },
+        { n: 100, color: t.c1, label: "n=100 → " + baselineTest.toFixed(3) }
+      ];
+      for (const m of marks) {
+        const pt = curve.find(p => p.n_estimators === m.n);
+        if (!pt) continue;
+        const x = sx(m.n), y = sy(pt.test);
+        out += '<line x1="' + x + '" y1="' + margin.t + '" x2="' + x + '" y2="' + (H - margin.b) +
+          '" stroke="' + m.color + '" stroke-width="1.4" stroke-dasharray="5 4" opacity="0.85"/>';
+        out += '<circle cx="' + x + '" cy="' + y + '" r="6.5" fill="' + m.color +
+          '" stroke="' + t.surface + '" stroke-width="2"/>';
+        const anchor = m.n <= 50 ? "start" : (m.n >= 400 ? "end" : "middle");
+        const lx = m.n <= 50 ? x + 8 : (m.n >= 400 ? x - 8 : x);
+        const ly = y - 14;
+        out += '<text x="' + lx + '" y="' + ly + '" text-anchor="' + anchor +
+          '" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="' + m.color + '">' +
+          esc(m.label) + '</text>';
+      }
+    }
+
+    /* hover point */
+    if (hoverIdx >= 0 && curve[hoverIdx]) {
+      const p = curve[hoverIdx];
+      const x = sx(p.n_estimators);
+      out += '<line x1="' + x + '" y1="' + margin.t + '" x2="' + x + '" y2="' + (H - margin.b) +
+        '" stroke="' + t.sv + '" stroke-width="1.2" opacity="0.55"/>';
+      if (showTrain.checked) {
+        out += '<circle cx="' + x + '" cy="' + sy(p.train) + '" r="4.5" fill="' + t.c0 +
+          '" stroke="' + t.surface + '" stroke-width="1.6"/>';
+      }
+      if (showTest.checked) {
+        out += '<circle cx="' + x + '" cy="' + sy(p.test) + '" r="5.5" fill="' + t.c1 +
+          '" stroke="' + t.surface + '" stroke-width="1.8"/>';
+      }
+    }
+
+    /* hit area */
+    out += '<rect id="hitRect" x="' + margin.l + '" y="' + margin.t + '" width="' + plotW +
+      '" height="' + plotH + '" fill="transparent" style="cursor:crosshair"/>';
+
+    svg.innerHTML = out;
+    updateReadout();
+  }
+
+  function updateReadout() {
+    if (hoverIdx < 0 || !curve[hoverIdx]) {
+      /* mặc định: điểm early-stop */
+      hoverIdx = curve.findIndex(p => p.n_estimators === bestN);
+      if (hoverIdx < 0) hoverIdx = 0;
+    }
+    const p = curve[hoverIdx];
+    const delta = p.test - baselineTest;
+    roN.textContent = String(p.n_estimators);
+    roTrain.textContent = p.train.toFixed(4);
+    roTest.textContent = p.test.toFixed(4);
+    roDelta.textContent = (delta >= 0 ? "+" : "") + delta.toFixed(4);
+    roDelta.className = delta > 0 ? "good" : (delta < 0 ? "bad" : "");
+    roRole.textContent = roleOf(p.n_estimators);
+    configLabel.textContent = "n=" + p.n_estimators + " · lr=0.1 · depth=3";
+  }
+
+  function svgPoint(ev) {
+    const rect = svg.getBoundingClientRect();
+    const cx = (ev.touches ? ev.touches[0].clientX : ev.clientX);
+    const cy = (ev.touches ? ev.touches[0].clientY : ev.clientY);
+    const mx = (cx - rect.left) * (W / rect.width);
+    const my = (cy - rect.top) * (H / rect.height);
+    return { mx, my };
+  }
+  function onHover(ev) {
+    const { mx, my } = svgPoint(ev);
+    const idx = findNearest(mx, my);
+    if (idx >= 0 && idx !== hoverIdx) {
+      hoverIdx = idx;
+      drawKey = ""; /* force redraw để vẽ hover marker */
+      renderChart();
+    }
+  }
+  svg.addEventListener("mousemove", onHover);
+  svg.addEventListener("touchstart", onHover, { passive: true });
+  svg.addEventListener("touchmove", onHover, { passive: true });
+  svg.addEventListener("mouseleave", () => {
+    hoverIdx = curve.findIndex(p => p.n_estimators === bestN);
+    drawKey = "";
+    renderChart();
+  });
+
+  for (const cb of [showTrain, showTest, showMarks, showBaseline]) {
+    cb.addEventListener("change", () => { drawKey = ""; renderChart(); });
+  }
+
+  /* ── Bảng top-10 grid ── */
+  (function fillGridTable() {
+    const tb = document.querySelector("#gridTable tbody");
+    if (!tb) return;
+    const bestP = meta.best_cv_params;
+    data.grid_search_top10.forEach((row, i) => {
+      const p = row.params;
+      const isBest = p.n_estimators === bestP.n_estimators &&
+        p.learning_rate === bestP.learning_rate && p.max_depth === bestP.max_depth;
+      const tr = document.createElement("tr");
+      if (isBest) tr.className = "hl";
+      tr.innerHTML =
+        "<td class='num'>" + (i + 1) + "</td>" +
+        "<td class='num'>" + p.n_estimators + "</td>" +
+        "<td class='num'>" + p.learning_rate + "</td>" +
+        "<td class='num'>" + p.max_depth + "</td>" +
+        "<td class='num'>" + (isBest
+          ? "<span class='good'>" + row.mean_test_score.toFixed(4) + "</span>"
+          : row.mean_test_score.toFixed(4)) + "</td>";
+      tb.appendChild(tr);
+    });
+  })();
+
+  /* ── Bảng curve: mốc chính ── */
+  (function fillCurveTable() {
+    const tb = document.querySelector("#curveTable tbody");
+    if (!tb) return;
+    const wanted = [10, 30, 50, 100, 130, 200, 500];
+    for (const n of wanted) {
+      const p = curve.find(r => r.n_estimators === n);
+      if (!p) continue;
+      const delta = p.test - baselineTest;
+      let mốc = "—";
+      if (n === bestN) mốc = "early-stop (leakage)";
+      else if (n === gridN) mốc = "grid-best";
+      else if (n === 100) mốc = "baseline";
+      else if (p.train >= 1) mốc = "train = 1.000";
+      const tr = document.createElement("tr");
+      if (n === bestN || n === gridN) tr.className = "hl";
+      tr.innerHTML =
+        "<td class='num'>" + n + "</td>" +
+        "<td class='num'>" + p.train.toFixed(4) + "</td>" +
+        "<td class='num'>" + (p.test >= 0.92
+          ? "<span class='good'>" + p.test.toFixed(4) + "</span>"
+          : p.test.toFixed(4)) + "</td>" +
+        "<td class='num'>" + (delta >= 0 ? "+" : "") + delta.toFixed(4) + "</td>" +
+        "<td>" + mốc + "</td>";
+      tb.appendChild(tr);
+    }
+  })();
+
+  /* ── Bảng subsample ── */
+  (function fillSubTable() {
+    const tb = document.querySelector("#subTable tbody");
+    if (!tb) return;
+    data.subsample_sweep.forEach(row => {
+      const delta = row.test_acc - baselineTest;
+      const tr = document.createElement("tr");
+      if (row.subsample === 1.0) tr.className = "hl";
+      tr.innerHTML =
+        "<td class='num'>" + row.subsample + "</td>" +
+        "<td class='num'>" + row.train_acc.toFixed(4) + "</td>" +
+        "<td class='num'>" + (row.test_acc > baselineTest
+          ? "<span class='good'>" + row.test_acc.toFixed(4) + "</span>"
+          : row.test_acc.toFixed(4)) + "</td>" +
+        "<td class='num'>" + (delta >= 0 ? "+" : "") + delta.toFixed(4) + "</td>";
+      tb.appendChild(tr);
+    });
+  })();
+
+  /* Dark mode: vẽ lại khi hệ thống đổi giao diện */
+  const mq = window.matchMedia("(prefers-color-scheme: dark)");
+  const onTheme = () => { drawKey = ""; renderChart(); };
+  if (mq.addEventListener) mq.addEventListener("change", onTheme);
+  else if (mq.addListener) mq.addListener(onTheme);
+
+  /* Theme button cũng vẽ lại chart */
+  document.addEventListener("l76-theme-changed", onTheme);
+
+  renderChart();
+})();
+
+/* ── Theme toggle ── */
+const themeBtn = document.getElementById("themeBtn");
+function setTheme(t) {
+  document.documentElement.setAttribute("data-theme", t);
+  try { localStorage.setItem("l76-theme", t); } catch (e) {}
+  document.dispatchEvent(new CustomEvent("l76-theme-changed"));
+}
+try {
+  const saved = localStorage.getItem("l76-theme");
+  if (saved) setTheme(saved);
+} catch (e) {}
+if (themeBtn) {
+  themeBtn.addEventListener("click", () => {
+    const cur = document.documentElement.getAttribute("data-theme") ||
+      (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    setTheme(cur === "dark" ? "light" : "dark");
+  });
+}
+
+/* ── Nút Copy cho code / output ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ lesson (lưu trong trình duyệt) ── */
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function $(id) { return document.getElementById(id); }
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l79-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l79-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+
+/* ── Hiện/ẩn đáp án ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+</script>

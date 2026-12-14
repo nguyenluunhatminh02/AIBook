@@ -1,0 +1,1742 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Check TF Serving Status</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%2324734d'/><circle cx='8' cy='8' r='2' fill='%23fff'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 19.4 về kiểm tra trạng thái TensorFlow Serving qua REST API: GET /v1/models/{model_name}, model version status, AVAILABLE, LOADING, END, health check, deployment verification, MLOps monitoring, bài 19.4 chương 19 Training and Deploying TensorFlow at Scale.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/9.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Status explorer": select model state
+   {AVAILABLE, LOADING, END, UNAVAILABLE} → state machine
+   canvas + JSON response viewer + readout (HTTP status,
+   state, version, action); bảng REST endpoints; frame First
+   Principles + Socratic 9 tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: status explorer ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout dd.bad { color: var(--danger-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+/* ── Protocol V2 additions ── */
+.v2-box{border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-top:14px;background:var(--surface-2)}
+.v2-box h4{margin:0 0 8px;font-size:0.95rem;color:var(--c1-ink)}
+.v2-box ul,.v2-box ol{margin:6px 0;padding-left:20px}
+.v2-box li{font-size:0.92rem;line-height:1.65;margin-bottom:4px}
+.v2-lvl{display:block;font-weight:600;color:var(--c0);font-size:0.9rem;margin-top:8px}
+.v2-diagram{background:var(--surface);border:1px dashed var(--line);border-radius:8px;padding:12px 14px;margin-top:12px;overflow-x:auto;font:12px/1.5 "JetBrains Mono",monospace;color:var(--fg);white-space:pre}
+.v2-mastery label{display:flex;gap:8px;align-items:flex-start;font-size:0.9rem;line-height:1.5;margin:5px 0;cursor:pointer}
+</style>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 19.4</span>
+    <span class="name">Check TF Serving Status</span>
+    <span class="file mono">04_check_tfserving_status.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 19 · Training and Deploying TensorFlow at Scale</span>
+    <h1>Kiểm tra trạng thái TensorFlow Serving qua REST API</h1>
+    <p class="lead">
+      Sau khi deploy model lên TensorFlow Serving, làm sao biết nó
+      <strong>đang chạy hay không</strong>? Bài này đi vào
+      <em>REST API health check</em>: gọi <code>GET /v1/models/{model_name}</code>,
+      đọc response JSON, hiểu các trạng thái <strong>AVAILABLE</strong>,
+      <strong>LOADING</strong>, <strong>END</strong> — và tại sao đây là
+      bước đầu tiên trong MLOps monitoring.
+    </p>
+    <ul class="chips">
+      <li>REST API health check</li>
+      <li>GET /v1/models/{name}</li>
+      <li>Model version status</li>
+      <li>AVAILABLE / LOADING / END</li>
+      <li>Deployment verification</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao cần kiểm tra model status?</h2>
+    <p class="intro prose">
+      Học theo Chapter 19 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần TensorFlow Serving — deployment và monitoring.
+    </p>
+    <div class="easybox">
+      <div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+      <p><strong>Ví dụ đời thường:</strong> Sau khi cài app lên điện thoại, bạn mở app để kiểm tra nó chạy được không — TensorFlow Serving cũng vậy, sau khi deploy model, cần "hỏi" server xem model đã sẵn sàng chưa.</p>
+      <p><strong>Bài này học gì:</strong> Tìm hiểu REST API health check cho TensorFlow Serving — tại sao cần, hoạt động thế nào, khi nào dùng, khi nào không.</p>
+      <p><strong>Sau bài này bạn sẽ:</strong> giải thích được cho người khác, tự chạy code kiểm tra, và biết khi nào áp dụng vào production monitoring.</p>
+      <div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+REST API = cách giao tiếp qua HTTP (giống web) ·
+endpoint = địa chỉ URL để gọi ·
+status = trạng thái (đang chạy, đang tải, lỗi) ·
+deployment = triển khai model lên server.</div>
+    </div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Deploy model lên TensorFlow Serving xong, làm sao biết nó <strong>đang chạy và sẵn sàng nhận request</strong>? Không kiểm tra → gửi prediction request vào model chưa load → timeout, lỗi 503, user experience tệ.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Hiểu model status API → biết khi nào model sẵn sàng, cách tự động hóa health check trong CI/CD pipeline, và giải thích được cho team tại sao "model deployed nhưng không predict được".</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Gửi prediction request thử, nếu timeout thì coi như chưa ready. Không có cách chuẩn, không tái lập được, không biết model đang ở trạng thái nào (loading, available, error).</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Gửi request thử</em> tốn thời gian, không phân biệt được "chưa load xong" vs "lỗi permanent". <em>Không có health check</em> → deployment script không biết khi nào dừng chờ, CI/CD pipeline fail không rõ lý do.</span></div>
+    </div>
+
+    <div class="v2-box v2-goals">
+      <h4>🎓 Mục tiêu bài học (§16.2)</h4>
+      <ul>
+        <li><strong>Hiểu</strong> vì sao phải health check <code>GET /v1/models/{model_name}</code> trên port 8501 trước khi gửi prediction, và ý nghĩa từng state AVAILABLE / LOADING / UNLOADING / END.</li>
+        <li><strong>Giải thích được</strong> state machine START → LOADING → AVAILABLE → UNLOADING → END, cùng lý do loading SavedModel có thể mất vài giây với model lớn.</li>
+        <li><strong>Tự chạy/code được</strong> script <code>scripts/04_check_tfserving_status.py</code> với TensorFlow Serving đang chạy, và viết health check loop poll mỗi 2–5 giây, timeout sau 60–120 giây.</li>
+        <li><strong>Vận dụng vào</strong> CI/CD pipeline: sau deploy chờ version mong muốn chuyển sang AVAILABLE rồi mới switch traffic, tích hợp làm Kubernetes readiness probe và automated rollback nếu quá 120 giây.</li>
+      </ul>
+    </div>
+
+    <div class="v2-box v2-levels">
+      <h4>🧠 Ba cấp độ hiểu (§1.2)</h4>
+      <span class="v2-lvl">Level 1 — ELI5:</span>
+      Giống bạn mở app ngay sau khi cài để xem nó có chạy được không — sau khi "cài" (deploy) model lên server, bạn cũng phải hỏi server "mình đã sẵn sàng chưa?" rồi mới gửi dữ liệu vào.
+      <span class="v2-lvl">Level 2 — Kỹ thuật:</span>
+      Health check là lệnh <code>GET http://localhost:8501/v1/models/mnist</code> trả về JSON <code>model_version_status</code> — mảng gồm <code>version</code>, <code>state</code>, <code>status</code> (error_code / error_message). State machine của TensorFlow Serving có 5 trạng thái START, LOADING, AVAILABLE, UNLOADING, END; chỉ AVAILABLE mới nhận prediction request, nếu gửi khi chưa ready sẽ nhận lỗi 503.
+      <span class="v2-lvl">Level 3 — Engineering:</span>
+      Đánh đổi giữa độ dày poll và tải server: mỗi 2–5 giây là đủ, quá dày gây overload; <code>timeout=10</code> trong <code>requests.get()</code> chống block forever; timeout 60–120 giây đủ cho model lớn vì load SavedModel có thể mất 30–60 giây. Readiness probe (model AVAILABLE) tách khỏi liveness probe (process còn sống) để Kubernetes chỉ route traffic khi thật sự serve được.
+    </div>
+
+    <div class="v2-box v2-math">
+      <h4>🔢 Ví dụ số nhỏ — Math Intuition (§4)</h4>
+      <p style="font-size:0.92rem;margin:6px 0 4px"><strong>Đo lường:</strong> tổng thời gian chờ = số lần poll × interval. Bài dùng pattern chuẩn: interval = 5 giây, tối đa 20 lần.</p>
+      <ul>
+        <li><strong>Bước 1:</strong> Chọn interval poll = 5 giây — nằm trong khoảng 2–5 giây được bài khuyến nghị.</li>
+        <li><strong>Bước 2:</strong> Giới hạn tối đa 20 lần poll → tổng thời gian chờ = 20 × 5 = 100 giây.</li>
+        <li><strong>Bước 3:</strong> 100 giây nằm trong khoảng timeout 60–120 giây của bài → nếu sau 100 giây vẫn LOADING thì fail deployment và rollback về version cũ.</li>
+      </ul>
+      <p style="font-size:0.92rem;margin-top:6px;color:var(--muted)">Kết quả <strong>100 giây (20 lần × 5 giây)</strong> chính là giới hạn trong Mini project: "Poll endpoint mỗi 5 giây, tối đa 20 lần (100 giây)".</p>
+    </div>
+
+    <pre class="v2-diagram">docker compose up -d  →  TF Serving lắng nghe :8501
+        |
+        v
+GET /v1/models/mnist  (requests timeout=10s)
+        |
+        v
+JSON: model_version_status[0] = {version:"1", state:...}
+        |
+   +----+------------+------------+
+   v                 v            v
+LOADING           AVAILABLE        END
+(chờ 2–5s,      (predict OK:   (version bị
+ poll lại)      POST :predict)  unload/rollback)
+   |                 |            |
+   +-- timeout 60–120s --> fail + rollback version cũ</pre>
+
+    <h3 style="margin-top:26px">REST API cho model status</h3>
+    <div class="fx">
+      <span class="lbl">TensorFlow Serving REST API — model metadata</span>
+      GET http://&lt;host&gt;:&lt;port&gt;/v1/models/&lt;model_name&gt;
+    </div>
+    <ul class="vars">
+      <li><strong>Endpoint</strong>: <code>/v1/models/{model_name}</code> — trả về JSON chứa thông tin model versions và trạng thái</li>
+      <li><strong>Port mặc định</strong>: 8501 cho REST API (8500 cho gRPC)</li>
+      <li><strong>Response</strong>: JSON object với <code>model_version_status</code> array, mỗi phần tử có <code>version</code>, <code>state</code>, <code>status</code></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Các trạng thái model</h3>
+    <div class="fx">
+      <span class="lbl">Model states trong TensorFlow Serving</span>
+      AVAILABLE · LOADING · UNLOADING · END
+    </div>
+    <p class="muted" style="font-size:0.9rem;margin-top:8px">
+      TensorFlow Serving quản lý model versions như một state machine:
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem">
+      <li><strong>START</strong>: model version được phát hiện trong model repository</li>
+      <li><strong>LOADING</strong>: đang load SavedModel vào memory (có thể mất vài giây với model lớn)</li>
+      <li><strong>AVAILABLE</strong>: sẵn sàng nhận prediction requests</li>
+      <li><strong>UNLOADING</strong>: đang remove khỏi memory (khi version bị disable hoặc server shutdown)</li>
+      <li><strong>END</strong>: đã remove hoàn toàn</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> Trong production, health check script nên poll endpoint này
+      mỗi 2–5 giây sau khi deploy, chờ đến khi thấy <code>state: AVAILABLE</code> cho version
+      mong muốn. Timeout sau 60–120 giây nếu vẫn LOADING. Đây là pattern chuẩn trong
+      Kubernetes readiness probes và CI/CD deployment scripts.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — script này
+      chỉ cần <code>requests</code> library, không cần TensorFlow. Nhưng
+      cần TensorFlow Serving đang chạy (Docker container) để có response thật.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter19_training_deploying_tensorflow_at_scale_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+<span class="dim"># Chạy TensorFlow Serving (cần Docker)</span>
+docker compose up -d
+<span class="dim"># Chờ model load xong (xem logs)</span>
+docker compose logs -f tensorflow-serving
+<span class="dim"># Kiểm tra status</span>
+python scripts/04_check_tfserving_status.py</pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_19_4.html</code><span>Trang bạn đang đọc — lab status explorer</span></li>
+      <li><code>scripts/04_check_tfserving_status.py</code><span>Script kiểm tra model status</span></li>
+      <li><code>docker-compose.yml</code><span>Cấu hình TF Serving container</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Script kiểm tra status</h3>
+    <div class="snippet">
+      <header>scripts/04_check_tfserving_status.py (toàn bộ)</header>
+<pre><span class="tok-c">"""Lab 04 — inspect TensorFlow Serving model status over its REST API."""</span>
+<span class="tok-k">import</span> argparse
+<span class="tok-k">import</span> requests
+
+<span class="tok-k">def</span> <span class="tok-n">main</span>():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(<span class="tok-s">"--base-url"</span>, default=<span class="tok-s">"http://localhost:8501"</span>)
+    parser.add_argument(<span class="tok-s">"--model-name"</span>, default=<span class="tok-s">"mnist"</span>)
+    args = parser.parse_args()
+    url = <span class="tok-s">f"{args.base_url.rstrip('/')}/v1/models/{args.model_name}"</span>
+    response = requests.get(url, timeout=<span class="tok-n">10</span>)
+    response.raise_for_status()
+    print(response.json())
+
+<span class="tok-k">if</span> __name__ == <span class="tok-s">"__main__"</span>:
+    main()</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> expected output (from script docs)</header>
+<pre><span class="dim"># Khi model đã load xong (AVAILABLE):</span>
+{
+  "model_version_status": [
+    {
+      "version": "1",
+      "state": "AVAILABLE",
+      "status": {
+        "error_code": "OK",
+        "error_message": ""
+      }
+    }
+  ]
+}
+
+<span class="dim"># Khi model đang load (LOADING):</span>
+{
+  "model_version_status": [
+    {
+      "version": "1",
+      "state": "LOADING",
+      "status": {
+        "error_code": "OK",
+        "error_message": ""
+      }
+    }
+  ]
+}
+
+<span class="dim"># Khi không có model nào (hoặc model name sai):</span>
+<span class="dim"># HTTP 404 Not Found</span></pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> curl equivalent</header>
+<pre>curl http://localhost:8501/v1/models/mnist</pre>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Status explorer — mô phỏng các trạng thái model</h2>
+    <p class="intro prose">
+      Lab mô phỏng response JSON từ TensorFlow Serving cho các trạng thái
+      khác nhau. Chọn model state để xem state machine, JSON response,
+      status readout và interpretation. Đây là data mô phỏng dựa trên
+      TensorFlow Serving API documentation, không phải response thật từ server.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để hiển thị — hãy bật JavaScript.</p></noscript>
+        <canvas id="statusCanvas" width="800" height="400" aria-label="State machine diagram"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--success)"></i>AVAILABLE</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>LOADING</span>
+        <span><i class="sw-dot" style="background:var(--danger)"></i>END</span>
+        <span class="mono" id="canvasNote">State machine transitions</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="stateSelect">Model state</label>
+            <span class="c-value" id="stateLabel">AVAILABLE</span>
+          </div>
+          <select id="stateSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="available" selected>AVAILABLE — model sẵn sàng</option>
+            <option value="loading">LOADING — đang load vào memory</option>
+            <option value="end">END — đã remove khỏi memory</option>
+            <option value="unavailable">UNAVAILABLE — server không chạy</option>
+          </select>
+          <p class="ctrl-note">
+            Thử <strong>AVAILABLE</strong>: model ready, có thể gửi prediction requests.
+            <strong>LOADING</strong>: chờ thêm, poll lại sau 2–5 giây.
+            <strong>END</strong>: version đã bị unload (có thể do rollback).
+            <strong>UNAVAILABLE</strong>: server chưa start hoặc sai URL/port.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Tại state hiện tại</h3>
+          <dl>
+            <dt>HTTP Status</dt><dd id="valHttp">—</dd>
+            <dt>Model State</dt><dd id="valState">—</dd>
+            <dt>Version</dt><dd id="valVersion">—</dd>
+            <dt>Action</dt><dd id="valAction">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">JSON response theo state</h3>
+    <div class="snippet">
+      <header>Response JSON · mô phỏng</header>
+<pre id="jsonResponse">{
+  "model_version_status": [
+    {
+      "version": "1",
+      "state": "AVAILABLE",
+      "status": {
+        "error_code": "OK",
+        "error_message": ""
+      }
+    }
+  ]
+}</pre>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng · REST API endpoints</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Endpoint</th><th>Method</th><th>Mô tả</th><th>Response</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="mono">/v1/models/{name}</td>
+            <td>GET</td>
+            <td>Model metadata + version status</td>
+            <td>JSON với <code>model_version_status</code></td>
+          </tr>
+          <tr>
+            <td class="mono">/v1/models/{name}/versions/{v}</td>
+            <td>GET</td>
+            <td>Status của version cụ thể</td>
+            <td>JSON với state của version đó</td>
+          </tr>
+          <tr>
+            <td class="mono">/v1/models/{name}:predict</td>
+            <td>POST</td>
+            <td>Gửi prediction request</td>
+            <td>JSON với predictions</td>
+          </tr>
+          <tr>
+            <td class="mono">/v1/models/{name}/metadata</td>
+            <td>GET</td>
+            <td>Model signature (input/output schema)</td>
+            <td>JSON với metadata</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Health check</strong>: dùng <code>GET /v1/models/{name}</code> để kiểm tra model có AVAILABLE không trước khi gửi prediction.</li>
+      <li><strong>Version-specific</strong>: dùng <code>/versions/{v}</code> khi cần kiểm tra version cụ thể (ví dụ sau khi deploy version 2).</li>
+      <li><strong>Prediction</strong>: <code>POST /v1/models/{name}:predict</code> — chỉ gửi khi state là AVAILABLE, nếu không sẽ nhận lỗi 503.</li>
+      <li><strong>Metadata</strong>: <code>/metadata</code> để biết input shape, output shape — hữu ích khi debug schema mismatch.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Health check trong production pipeline</h2>
+    <p class="intro prose">
+      Kiểm tra model status là bước cơ bản nhưng quan trọng trong MLOps —
+      từ CI/CD deployment đến runtime monitoring.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng health check</div>
+        <p>Sau khi deploy model mới (CI/CD pipeline), trước khi switch traffic sang version mới, trong Kubernetes readiness/liveness probes, khi debug "model deployed nhưng không predict được", trong monitoring dashboard để track model availability.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Pattern chuẩn</div>
+        <p>(1) Poll endpoint mỗi 2–5 giây sau deploy; (2) Chờ đến khi thấy <code>state: AVAILABLE</code> cho version mong muốn; (3) Timeout sau 60–120 giây nếu vẫn LOADING; (4) Log state transitions để debug; (5) Alert nếu model chuyển từ AVAILABLE sang END/UNLOADING bất thường.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Dùng <code>timeout=10</code> trong requests để không block indefinitely; (2) Handle HTTP errors (404 = model không tồn tại, 503 = server overloaded); (3) Parse JSON response để check <code>error_code: "OK"</code>; (4) Retry với exponential backoff khi network unstable; (5) Cache status response nếu poll quá dày, nhưng cẩn thận stale data.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Không check status trước khi predict</strong> → gửi request vào model chưa load, timeout;
+          (2) <strong>Timeout quá ngắn</strong> → model lớn cần 30–60 giây để load, timeout 5 giây là quá sớm;
+          (3) <strong>Không handle HTTP errors</strong> → script crash khi server chưa start;
+          (4) <strong>Poll quá dày</strong> → overload server, dùng 2–5 giây là đủ;
+          (5) <strong>Không log state transitions</strong> → không biết model đã AVAILABLE khi nào, khó debug deployment issues.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Nâng cao</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Multi-version check</strong>: khi có nhiều versions, check version cụ thể bạn muốn serve;
+          (2) <strong>Batch health check</strong>: check nhiều models cùng lúc trong microservices architecture;
+          (3) <strong>Integration với monitoring</strong>: gửi status metrics đến Prometheus/Grafana;
+          (4) <strong>Automated rollback</strong>: nếu model mới không AVAILABLE sau 120 giây, tự động rollback về version cũ;
+          (5) <strong>gRPC health check</strong>: dùng <code>grpc_health_v1</code> protocol cho gRPC clients.
+        </p>
+      </div>
+    </div>
+
+    <div class="defn" style="border-left-color:var(--c1);margin-top:14px">
+      <strong>Kết nối với bài khác:</strong> Bài 19.5 (REST client) sẽ dùng endpoint
+      <code>/v1/models/{name}:predict</code> để gửi prediction requests. Bài 19.7
+      (model version rollout) sẽ check status sau khi deploy version mới và rollback
+      về version cũ. Health check là nền tảng cho cả hai.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Checklist &amp; Quiz</span>
+    </div>
+    <h2>Tự kiểm tra</h2>
+    <p class="intro prose">
+      6 task để xác nhận bạn đã nắm được cách kiểm tra TensorFlow Serving status,
+      6 câu quiz với đáp án, và 9 câu hỏi Socratic để hiểu sâu.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <div class="pbar"><i id="pFill"></i></div>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Hiểu được tại sao cần health check trước khi gửi prediction requests</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Biết endpoint <code>GET /v1/models/{name}</code> và response structure</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Phân biệt được các state: AVAILABLE, LOADING, END, UNLOADING</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Chạy được script <code>04_check_tfserving_status.py</code> với TF Serving đang chạy</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Viết được health check loop: poll mỗi 2–5 giây, timeout sau 60–120 giây</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Hiểu được cách integrate health check vào CI/CD pipeline hoặc Kubernetes probes</label></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Quiz — 6 câu hỏi</h3>
+
+    <div class="qbox">
+      <div class="q"><strong>Câu 1:</strong> Endpoint nào dùng để kiểm tra model status trong TensorFlow Serving?</div>
+      <button class="reveal-btn" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <code>GET /v1/models/{model_name}</code> — trả về JSON với <code>model_version_status</code> array, mỗi phần tử chứa version, state, và status.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <div class="q"><strong>Câu 2:</strong> State nào cho biết model đã sẵn sàng nhận prediction requests?</div>
+      <button class="reveal-btn" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <strong>AVAILABLE</strong> — model đã load xong vào memory và sẵn sàng serve requests. Các state khác: LOADING (đang load), UNLOADING (đang remove), END (đã remove).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <div class="q"><strong>Câu 3:</strong> Port mặc định cho REST API của TensorFlow Serving là bao nhiêu?</div>
+      <button class="reveal-btn" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>8501</strong> cho REST API, <strong>8500</strong> cho gRPC. Script dùng <code>--base-url http://localhost:8501</code> làm mặc định.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <div class="q"><strong>Câu 4:</strong> Khi model đang ở state LOADING, bạn nên làm gì?</div>
+      <button class="reveal-btn" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <strong>Chờ và poll lại</strong> sau 2–5 giây. Không gửi prediction requests vì sẽ nhận lỗi 503. Nếu sau 60–120 giây vẫn LOADING, có thể model quá lớn hoặc có lỗi, cần check logs.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <div class="q"><strong>Câu 5:</strong> HTTP status code nào bạn nhận được khi model name không tồn tại?</div>
+      <button class="reveal-btn" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <strong>404 Not Found</strong> — model name sai hoặc model chưa được deploy. Script dùng <code>response.raise_for_status()</code> sẽ raise exception với HTTP errors.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <div class="q"><strong>Câu 6:</strong> Tại sao nên dùng <code>timeout=10</code> trong <code>requests.get()</code>?</div>
+      <button class="reveal-btn" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        Để <strong>không block indefinitely</strong> khi server không response (network issues, server crash). Timeout 10 giây là hợp lý cho health check — nếu sau 10 giây không có response, coi như server unavailable và retry sau.
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Socratic — 9 tầng câu hỏi</h3>
+    <div class="socratic">
+      <details class="soc">
+        <summary><span class="soc-tier">T1</span> REST API khác gRPC như thế nào trong context này?</summary>
+        <div class="soc-a">
+          <strong>REST</strong> dùng HTTP/1.1 + JSON, dễ debug với curl/browser, phù hợp cho health check và integration đơn giản.
+          <strong>gRPC</strong> dùng HTTP/2 + Protocol Buffers, binary format, nhanh hơn và compact hơn, phù hợp cho high-throughput prediction requests.
+          TensorFlow Serving hỗ trợ cả hai: port 8501 cho REST, 8500 cho gRPC.
+        </div>
+      </details>
+
+      <details class="soc">
+        <summary><span class="soc-tier">T2</span> Tại sao TensorFlow Serving cần state machine cho model versions?</summary>
+        <div class="soc-a">
+          Vì <strong>model loading không instantaneous</strong> — SavedModel có thể lớn (hàng GB), cần thời gian để load weights vào memory.
+          State machine cho phép server quản lý lifecycle: START → LOADING → AVAILABLE → UNLOADING → END.
+          Clients có thể query state để biết khi nào model ready, tránh gửi requests vào model chưa load xong.
+        </div>
+      </details>
+
+      <details class="soc">
+        <summary><span class="soc-tier">T3</span> Làm sao biết model đã load xong mà không cần poll liên tục?</summary>
+        <div class="soc-a">
+          Có thể dùng <strong>webhooks hoặc event-based notification</strong> (nếu TensorFlow Serving hỗ trợ), hoặc
+          <strong>Kubernetes readiness probes</strong> — Kubernetes sẽ poll endpoint và chỉ route traffic khi model AVAILABLE.
+          Trong practice, poll mỗi 2–5 giây là đủ, không phải "liên tục" — 1 request mỗi 5 giây là rất nhẹ.
+        </div>
+      </details>
+
+      <details class="soc">
+        <summary><span class="soc-tier">T4</span> Nếu có nhiều model versions, làm sao check version cụ thể?</summary>
+        <div class="soc-a">
+          Dùng endpoint <code>GET /v1/models/{name}/versions/{version}</code> để check state của version cụ thể.
+          Hoặc parse response từ <code>/v1/models/{name}</code> và tìm version mong muốn trong <code>model_version_status</code> array.
+          Hữu ích khi deploy version 2 nhưng muốn verify nó AVAILABLE trước khi switch traffic.
+        </div>
+      </details>
+
+      <details class="soc">
+        <summary><span class="soc-tier">T5</span> Health check khác gì với prediction request thử?</summary>
+        <div class="soc-a">
+          <strong>Health check</strong> (<code>GET /v1/models/{name}</code>) chỉ trả về metadata, không chạy inference, nhanh và nhẹ.
+          <strong>Prediction request thử</strong> (<code>POST /v1/models/{name}:predict</code>) chạy inference thật, tốn thời gian và compute.
+          Health check dùng để verify model status, prediction request thử dùng để verify model correctness (output đúng không).
+        </div>
+      </details>
+
+      <details class="soc">
+        <summary><span class="soc-tier">T6</span> Tại sao cần timeout trong health check?</summary>
+        <div class="soc-a">
+          Vì <strong>network không reliable</strong> — server có thể crash, network partition, firewall block.
+          Không có timeout → request block forever, script hang, CI/CD pipeline timeout sau 10 phút.
+          Timeout 10 giây là hợp lý: nếu sau 10 giây không có response, coi như server unavailable và retry sau.
+        </div>
+      </details>
+
+      <details class="soc">
+        <summary><span class="soc-tier">T7</span> Làm sao integrate health check vào CI/CD pipeline?</summary>
+        <div class="soc-a">
+          Sau khi deploy step, thêm <strong>health check step</strong>: poll <code>/v1/models/{name}</code> mỗi 5 giây,
+          chờ đến khi thấy <code>state: AVAILABLE</code> cho version mới. Timeout sau 120 giây.
+          Nếu timeout → fail deployment, trigger rollback. Nếu success → continue với smoke tests (gửi prediction request thử).
+        </div>
+      </details>
+
+      <details class="soc">
+        <summary><span class="soc-tier">T8</span> Kubernetes readiness probe khác liveness probe như thế nào?</summary>
+        <div class="soc-a">
+          <strong>Readiness probe</strong>: kiểm tra pod có sẵn sàng nhận traffic không (model AVAILABLE?). Nếu fail, Kubernetes remove pod khỏi service, không gửi traffic.
+          <strong>Liveness probe</strong>: kiểm tra pod có "sống" không (process có chạy?). Nếu fail, Kubernetes restart pod.
+          Cho TensorFlow Serving: readiness = health check endpoint, liveness = check process có chạy không (hoặc health check cũng được).
+        </div>
+      </details>
+
+      <details class="soc">
+        <summary><span class="soc-tier">T9</span> Làm sao monitor model availability trong production?</summary>
+        <div class="soc-a">
+          (1) <strong>Prometheus metrics</strong>: export health check results làm metrics, visualize trong Grafana.
+          (2) <strong>Alerting</strong>: alert nếu model chuyển từ AVAILABLE sang END/UNLOADING, hoặc nếu health check fail liên tục.
+          (3) <strong>Dashboard</strong>: hiển thị model status, version, uptime, latency.
+          (4) <strong>Logging</strong>: log state transitions để debug deployment issues.
+          (5) <strong>Synthetic monitoring</strong>: gửi prediction requests định kỳ để verify end-to-end functionality.
+        </div>
+      </details>
+    </div>
+
+    <h3 style="margin-top:26px">Mini project</h3>
+    <div class="card">
+      <h3 style="margin-top:0">Viết health check script với retry logic</h3>
+      <p class="muted" style="font-size:0.9rem">
+        Mở rộng <code>04_check_tfserving_status.py</code> thành <code>health_check.py</code>:
+        (1) Poll endpoint mỗi 5 giây, tối đa 20 lần (100 giây);
+        (2) Parse JSON response, check <code>state == "AVAILABLE"</code> cho version mong muốn;
+        (3) In progress: "Waiting for model... attempt 1/20, state: LOADING";
+        (4) Return exit code 0 nếu AVAILABLE, 1 nếu timeout;
+        (5) Thêm flag <code>--version</code> để check version cụ thể.
+        Test với TF Serving đang chạy, deploy model mới, và verify script chờ đến khi model AVAILABLE.
+      </p>
+    </div>
+
+    <div class="v2-box v2-exercises">
+      <h4>📝 Bài tập vận dụng (§12 C–G)</h4>
+      <ul>
+        <li><strong>C. Numerical:</strong> Health check dùng interval 5 giây và timeout 120 giây. Tính: (a) tối đa bao nhiêu lần poll? (b) Script mini project giới hạn 20 lần = 100 giây — số đó có nằm trong khoảng 60–120 giây của bài không, vì sao?
+          <em>Đáp án: (a) 120 / 5 = 24 lần; (b) 100 giây ∈ [60, 120] → hợp lý vì nằm giữa ngưỡng timeout.</em></li>
+        <li><strong>D. Coding:</strong> Mở rộng <code>04_check_tfserving_status.py</code> thành <code>health_check.py</code>: poll mỗi 5 giây, tối đa 20 lần, in "Waiting for model... attempt 1/20, state: LOADING", parse <code>state == "AVAILABLE"</code>, exit 0 nếu ready / 1 nếu timeout, thêm flag <code>--version</code> để check version cụ thể.</li>
+        <li><strong>E. Debugging:</strong> Script dùng <code>requests.get(url, timeout=5)</code> và luôn raise <code>ReadTimeout</code> với model mới deploy — vì chính model cần 30–60 giây để load SavedModel vào memory. Tìm nguyên nhân gốc và sửa: timeout bao nhiêu là hợp lý cho health check, vì sao?</li>
+        <li><strong>F. Real-world:</strong> CI/CD đang deploy version 2 của model <code>mnist</code>. Sau 120 giây poll, version 2 vẫn LOADING. Quyết định: health check step fail → trigger rollback về version 1 như thế nào, và cần log state transitions nào để debug sự cố này?</li>
+        <li><strong>G. Teach-back:</strong> Giải thích lại cho một bạn chưa biết MLOps, tập trung 3 điểm: (1) tại sao phải gọi <code>GET /v1/models/{name}</code> trước khi predict, (2) AVAILABLE khác LOADING ra sao và điều gì xảy ra nếu gửi request khi LOADING, (3) vì sao poll 2–5 giây với timeout 60–120 giây chứ không phải poll liên tục hay timeout 5 giây.</li>
+      </ul>
+    </div>
+
+    <div class="v2-box v2-mastery">
+      <h4>🎯 Mức độ thành thạo L0–L4 (§17)</h4>
+      <label><input type="checkbox"> <span><strong>L0 Unfamiliar</strong> — chưa gọi được endpoint và chưa phân biệt được LOADING với AVAILABLE.</span></label>
+      <label><input type="checkbox"> <span><strong>L1 Recognition</strong> — nhận diện được <code>GET /v1/models/{name}</code>, port 8501 và 5 state của model version.</span></label>
+      <label><input type="checkbox"> <span><strong>L2 Understanding</strong> — giải thích được vì sao cần health check và tại sao chỉ AVAILABLE mới gửi prediction được.</span></label>
+      <label><input type="checkbox"> <span><strong>L3 Application</strong> — tự chạy script và viết được loop poll 2–5 giây, timeout 60–120 giây, exit code đúng.</span></label>
+      <label><input type="checkbox"> <span><strong>L4 Transfer</strong> — tích hợp health check vào CI/CD và Kubernetes readiness probe, phân tích trade-off poll interval, tự rollback khi quá 120 giây.</span></label>
+    </div>
+
+    <div class="v2-box v2-reflect">
+      <h4>🪞 Tự phản tư (§16.10)</h4>
+      <ol>
+        <li>Điều gì trong health check TensorFlow Serving (endpoint, state machine, poll pattern) bạn hiểu rõ nhất và giải thích được không cần nhìn bài?</li>
+        <li>Điều gì còn mơ hồ — ví dụ UNLOADING khác END thế nào, hay readiness probe khác liveness probe ra sao — mà bạn chỉ nhớ tên chứ chưa hiểu cơ chế?</li>
+        <li>Sai lầm nào bạn vừa mắc trong quiz hoặc bài tập (ví dụ nhầm port 8500 với 8501, hay đặt timeout quá ngắn)? Lần sau bạn sẽ tiếp cận vấn đề khác thế nào?</li>
+      </ol>
+    </div>
+
+    <h3 style="margin-top:26px">5 takeaways</h3>
+    <ul class="takeaways">
+      <li><strong>Health check là bắt buộc</strong> — không check status trước khi predict = gửi request vào model chưa ready, timeout, user experience tệ.</li>
+      <li><strong>Endpoint <code>GET /v1/models/{name}</code></strong> trả về JSON với <code>model_version_status</code>, mỗi version có state (AVAILABLE, LOADING, END).</li>
+      <li><strong>State machine</strong>: START → LOADING → AVAILABLE → UNLOADING → END. Chỉ AVAILABLE mới sẵn sàng nhận requests.</li>
+      <li><strong>Poll pattern</strong>: mỗi 2–5 giây, timeout sau 60–120 giây. Không poll quá dày (overload), không timeout quá ngắn (model lớn cần thời gian load).</li>
+      <li><strong>Integration</strong>: dùng trong CI/CD pipeline (sau deploy, chờ AVAILABLE), Kubernetes readiness probes, monitoring dashboard, automated rollback.</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Glossary — 6 thuật ngữ</h3>
+    <div class="glossary">
+      <div>
+        <dt>REST API</dt>
+        <dd>Representational State Transfer API — cách giao tiếp qua HTTP, dùng JSON format. TensorFlow Serving expose REST API trên port 8501.</dd>
+      </div>
+      <div>
+        <dt>Endpoint</dt>
+        <dd>URL để gọi API. Ví dụ: <code>/v1/models/mnist</code> là endpoint để check status của model "mnist".</dd>
+      </div>
+      <div>
+        <dt>Model version status</dt>
+        <dd>Trạng thái của một model version trong TensorFlow Serving: AVAILABLE, LOADING, UNLOADING, END.</dd>
+      </div>
+      <div>
+        <dt>Health check</dt>
+        <dd>Kiểm tra xem service/model có sẵn sàng không. Trong context này: gọi <code>GET /v1/models/{name}</code> và check state.</dd>
+      </div>
+      <div>
+        <dt>Deployment verification</dt>
+        <dd>Xác nhận model đã deploy thành công và sẵn sàng serve requests. Health check là bước đầu tiên của verification.</dd>
+      </div>
+      <div>
+        <dt>Readiness probe</dt>
+        <dd>Kubernetes concept: kiểm tra pod có sẵn sàng nhận traffic không. TensorFlow Serving dùng health check endpoint làm readiness probe.</dd>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 19 · Lesson 19.4 · Check TF Serving Status</span>
+    <span>Interactive lesson · Tutor Protocol</span>
+  </div>
+</footer>
+
+<script>
+/* ── Data mô phỏng ── */
+const STATES = {
+  available: {
+    http: "200 OK",
+    state: "AVAILABLE",
+    version: "1",
+    action: "Ready to predict",
+    actionClass: "good",
+    interpret: "Model đã load xong và sẵn sàng nhận prediction requests. Có thể gửi POST /v1/models/mnist:predict.",
+    json: `{
+  "model_version_status": [
+    {
+      "version": "1",
+      "state": "AVAILABLE",
+      "status": {
+        "error_code": "OK",
+        "error_message": ""
+      }
+    }
+  ]
+}`
+  },
+  loading: {
+    http: "200 OK",
+    state: "LOADING",
+    version: "1",
+    action: "Wait & poll",
+    actionClass: "warn",
+    interpret: "Model đang load vào memory. Chờ 2–5 giây rồi poll lại. Nếu sau 60–120 giây vẫn LOADING, check Docker logs.",
+    json: `{
+  "model_version_status": [
+    {
+      "version": "1",
+      "state": "LOADING",
+      "status": {
+        "error_code": "OK",
+        "error_message": ""
+      }
+    }
+  ]
+}`
+  },
+  end: {
+    http: "200 OK",
+    state: "END",
+    version: "1",
+    action: "Model removed",
+    actionClass: "bad",
+    interpret: "Version đã bị remove khỏi memory (có thể do rollback hoặc disable). Không thể predict với version này.",
+    json: `{
+  "model_version_status": [
+    {
+      "version": "1",
+      "state": "END",
+      "status": {
+        "error_code": "OK",
+        "error_message": ""
+      }
+    }
+  ]
+}`
+  },
+  unavailable: {
+    http: "Connection error",
+    state: "UNAVAILABLE",
+    version: "—",
+    action: "Check server",
+    actionClass: "bad",
+    interpret: "Server không chạy hoặc sai URL/port. Kiểm tra Docker container có đang chạy không: docker compose ps. Verify port 8501.",
+    json: `<span class="dim"># HTTP ConnectionError</span>
+<span class="dim"># requests.exceptions.ConnectionError:</span>
+<span class="dim"># HTTPConnectionPool(host='localhost', port=8501):</span>
+<span class="dim"># Max retries exceeded with url: /v1/models/mnist</span>`
+  }
+};
+
+function $(id) { return document.getElementById(id); }
+
+function cssVar(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
+/* ── State machine diagram ── */
+function drawStateMachine(currentState) {
+  const c = $("statusCanvas"), ctx = c.getContext("2d");
+  const W = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const lineCol = cssVar("--line") || "#dfe4ec";
+  const mutedCol = cssVar("--muted") || "#5d6675";
+  const successCol = cssVar("--success") || "#24734d";
+  const warnCol = cssVar("--c1") || "#ff7f0e";
+  const dangerCol = cssVar("--danger") || "#d62728";
+
+  const states = [
+    { name: "START", x: 100, y: 200, color: mutedCol },
+    { name: "LOADING", x: 280, y: 200, color: warnCol },
+    { name: "AVAILABLE", x: 460, y: 200, color: successCol },
+    { name: "UNLOADING", x: 640, y: 200, color: warnCol },
+    { name: "END", x: 750, y: 200, color: dangerCol }
+  ];
+
+  /* arrows */
+  ctx.strokeStyle = lineCol;
+  ctx.lineWidth = 2;
+  ctx.setLineDash([]);
+  for (let i = 0; i < states.length - 1; i++) {
+    const from = states[i], to = states[i + 1];
+    ctx.beginPath();
+    ctx.moveTo(from.x + 50, from.y);
+    ctx.lineTo(to.x - 50, to.y);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(to.x - 50, to.y);
+    ctx.lineTo(to.x - 60, to.y - 5);
+    ctx.lineTo(to.x - 60, to.y + 5);
+    ctx.closePath();
+    ctx.fillStyle = lineCol;
+    ctx.fill();
+  }
+
+  /* states */
+  states.forEach(s => {
+    const isActive = s.name === currentState.toUpperCase();
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, 40, 0, Math.PI * 2);
+    ctx.fillStyle = isActive ? s.color : "transparent";
+    ctx.fill();
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = isActive ? 3 : 2;
+    ctx.stroke();
+
+    ctx.fillStyle = isActive ? "#fff" : s.color;
+    ctx.font = "bold 11px system-ui";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(s.name, s.x, s.y);
+  });
+
+  /* title */
+  ctx.fillStyle = mutedCol;
+  ctx.font = "bold 13px system-ui";
+  ctx.textAlign = "left";
+  ctx.fillText("TensorFlow Serving Model State Machine", 20, 30);
+
+  ctx.fillStyle = successCol;
+  ctx.font = "12px system-ui";
+  ctx.fillText("Current: " + currentState.toUpperCase(), 20, H - 20);
+}
+
+/* ── Update theo state ── */
+function update() {
+  const stateKey = $("stateSelect").value;
+  const state = STATES[stateKey];
+  $("stateLabel").textContent = state.state;
+  $("valHttp").textContent = state.http;
+  $("valHttp").className = state.http.indexOf("200") !== -1 ? "good" : "bad";
+  $("valState").textContent = state.state;
+  $("valState").className = state.state === "AVAILABLE" ? "good" : state.state === "LOADING" ? "warn" : "bad";
+  $("valVersion").textContent = state.version;
+  $("valAction").textContent = state.action;
+  $("valAction").className = state.actionClass;
+  $("interpret").textContent = state.interpret;
+  $("jsonResponse").innerHTML = state.json;
+  drawStateMachine(stateKey);
+}
+
+$("stateSelect").addEventListener("change", update);
+update();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+const boxes = Array.from(document.querySelectorAll("#tasklist input[type=checkbox]"));
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = n + "/" + boxes.length;
+  $("pFill").style.width = ((n / boxes.length) * 100) + "%";
+  try { localStorage.setItem("l194-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l194-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>

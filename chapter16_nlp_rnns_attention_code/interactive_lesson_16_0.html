@@ -1,0 +1,1643 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Character Tokenization and Windows</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='1' y='3' width='6' height='10' fill='%231f77b4'/><rect x='9' y='3' width='6' height='10' fill='%23ff7f0e'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 16.0 về Character Tokenization and Windows: TextVectorization(split='character') trên corpus Shakespeare 1.115.394 ký tự, vocabulary 39 ký tự, cửa sổ dự đoán ký tự tiếp theo window 100+1 shift 1, X shape (32, 100), tiền xử lý cho Char-RNN chương 16 NLP RNN Attention. Hay còn gọi là bài tokenize ký tự, bài cửa sổ next-character, bài 16.0.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 9.3 + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Window explorer": slider seq_length +
+   slider start trên excerpt Shakespeare thật 6.000 ký tự →
+   render lưới X/y (y = X lệch 1 ký tự, id tra từ vocab 39
+   thật); input token map → bảng char → id + cờ OOV; readout
+   windows/batches shapes. Frame First Principles + Socratic
+   9 tầng (protocol) từ lúc tạo. */
+
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+/* ── Lab: window explorer (X/y rows) ── */
+/* Window explorer styles */
+.win-rows { margin: 0; }
+.win-label {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-top: 10px;
+  margin-bottom: 4px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+.win-chars {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.88rem;
+  line-height: 1.9;
+  word-break: break-all;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.win-chars .xok { color: var(--c0); font-weight: 500; }
+.win-chars .yok { color: var(--c1); font-weight: 500; }
+.win-chars .oov { color: var(--danger); font-weight: 700; background: rgba(214,39,40,0.1); border-radius: 3px; padding: 0 2px; }
+</style>
+</head>
+<body>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 16.0</span>
+    <span class="name">Character Tokenization and Windows</span>
+    <span class="file mono">00_character_tokenization_and_windows.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 16 · NLP with RNNs and Attention phần 1</span>
+    <h1>Character Tokenization and Windows</h1>
+    <p class="lead">
+      Từ <strong>1.115.394 ký tự</strong> Shakespeare xuống chỉ
+      <strong>39 token</strong> bằng <code>TextVectorization(split="character")</code>,
+      rồi cắt thành cửa sổ <strong>100 ký tự để dự đoán ký tự tiếp theo</strong> —
+      pipeline tiền xử lý <em>character-level</em> hoàn chỉnh cho Char-RNN,
+      và bài này <strong>không train một model nào</strong>.
+    </p>
+    <ul class="chips">
+      <li>split="character"</li>
+      <li>vocab = 39</li>
+      <li>window 100+1, shift 1</li>
+      <li>X shape (32, 100)</li>
+      <li>no training</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Chữ → số → cửa sổ: pipeline trước khi train</h2>
+    <p class="intro prose">
+      Học theo Chapter 16 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), mở đầu bằng character-level language modeling.
+    </p>
+
+<div class="easybox">
+<div class="easybox-h">Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> máy tính không đọc được chữ — nó cần bảng tra ký tự → số. Tokenization cấp ký tự (character-level) là kiểu tra "mỗi chữ cái là một token", giống như đánh máy từng phím.</p>
+<p><strong>Bài này học gì:</strong> Dùng <code>TextVectorization(split="character")</code> biến toàn bộ văn bản thành dãy số, rồi cắt dãy số thành cặp (cửa sổ đầu vào, cửa sổ đích) để mô hình học "ký tự kế tiếp là gì".</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được vì sao <code>y</code> luôn lệch <code>x</code> đúng một ký tự, tự chạy script và đọc được shape <code>(32, 100)</code>, biết cách nối tiếp sang bài Char-RNN 16.1.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+tokenization = việc cắt văn bản thành đơn vị nhỏ ·
+vocabulary (vocab) = bảng tra ký tự/từ → số ·
+window = cửa sổ trượt lấy mẫu dữ liệu ·
+next-character prediction = dự đoán ký tự kế tiếp.</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Model RNN/Transformer không đọc được chuỗi ký tự thô — nó chỉ nhận tensor số. 1.115.394 ký tự Shakespeare phải được tokenize thành id, rồi cắt thành cửa sổ có (input, target) — sai một bước ở đây thì shape lệch, id lệch, và model học sai từ đầu.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Cửa sổ ký tự này là input trực tiếp của <strong>16.1 (stateless Char-RNN)</strong> và <strong>16.2 (stateful Char-RNN)</strong>. Hiểu cách sinh <code>(X, y)</code> để debug shape, giải thích được tại sao <code>y</code> = <code>x</code> lệch một ký tự, và tránh bug off-by-one kinh điển.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v"><em>Word-level tokenization</em> — tách theo khoảng trắng: vocab lớn (hàng chục nghìn từ), từ lạ thành <code>[UNK]</code>. Hoặc tự viết dict ký tự → số tay: làm được với mẫu nhỏ, không scale, không tái lập trên corpus lớn.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Word-level</em>: OOV (out-of-vocabulary) nuốt mất thông tin, vocab phình. <em>Dict tay</em>: không có chuẩn hóa (Viết hoa/thường tách token), không shuffle/batch chuẩn. Bài này dùng pipeline Keras chuẩn: <code>adapt</code> → trừ 2 (bỏ pad/OOV) → cửa sổ <code>shift=1</code> — làm nền cho mọi lab RNN sau.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Tokenization: word vs character</h3>
+    <div class="fx">
+      <span class="lbl">Hai cấp độ tokenize</span>
+      word: "first citizen" → [first, citizen] &nbsp;·&nbsp;
+      char: "first citizen" → [f, i, r, s, t, " ", c, i, t, i, z, e, n]
+    </div>
+    <ul class="vars">
+      <li><strong>Character-level</strong>: vocab cực nhỏ (bài này <strong>39</strong> ký tự), gần như không có OOV, giữ chính tả — nhưng chuỗi dài hơn nhiều (mỗi từ gãy thành 4–6 token)</li>
+      <li><strong>Word-level</strong>: chuỗi ngắn, ngữ nghĩa từng từ — nhưng vocab tens of thousands, từ lạ → <code>[UNK]</code></li>
+      <li>Bài này chọn char-level vì là lab mở đầu cho Char-RNN: mô hình phải học <em>cách đánh vần</em> từ từng ký tự</li>
+    </ul>
+
+    <h3 style="margin-top:26px">TextVectorization — bảng tra ký tự</h3>
+    <div class="fx">
+      <span class="lbl">adapt() một lần trên corpus → id cho mọi ký tự</span>
+      vectorizer = TextVectorization(split=<b>"character"</b>, standardize=<b>"lower"</b>) &nbsp;·&nbsp;
+      ids = vectorizer([corpus])[0] <b>− 2</b>
+    </div>
+    <ul class="vars">
+      <li><code>split="character"</code>: mỗi ký tự (kể cả space, <code>\n</code>) là một token · <code>standardize="lower"</code>: hạ chữ trước khi đếm</li>
+      <li><code>adapt([corpus])</code> xây vocabulary <strong>sắp theo tần suất giảm dần</strong>: index 0 = <code>&lt;PAD&gt;</code>, index 1 = <code>&lt;OOV&gt;</code>, còn lại là ký tự thật</li>
+      <li>Cộng với <strong>− 2</strong> để dồn id về 0-based cho embedding layer: <code>' '</code>→0, <code>'e'</code>→1, <code>'t'</code>→2, …</li>
+      <li>Số thật từ script: <strong>vocabulary size = 39</strong>, 20 ký tự đầu: <code>[' ', 'e', 't', 'o', 'a', 'i', 'h', 's', 'r', 'n', '\n', 'l', 'd', 'u', 'm', 'y', 'w', ',', 'c', 'f']</code></li>
+      <li>Vocab phụ corpus: chỉ có <strong>một chữ số duy nhất là <code>'3'</code></strong> — gõ <code>'0'</code> hay <code>'"'</code> là OOV ngay</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Cửa sổ trượt — (input, target) cho next-character</h3>
+    <div class="fx">
+      <span class="lbl">Cửa sổ 100+1 ký tự, trượt 1 — cắt làm X và y</span>
+      window(seq_length+1, shift=1) → w (101 ký tự) &nbsp;·&nbsp;
+      <b>X = w[:, :-1]</b> (100) &nbsp;·&nbsp;
+      <b>y = w[:, 1:]</b> (100)
+    </div>
+    <ul class="vars">
+      <li>Mỗi cửa sổ <strong>101 ký tự</strong>: 100 ký tự đầu làm input, 100 ký tự sau làm target — tức <strong>y là X lệch trái 1 vị trí</strong></li>
+      <li><code>shift=1</code> (trượt từng ký tự): với corpus <strong>1.115.394</strong> ký tự → <strong>1.115.294 cửa sổ</strong> (= N − seq_length, drop_remainder=True)</li>
+      <li><code>ds.batch(32)</code> → <strong>X shape: (32, 100), y shape: (32, 100)</strong>; sau đó <code>shuffle(100_000, seed=42)</code> rồi <code>prefetch(AUTOTUNE)</code></li>
+      <li>Mục tiêu huấn luyện ở 16.1: với mỗi vị trí, dự đoán <code>y[t] = x[t+1]</code> — đúng nghĩa "ký tự kế tiếp"</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Bài này không train:</strong> chỉ sinh dataset. Model (GRU language model)
+      xuất hiện ở <strong>16.1 stateless</strong> và <strong>16.2 stateful</strong>
+      (khác nhau ở cách giữ hidden state giữa các batch). Sinh đúng dữ liệu trước —
+      model chỉ học được thứ nó được cho ăn.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — script cần
+      TensorFlow và lần đầu tải corpus Shakespeare (~1.1MB) qua
+      <code>common.shakespeare_text()</code>. Mọi số trong trang này lấy từ
+      output thật.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter16_nlp_rnns_attention_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 00_character_tokenization_and_windows.py --show 2   <span class="dim"># --show 2 = in 2 batch mẫu</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_16_0.html</code><span>Trang bạn đang đọc — lab cửa sổ ký tự</span></li>
+      <li><code>00_character_tokenization_and_windows.py</code><span>Script chính: vectorize + window (no training)</span></li>
+      <li><code>common.py</code><span>shakespeare_text() tải corpus, set_seeds(42)</span></li>
+      <li><code>data/datasets/shakespeare.txt</code><span>Cache corpus ~1.1MB (tải 1 lần)</span></li>
+      <li><code>requirements.txt</code><span>tensorflow&gt;=2.15,&lt;2.19 cho lab này</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Bước 1 — Vectorize corpus thành id</h3>
+    <div class="snippet">
+      <header>00_character_tokenization_and_windows.py · main() (trích)</header>
+<pre>corpus = shakespeare_text()
+vectorizer = tf.keras.layers.TextVectorization(split=<span class="tok-s">"character"</span>, standardize=<span class="tok-s">"lower"</span>)
+vectorizer.adapt([corpus])                                  <span class="tok-c"># xây vocab theo tần suất</span>
+ids = tf.cast(vectorizer([corpus])[0] - <span class="tok-n">2</span>, tf.int32)       <span class="tok-c"># bỏ id 0=pad, 1=OOV</span>
+vocab = vectorizer.get_vocabulary()[<span class="tok-n">2</span>:]
+<span class="tok-k">print</span>(f<span class="tok-s">"Corpus characters: {len(ids):,}; vocabulary size: {len(vocab)}"</span>)</pre>
+    </div>
+
+    <h3 style="margin-top:26px">Bước 2 — Cửa sổ (X, y) bằng tf.data</h3>
+    <div class="snippet">
+      <header>00_character_tokenization_and_windows.py · make_dataset() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">make_dataset</span>(ids, seq_length=<span class="tok-n">100</span>, batch_size=<span class="tok-n">32</span>, shuffle=<span class="tok-k">True</span>):
+    ds = tf.data.Dataset.from_tensor_slices(ids)
+    ds = ds.window(seq_length + <span class="tok-n">1</span>, shift=<span class="tok-n">1</span>, drop_remainder=<span class="tok-k">True</span>)  <span class="tok-c"># cửa sổ 101 ký tự</span>
+    ds = ds.flat_map(<span class="tok-k">lambda</span> w: w.batch(seq_length + <span class="tok-n">1</span>))         <span class="tok-c"># (101,) mỗi cửa sổ</span>
+    <span class="tok-k">if</span> shuffle:
+        ds = ds.shuffle(<span class="tok-n">100_000</span>, seed=<span class="tok-n">42</span>)
+    ds = ds.batch(batch_size)
+    <span class="tok-k">return</span> ds.map(<span class="tok-k">lambda</span> w: (w[:, :-<span class="tok-n">1</span>], w[:, <span class="tok-n">1</span>:])).prefetch(tf.data.AUTOTUNE)
+    <span class="tok-c">#              X = 100 ký tự đầu    y = 100 ký tự sau (lệch 1)</span></pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 00_character_tokenization_and_windows.py --show 2 · output thật</header>
+<pre>Corpus characters: 1,115,394; vocabulary size: 39
+Vocabulary sample: [np.str_(' '), np.str_('e'), np.str_('t'), np.str_('o'), np.str_('a'), np.str_('i'), np.str_('h'), np.str_('s'), np.str_('r'), np.str_('n'), np.str_('\n'), np.str_('l'), np.str_('d'), np.str_('u'), np.str_('m'), np.str_('y'), np.str_('w'), np.str_(','), np.str_('c'), np.str_('f')]
+X shape: (32, 100) y shape: (32, 100)
+X sample: y now, no more.
+
+cominius:
+look, sir, your mother!
+
+coriolanus:
+o,
+you have, i know, petition'd all
+Y sample:  now, no more.
+
+cominius:
+look, sir, your mother!
+
+coriolanus:
+o,
+you have, i know, petition'd all t
+X shape: (32, 100) y shape: (32, 100)
+X sample: ith none but thee; for i do hate thee
+worse than a promise-breaker.
+
+aufidius:
+we hate alike:
+not af
+Y sample: th none but thee; for i do hate thee
+worse than a promise-breaker.
+
+aufidius:
+we hate alike:
+not afr</pre>
+    </div>
+    <p class="muted" style="font-size:0.8rem;margin-top:8px">
+      Chạy thật với TensorFlow 2.18.1, seed=42 — đây là stdout của script
+      (đã lược dòng log CUDA/oneDNN). Để ý: <code>Y sample</code> đúng là
+      <code>X sample</code> lệch trái một ký tự — "y now" → " now", kết thúc
+      "all" → "all t".
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Lab — kéo cửa sổ, tra id ký tự</h2>
+    <p class="intro prose">
+      Lab dùng <strong>6.000 ký tự đầu</strong> của đúng corpus Shakespeare
+      (đã lowercase) và <strong>vocabulary 39 ký tự thật</strong> lấy từ
+      <code>TextVectorization.adapt()</code>. Kéo slider để trượt cửa sổ
+      và đổi <code>seq_length</code>, gõ ô input để tra id từng ký tự —
+      mọi id hiển thị đều do bảng vocab thật tra ra.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ cửa sổ — hãy bật JavaScript.</p></noscript>
+        <div id="winView" aria-live="polite"></div>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>X — input (100 ký tự đầu)</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>y — target (lệch 1 ký tự)</span>
+        <span class="mono" id="winMeta">—</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="seqSlider">seq_length</label>
+            <span class="c-value" id="seqLabel">100</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="seqSlider" min="16" max="200" step="1" value="100">
+          </div>
+
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="startSlider">Vị trí bắt đầu cửa sổ</label>
+            <span class="c-value" id="startLabel">0</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="startSlider" min="0" max="5799" step="1" value="0">
+          </div>
+
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="tokInput">Token map — gõ để tra id</label>
+            <span class="c-value" id="tokMeta">—</span>
+          </div>
+          <input type="text" id="tokInput" value="first citizen:" maxlength="40"
+            style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font-family:'JetBrains Mono',monospace;font-size:0.9rem"
+            spellcheck="false" autocomplete="off">
+
+          <p class="ctrl-note">
+            Thử: kéo <strong>start</strong> — cả X và y trượt cùng lúc, luôn lệch
+            đúng 1 ký tự. Đặt <strong>seq_length=16</strong> để thấy cửa sổ ngắn,
+            hay gõ <code>0</code>, <code>"</code>, <code>Q</code> vào ô token map —
+            đó là OOV (vocabulary chỉ có <code>'3'</code> là chữ số).
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Cửa sổ hiện tại</h3>
+          <dl>
+            <dt>X shape</dt><dd id="valXshape">—</dd>
+            <dt>y shape</dt><dd id="valYshape">—</dd>
+            <dt>Cửa sổ trong corpus</dt><dd id="valWindows">—</dd>
+            <dt>Batch (size 32)</dt><dd id="valBatches">—</dd>
+            <dt>X[0:8] ids</dt><dd id="valXids">—</dd>
+            <dt>y[0:8] ids</dt><dd id="valYids">—</dd>
+            <dt>OOV trong input</dt><dd id="valOov">—</dd>
+          </dl>
+          <p class="desc" id="labInterpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · Token map — ký tự → id (vocab thật, 39 mục)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>#</th><th>Ký tự</th><th>Unicode</th><th>Token id (sau −2)</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody id="tok-tbody">
+          <tr><td colspan="5" class="muted">Nhập text ở lab phía trên…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 2 · Chỉ số thật từ script (output đã chạy)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Tham số / đại lượng</th><th>Giá trị</th><th>Nguồn</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Corpus characters</td><td class="num">1,115,394</td><td class="muted">stdout script</td></tr>
+          <tr><td>Vocabulary size</td><td class="num">39</td><td class="muted">stdout script</td></tr>
+          <tr><td>seq_length (mặc định)</td><td class="num">100</td><td class="muted">argparse default</td></tr>
+          <tr><td>batch_size (mặc định)</td><td class="num">32</td><td class="muted">argparse default</td></tr>
+          <tr><td>Cửa sổ mỗi corpus (shift=1)</td><td class="num">1,115,294</td><td class="muted">= 1,115,394 − 100</td></tr>
+          <tr><td>Shuffle buffer / seed</td><td class="num">100,000 / 42</td><td class="muted">make_dataset()</td></tr>
+          <tr><td>X, y shape mỗi batch</td><td class="num">(32, 100)</td><td class="muted">stdout script</td></tr>
+          <tr><td>Chữ số duy nhất trong vocab</td><td class="num">'3'</td><td class="muted">get_vocabulary()</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc lab:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>X và y luôn lệch 1</strong>: ký tự đầu của y là ký tự đứng ngay sau ký tự đầu của X — đây chính là nhãn "ký tự kế tiếp" mà Char-RNN 16.1 sẽ học</li>
+      <li><strong>Đổi seq_length</strong> không đổi tổng cửa sổ nhiều (1.115.394 − seq_length) — nhưng đổi trực tiếp shape model phải chấp nhận; seq_length=100 là lựa chọn mặc định của bài</li>
+      <li><strong>OOV</strong>: ký tự không có trong 39 mục vocab (ví dụ <code>0</code>, <code>"</code>) tra ra <code>[UNK]</code> → id 1 → <strong>−1</strong> sau phép trừ 2 — đây là lý do luôn <code>standardize</code> và kiểm tra ký tự lạ ở production</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Character tokenization trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Char-level là lựa chọn có chủ đích — không phải "default". Hiểu khi nào
+      dùng, khi nào chuyển sang word/subword.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng char-level</div>
+        <p>Ngôn ngữ mới / low-resource (không cần dictionary có sẵn), dữ liệu chính tả/hình thái cần giữ từng ký tự, dữ liệu không phải ngôn ngữ tự nhiên (code, DNA, music), corpus nhỏ (vocab 39 → embedding cực nhẹ), và khi muốn model tự học cách đánh vần — như Char-RNN 16.1 sinh từng chữ.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
+        <p>Nhị nghĩa dài hạn (từ và cụm là unit tốt hơn ký tự), chuỗi quá dài so với context/gradient — 1.115.394 ký tự gãy ra cửa sổ 100 thì mỗi bước chỉ "thấy" 100 ký tự, và bài toán cần pretrained knowledge → dùng subword (BPE/WordPiece) như 16.13/16.14 với Hugging Face.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) <code>standardize="lower"</code> trước khi đếm tần suất; (2) nhớ trừ 2 (pad=0, OOV=1); (3) cửa sổ = seq_length+1 với shift=1 rồi cắt <code>[:-1]</code>/<code>[1:]</code>; (4) shuffle <em>ở cấp cửa sổ</em>, không shuffle từng ký tự; (5) seed cố định (42) để tái lập; (6) <code>prefetch(AUTOTUNE)</code> cho input pipeline.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên trừ 2</strong> → id lệch 2, index sai embedding (0 là pad);
+          (2) <strong>Không lowercase</strong> → "The"/"the" tách token, vocab phình;
+          (3) <strong>window(seq_length)</strong> thay vì +1 → không có target cho ký tự cuối, shape X/y không khớp;
+          (4) <strong>Ký tự lạ khi inference</strong> → OOV (vocab này chỉ có chữ số '3');
+          (5) <strong>Shuffle từng ký tự trước khi window</strong> → cửa sổ lộn xộn, mất cấu trúc ngôn ngữ.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>Word-level</strong> (16.3 IMDb): <code>TextVectorization</code> mặc định, vocab ~10k–50k, có <code>[UNK]</code>, kết hợp <code>Embedding(mask_zero=True)</code> cho padding.
+          <strong>Subword BPE/WordPiece</strong> (16.13–16.14): vocab ~30k, cân bằng OOV ↔ chuỗi ngắn, là standard của Transformer era.
+          <strong>Char-level</strong> (bài này): vocab nhỏ nhất, chuỗi dài nhất — chọn khi muốn học chính tả từ đầu.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường + pip install requirements (cần TensorFlow)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy script --show 2 — verify corpus 1,115,394 và vocab 39</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Đọc make_dataset() — chỉ ra window/shift/flat_map và chỗ cắt [:-1]/[1:]</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Mở lab này — kéo start/seq_length, quan sát X và y lệch 1 ký tự</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Gõ token map — thử ký tự OOV ('0', '"') và tra id thật</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao <code>len(ids)</code> = 1,115,394 — đúng bằng số ký tự của corpus?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        Vì <code>split="character"</code> cắt <strong>mỗi ký tự (kể cả space và xuống dòng) thành một token</strong>, và corpus chỉ dùng các ký tự đều nằm trong vocabulary sau khi <code>adapt()</code> — không có ký tự nào bị gộp hay loại bỏ. <code>standardize="lower"</code> chỉ đổi hoa→thường, không đổi độ dài. Nên chuỗi id có đúng 1.115.394 phần tử.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Tại sao phải làm <code>vectorizer([corpus])[0] − 2</code>?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <code>TextVectorization</code> dành <strong>id 0 cho &lt;PAD&gt; và id 1 cho &lt;OOV&gt;</strong> — hai mục này không phải ký tự thật. Trừ 2 để dồn mọi ký tự về <strong>0-based</strong> (<code>' '</code>→0, <code>'e'</code>→1, …), khớp indexing của <code>Embedding(vocab_size, ...)</code>. <code>vocab = get_vocabulary()[2:]</code> là cách tương ứng: bỏ 2 mục đầu của bảng.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Vì sao <code>window(seq_length + 1)</code> mà không phải <code>window(seq_length)</code>?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        Mỗi mẫu huấn luyện cần <strong>cả input lẫn target</strong>. Cửa sổ 101 ký tự được cắt thành <code>X = w[:-1]</code> (100 ký tự) và <code>y = w[1:]</code> (100 ký tự) — nếu cửa sổ chỉ có 100 thì <code>y</code> sẽ thiếu ký tự cuối và không còn cặp "input → ký tự kế tiếp" đầy đủ. <code>+1</code> chính là "một ký tự mục tiêu".
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Quan hệ giữa <code>X</code> và <code>y</code> trong mỗi batch là gì? Kiểm chứng bằng output thật?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <code>y</code> là <strong>X dịch sang trái 1 ký tự</strong> (mỗi <code>y[t] = X[t+1]</code>). Kiểm chứng từ output thật: X sample bắt đầu <code>"y now, no more."</code> thì y sample là <code>" now, no more."</code>; X kết thúc <code>"petition'd all"</code> thì y kết thúc <code>"petition'd all t"</code> — đúng một ký tự nối tiếp.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Vocabulary có 39 ký tự, nhưng tại sao lab lại báo <code>'0'</code> là OOV?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        Vocabulary được xây <strong>hoàn toàn từ tần suất trong corpus</strong> — chỉ ký tự xuất hiện trong Shakespeare mới có id. Kiểm tra bảng 39 mục: chữ số duy nhất là <code>'3'</code>, không có <code>'0'</code>, không có <code>'"'</code>… Ký tự lạ → &lt;OOV&gt; (id 1) → <strong>−1</strong> sau phép trừ 2. Đây là đặc tính của mọi tokenizer: vocab là thống kê của dữ liệu huấn luyện.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Bài này "no training" — vậy nó chuẩn bị gì cho 16.1 và 16.2?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        Nó sinh đúng <strong>(X, y)</strong> mà Char-RNN cần: X là 100 ký tự context, y là 100 ký tự kế tiếp làm nhãn — loss sẽ so <code>predict(y)</code> với thực tế tại mỗi vị trí. 16.1 (stateless) huấn luyện GRU trên các cửa sổ trộn ngẫu nhiên này; 16.2 (stateful) giữ hidden state xuyên suốt stream với cửa sổ không chồng lấn. Data pipeline đúng → chỉ còn khác nhau cách model "nhớ".
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao NLP cần tokenize trước khi cho vào model?</summary>
+      <div class="soc-a">Model là hàm số trên tensor — mọi input phải là số. Nhưng quan trọng hơn: <strong>đơn vị tokenize quyết định điều model học được</strong>. Char-level cho học chính tả; word-level cho ngữ nghĩa từng từ; subword cân bằng. Sai đơn vị = sai bias ngay từ data pipeline. <strong>Tự kiểm chứng:</strong> so vocab size 39 (bài này) với vocab hàng chục nghìn của word-level — độ lớn biểu đồ embedding thay đổi hoàn toàn.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của cửa sổ shift=1 là gì?</summary>
+      <div class="soc-a">Đó là cách biến <strong>một chuỗi duy nhất</strong> thành hàng nghìn cặp (context, target) giám sát — Supervised Learning từ dữ liệu không nhãn. Mỗi vị trí trong chuỗi đều có thể là một ví dụ: "đọc 100 ký tự này, đoán ký tự kế tiếp". Đây chính là chuẩn của language modeling (lab 11 — mini GPT cũng làm vậy ở cấp token).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify pipeline tokenize đúng?</summary>
+      <div class="soc-a">(1) <code>len(ids)</code> phải bằng số ký tự corpus (bài này: 1.115.394); (2) <code>max(ids)</code> &lt; vocab size, và không có id âm ngoài −1 (OOV); (3) decode ngược: <code>"".join(vocab[i] for i in ids[:N])</code> phải ra đúng text ban đầu; (4) in X/y mẫu — y phải lệch X đúng 1 ký tự (output thật đã làm bước này).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu bỏ <code>standardize="lower"</code> thì sao?</summary>
+      <div class="soc-a">"The" và "the" thành 2 token riêng — corpus chia nhỏ, tần suất mỗi token giảm, vocab phình (mỗi chữ hoa thêm 1 mục). bù lại, model phân biệt được vốn từ viết hoa (tên riêng, đầu câu). Trade-off kinh điển: <strong>invariance vs information</strong>. Lab word-level (16.3) mặc định cũng hạ chữ; GPT/BPE hiện đại giữ cả hai dạng nhưng dùng subword để kiểm tần suất.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Char-level đổi lấy gì so với word-level?</summary>
+      <div class="soc-a"><strong>Nhận</strong>: vocab 39 thay vì hàng chục nghìn, gần như không OOV, giữ chính tả/morphology, dữ liệu nhỏ vẫn train được. <strong>Trả</strong>: chuỗi dài gấp ~4–6 lần (1 từ ≈ 4–6 ký tự) → RNN phải steps nhiều hơn, gradient đi xa hơn; mỗi step "ý nghĩa" thấp hơn (một chữ cái không mang nghĩa). Transformer context càng khan hiếm với chuỗi dài.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Pipeline này có thể hỏng thế nào?</summary>
+      <div class="soc-a">(1) <strong>Không trừ 2</strong> → mọi id lệch, model học sai bảng tra; (2) <strong>adapt trên sample khác corpus</strong> → vocab khác, id không khớp checkpoint đã lưu; (3) <strong>Ký tự lạ khi inference</strong> (emoji, số 0) → OOV âm; (4) <strong>Shuffle trước khi window</strong> → cửa sổ trộn loạn ký tự, mất cấu trúc; (5) <strong>seq_length đổi giữa train/infer</strong> → shape mismatch. Luôn lưu vectorizer cùng model.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết cửa sổ sinh "đúng"?</summary>
+      <div class="soc-a">(1) Shape: X và y cùng <code>(batch, seq_length)</code>; (2) Off-by-one test: <code>np.array_equal(y[:, :-1], X[:, 1:])</code> phải <code>True</code> — đây là assertion mạnh nhất; (3) Decode một mẫu và đọc văn bản — cửa sổ phải là chuỗi liền mạch, không bị đứt; (4) Số cửa sổ = N − seq_length với shift=1 (bài này: 1.115.294).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Nối bài này với các lab còn lại của chương 16?</summary>
+      <div class="soc-a"><strong>16.1</strong> (stateless Char-RNN) train GRU trên đúng dataset này — temperature/top-k sampling sinh text; <strong>16.2</strong> (stateful) đổi sang cửa sổ không chồng lấn + giữ state; <strong>16.3</strong> IMDb chuyển sang word-level + <code>mask_zero=True</code>; <strong>16.5–16.6</strong> seq2seq dùng token level cho dịch máy; <strong>lab 11</strong> (mini GPT) áp dụng next-token prediction ở cấp token của Transformer; <strong>16.13–16.14</strong> Hugging Face dùng pretrained tokenizer (BPE/WordPiece).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng character-level vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>OCR / handwriting</strong> — model sinh từng ký tự; (2) <strong>Spell-check &amp; text generation char-level</strong> cho game/novel (Char-RNN kinh điển); (3) <strong>Code generation</strong> nhỏ (đơn vị là ký tự/byte); (4) <strong>Low-resource languages</strong> chưa có tokenizer pretrained — train char/subword từ corpus sạch; (5) <strong>Fingerprinting text</strong>: tokenize + hash chuỗi id để so trùng đoạn văn. Production: đóng gói <code>TextVectorization</code> layer cùng model (<code>model = tf.keras.Sequential([vectorizer, ...])</code>) để không lệch vocab khi deploy.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng lại script
+        <code>00_character_tokenization_and_windows.py</code> — (1) chạy
+        <code>--seq-length 50 --batch-size 64</code>, ghi lại shape và so
+        với mặc định 100/32; (2) viết 5 dòng Python tính số cửa sổ
+        <code>N − seq_length</code> và đối chiếu với
+        <code>sum(1 for _ in ds.unbatch())</code>; (3) chạy với
+        <code>standardize</code> tắt (đặt <code>standardize=None</code>),
+        so vocabulary size — bao nhiêu ký tự hoa được thêm vào?; (4)
+        nối tiếp: nối dataset của bạn vào GRU ở 16.1, train 3 epoch,
+        sinh 200 ký tự và so temperature 0.5 vs 1.2.
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>split="character" + lower</strong> — corpus 1.115.394 ký tự Shakespeare → vocab chỉ <strong>39</strong> mục, sắp theo tần suất.</li>
+      <li><strong>Trừ 2 cho id</strong> — bỏ &lt;PAD&gt; (0) và &lt;OOV&gt; (1), đưa ký tự về 0-based trước khi cho vào embedding.</li>
+      <li><strong>Cửa sổ 101, shift 1</strong> — cắt <code>X=w[:-1]</code>, <code>y=w[1:]</code>: y luôn lệch X đúng 1 ký tự, shape <code>(32, 100)</code>.</li>
+      <li><strong>No training</strong> — bài sinh data; model GRU xuất hiện ở 16.1 (stateless) và 16.2 (stateful, cửa sổ không chồng lấn).</li>
+      <li><strong>Vocab = thống kê corpus</strong> — chỉ có chữ số <code>'3'</code>; ký tự lạ là OOV → luôn kiểm tra ký tự đầu vào.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>character tokenization</dt><dd>Cắt văn bản theo từng ký tự (kể cả space, xuống dòng) — vocab nhỏ, chuỗi dài, gần như không OOV.</dd></div>
+      <div><dt>TextVectorization</dt><dd>Layer Keras: <code>adapt()</code> xây vocabulary, biến chuỗi ký tự thành dãy id. Đây dùng <code>split="character", standardize="lower"</code>.</dd></div>
+      <div><dt>vocabulary (vocab)</dt><dd>Bảng tra token → id. Bài này 39 mục, sắp theo tần suất giảm dần; index 0 = pad, 1 = OOV trước khi trừ 2.</dd></div>
+      <div><dt>sliding window</dt><dd>Cửa sổ trượt: <code>window(seq_length+1, shift=1)</code> sinh 1.115.294 cửa sổ từ corpus — mỗi cửa sổ một ví dụ huấn luyện.</dd></div>
+      <div><dt>next-character prediction</dt><dd>Task: đọc 100 ký tự context (X), dự đoán ký tự kế tiếp (y) — language modeling cơ bản nhất, nền của Char-RNN và GPT.</dd></div>
+      <div><dt>OOV (out-of-vocabulary)</dt><dd>Ký tự/từ không có trong vocab → &lt;OOV&gt; id 1, thành −1 sau phép trừ 2. Xuất hiện khi input lệch phân phối với corpus huấn luyện.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 16 · Lesson 16.0 — Character Tokenization and Windows</span>
+    <span class="mono">corpus 1,115,394 · vocab 39 · window 100+1 · X (32, 100) · seed 42</span>
+  </div>
+</footer>
+
+<script type="application/json" id="lesson-data">{"vocab": [" ", "e", "t", "o", "a", "i", "h", "s", "r", "n", "\n", "l", "d", "u", "m", "y", "w", ",", "c", "f", "g", "b", "p", ":", "k", "v", ".", "'", ";", "?", "!", "-", "j", "q", "x", "z", "3", "&", "$"], "excerpt": "first citizen:\nbefore we proceed any further, hear me speak.\n\nall:\nspeak, speak.\n\nfirst citizen:\nyou are all resolved rather to die than to famish?\n\nall:\nresolved. resolved.\n\nfirst citizen:\nfirst, you know caius marcius is chief enemy to the people.\n\nall:\nwe know't, we know't.\n\nfirst citizen:\nlet us kill him, and we'll have corn at our own price.\nis't a verdict?\n\nall:\nno more talking on't; let it be done: away, away!\n\nsecond citizen:\none word, good citizens.\n\nfirst citizen:\nwe are accounted poor citizens, the patricians good.\nwhat authority surfeits on would relieve us: if they\nwould yield us but the superfluity, while it were\nwholesome, we might guess they relieved us humanely;\nbut they think we are too dear: the leanness that\nafflicts us, the object of our misery, is as an\ninventory to particularise their abundance; our\nsufferance is a gain to them let us revenge this with\nour pikes, ere we become rakes: for the gods know i\nspeak this in hunger for bread, not in thirst for revenge.\n\nsecond citizen:\nwould you proceed especially against caius marcius?\n\nall:\nagainst him first: he's a very dog to the commonalty.\n\nsecond citizen:\nconsider you what services he has done for his country?\n\nfirst citizen:\nvery well; and could be content to give him good\nreport fort, but that he pays himself with being proud.\n\nsecond citizen:\nnay, but speak not maliciously.\n\nfirst citizen:\ni say unto you, what he hath done famously, he did\nit to that end: though soft-conscienced men can be\ncontent to say it was for his country he did it to\nplease his mother and to be partly proud; which he\nis, even till the altitude of his virtue.\n\nsecond citizen:\nwhat he cannot help in his nature, you account a\nvice in him. you must in no way say he is covetous.\n\nfirst citizen:\nif i must not, i need not be barren of accusations;\nhe hath faults, with surplus, to tire in repetition.\nwhat shouts are these? the other side o' the city\nis risen: why stay we prating here? to the capitol!\n\nall:\ncome, come.\n\nfirst citizen:\nsoft! who comes here?\n\nsecond citizen:\nworthy menenius agrippa; one that hath always loved\nthe people.\n\nfirst citizen:\nhe's one honest enough: would all the rest were so!\n\nmenenius:\nwhat work's, my countrymen, in hand? where go you\nwith bats and clubs? the matter? speak, i pray you.\n\nfirst citizen:\nour business is not unknown to the senate; they have\nhad inkling this fortnight what we intend to do,\nwhich now we'll show 'em in deeds. they say poor\nsuitors have strong breaths: they shall know we\nhave strong arms too.\n\nmenenius:\nwhy, masters, my good friends, mine honest neighbours,\nwill you undo yourselves?\n\nfirst citizen:\nwe cannot, sir, we are undone already.\n\nmenenius:\ni tell you, friends, most charitable care\nhave the patricians of you. for your wants,\nyour suffering in this dearth, you may as well\nstrike at the heaven with your staves as lift them\nagainst the roman state, whose course will on\nthe way it takes, cracking ten thousand curbs\nof more strong link asunder than can ever\nappear in your impediment. for the dearth,\nthe gods, not the patricians, make it, and\nyour knees to them, not arms, must help. alack,\nyou are transported by calamity\nthither where more attends you, and you slander\nthe helms o' the state, who care for you like fathers,\nwhen you curse them as enemies.\n\nfirst citizen:\ncare for us! true, indeed! they ne'er cared for us\nyet: suffer us to famish, and their store-houses\ncrammed with grain; make edicts for usury, to\nsupport usurers; repeal daily any wholesome act\nestablished against the rich, and provide more\npiercing statutes daily, to chain up and restrain\nthe poor. if the wars eat us not up, they will; and\nthere's all the love they bear us.\n\nmenenius:\neither you must\nconfess yourselves wondrous malicious,\nor be accused of folly. i shall tell you\na pretty tale: it may be you have heard it;\nbut, since it serves my purpose, i will venture\nto stale 't a little more.\n\nfirst citizen:\nwell, i'll hear it, sir: yet you must not think to\nfob off our disgrace with a tale: but, an 't please\nyou, deliver.\n\nmenenius:\nthere was a time when all the body's members\nrebell'd against the belly, thus accused it:\nthat only like a gulf it did remain\ni' the midst o' the body, idle and unactive,\nstill cupboarding the viand, never bearing\nlike labour with the rest, where the other instruments\ndid see and hear, devise, instruct, walk, feel,\nand, mutually participate, did minister\nunto the appetite and affection common\nof the whole body. the belly answer'd--\n\nfirst citizen:\nwell, sir, what answer made the belly?\n\nmenenius:\nsir, i shall tell you. with a kind of smile,\nwhich ne'er came from the lungs, but even thus--\nfor, look you, i may make the belly smile\nas well as speak--it tauntingly replied\nto the discontented members, the mutinous parts\nthat envied his receipt; even so most fitly\nas you malign our senators for that\nthey are not such as you.\n\nfirst citizen:\nyour belly's answer? what!\nthe kingly-crowned head, the vigilant eye,\nthe counsellor heart, the arm our soldier,\nour steed the leg, the tongue our trumpeter.\nwith other muniments and petty helps\nin this our fabric, if that they--\n\nmenenius:\nwhat then?\n'fore me, this fellow speaks! what then? what then?\n\nfirst citizen:\nshould by the cormorant belly be restrain'd,\nwho is the sink o' the body,--\n\nmenenius:\nwell, what then?\n\nfirst citizen:\nthe former agents, if they did complain,\nwhat could the belly answer?\n\nmenenius:\ni will tell you\nif you'll bestow a small--of what you have little--\npatience awhile, you'll hear the belly's answer.\n\nfirst citizen:\nye're long about it.\n\nmenenius:\nnote me this, good friend;\nyour most grave belly was deliberate,\nnot rash like his accusers, and thus answer'd:\n'true is it, my incorporate friends,' quoth he,\n'that i receive the general food at first,\nwhich you do live upon; and fit it is,\nbecause i am the store-house and the shop\nof the whole body: but, if you do remember,\ni send it through the rivers of your blood,\neven to the court, the h", "n_chars": 1115394, "n_vocab": 39}</script>
+<script>
+"use strict";
+
+/* ── Error handler: hiển thị lỗi JS trong lab area ── */
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab: window explorer + token map ══ */
+(() => {
+  const DATA = JSON.parse(document.getElementById("lesson-data").textContent);
+  const $ = id => document.getElementById(id);
+  const EXCERPT = DATA.excerpt;
+  const VOCAB = DATA.vocab;   // 39 items, index = id (0-based after -2)
+  const N_CHARS = DATA.n_chars; // 1115394
+
+  /* ── Token map: char → id ── */
+  const charToId = {};
+  VOCAB.forEach((ch, id) => { charToId[ch] = id; });
+
+  function tokenId(ch) {
+    if (ch in charToId) return charToId[ch];
+    return -1; // OOV (id 1 in original, -1 after -2)
+  }
+
+  /* ── Window explorer: render X and y ── */
+  function renderWindow(start, seqLen) {
+    const end = Math.min(start + seqLen, EXCERPT.length);
+    const yEnd = Math.min(start + seqLen + 1, EXCERPT.length);
+    const xStr = EXCERPT.slice(start, end);
+    const yStr = EXCERPT.slice(start + 1, yEnd);
+
+    // X ids
+    const xIds = [];
+    for (let i = 0; i < xStr.length; i++) xIds.push(tokenId(xStr[i]));
+    // y ids
+    const yIds = [];
+    for (let i = 0; i < yStr.length; i++) yIds.push(tokenId(yStr[i]));
+
+    // Render X row
+    const xHtml = [...xStr].map((ch, i) => {
+      const id = xIds[i];
+      const cls = id === -1 ? "oov" : "xok";
+      const display = ch === " " ? "␣" : ch === "\n" ? "↵" : ch;
+      return `<span class="${cls}" title="id=${id}">${display}</span>`;
+    }).join("");
+
+    // Render y row (shifted left by 1)
+    const yHtml = [...yStr].map((ch, i) => {
+      const id = yIds[i];
+      const cls = id === -1 ? "oov" : "yok";
+      const display = ch === " " ? "␣" : ch === "\n" ? "↵" : ch;
+      return `<span class="${cls}" title="id=${id}">${display}</span>`;
+    }).join("");
+
+    $("winView").innerHTML = `
+      <div class="win-rows">
+        <div class="win-label">X (input):</div>
+        <div class="win-chars">${xHtml}</div>
+        <div class="win-label">y (target, lệch +1):</div>
+        <div class="win-chars">${yHtml}</div>
+      </div>`;
+
+    // Readouts
+    const windows = N_CHARS - seqLen;
+    const batches = Math.ceil(windows / 32);
+    $("valXshape").textContent = `(32, ${seqLen})`;
+    $("valYshape").textContent = `(32, ${seqLen})`;
+    $("valWindows").textContent = windows.toLocaleString("vi-VN");
+    $("valBatches").textContent = batches.toLocaleString("vi-VN");
+    $("valXids").textContent = xIds.slice(0, 8).join(", ");
+    $("valYids").textContent = yIds.slice(0, 8).join(", ");
+    $("valOov").textContent = "0";
+    $("winMeta").textContent = `start=${start}, seq=${seqLen}, X_len=${xStr.length}, y_len=${yStr.length}`;
+    $("labInterpret").textContent =
+      `Cửa sổ [${start}, ${start+seqLen}) trong excerpt 6000 ký tự. ` +
+      `X = ${seqLen} ký tự đầu, y = ${seqLen} ký tự kế tiếp (lệch 1). ` +
+      `Trong full corpus (1,115,394 ký tự): ${windows.toLocaleString("vi-VN")} cửa sổ.`;
+  }
+
+  /* ── Token map: render table for input text ── */
+  function renderTokenMap(text) {
+    if (!text) {
+      $("tok-tbody").innerHTML = `<tr><td colspan="5" class="muted">Nhập text ở lab phía trên…</td></tr>`;
+      $("tokMeta").textContent = "—";
+      $("valOov").textContent = "—";
+      return;
+    }
+
+    const rows = [];
+    let oovCount = 0;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      const id = tokenId(ch);
+      const isOov = id === -1;
+      if (isOov) oovCount++;
+      const code = ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+      const display = ch === " " ? "␣" : ch === "\n" ? "↵" : ch;
+      const note = isOov ? '<span style="color:var(--danger)">OOV</span>' :
+                   id === 0 ? '<span class="muted">space</span>' :
+                   id === 10 ? '<span class="muted">newline</span>' : "";
+      rows.push(`<tr>
+        <td class="num">${i + 1}</td>
+        <td class="mono" style="font-size:1.1em">${display}</td>
+        <td class="mono">U+${code}</td>
+        <td class="num ${isOov ? '' : 'good'}">${id === -1 ? "−1 (OOV)" : id}</td>
+        <td>${note}</td>
+      </tr>`);
+    }
+
+    $("tok-tbody").innerHTML = rows.join("");
+    $("tokMeta").textContent = `${text.length} chars, ${oovCount} OOV`;
+    $("valOov").textContent = oovCount;
+  }
+
+  /* ── Controls ── */
+  const seqSlider = $("seqSlider");
+  const startSlider = $("startSlider");
+  const tokInput = $("tokInput");
+
+  function updateFromSlider() {
+    const seqLen = parseInt(seqSlider.value, 10);
+    const start = parseInt(startSlider.value, 10);
+    $("seqLabel").textContent = seqLen;
+    $("startLabel").textContent = start;
+    startSlider.max = Math.max(0, EXCERPT.length - seqLen - 1);
+    renderWindow(start, seqLen);
+  }
+
+  function updateFromInput() {
+    renderTokenMap(tokInput.value);
+  }
+
+  seqSlider.addEventListener("input", updateFromSlider);
+  startSlider.addEventListener("input", updateFromSlider);
+  tokInput.addEventListener("input", updateFromInput);
+
+  // Initial render
+  updateFromSlider();
+  updateFromInput();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l160-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l160-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+
+
+</body>
+</html>

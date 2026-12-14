@@ -1,0 +1,1672 @@
+<meta charset="utf-8">
+<title>16.10 Beam Search Decoder</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='1' y='3' width='10' height='3' fill='%231f77b4'/><rect x='3' y='8' width='10' height='3' fill='%23ff7f0e'/><rect x='5' y='13' width='10' height='3' fill='%232ca02c'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 16.10 về Beam Search Decoder: beam search giải mã, giữ top-k giả thuyết, beam width, length penalty, log probability, greedy decoding, EOS/SOS, toy deterministic next-token model, generic beam search decoder bằng numpy, so sánh beam width 1 2 3 5, bài NLP RNN Attention chương 16. Hay còn gọi là bài beam search, bài giải mã top-k, lesson 16.10.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 9.x/16.1 + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Beam playground": select beam_width {1,2,3,5}
+   + slider length_penalty 0.0–1.0 + slider bước trace → ladder
+   bar exp(logp), bảng trace từng bước, bảng so sánh beam_width
+   (α=0, khớp output Python), bảng transitions; JS mirror đúng
+   beam_search() của 10_beam_search_decoder.py. Frame First
+   Principles + Socratic 9 tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 16.10</span>
+    <span class="name">Beam Search Decoder</span>
+    <span class="file mono">10_beam_search_decoder.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 16 · NLP with RNNs &amp; Attention phần 10</span>
+    <h1>Beam Search Decoder — giữ top-k giả thuyết</h1>
+    <p class="lead">
+      Greedy decoding chọn token tốt nhất từng bước và có thể mắc kẹt —
+      <strong>beam search giữ lại top-k giả thuyết</strong> một phần, cộng
+      <strong>log probability</strong> cả chuỗi rồi prune về k cái tốt nhất.
+      Bài này viết decoder generic bằng numpy thuần, chạy trên toy model
+      deterministic 5 token và đo <strong>length penalty</strong> —
+      kết quả tái lập tuyệt đối: top-1 <span class="mono">[0,2,4,1]</span>
+      với <span class="mono">logp = −0.996</span>.
+    </p>
+    <ul class="chips">
+      <li>beam_width = 3</li>
+      <li>max_length = 6</li>
+      <li>length_penalty = 0.0</li>
+      <li>top-k partial hypotheses</li>
+      <li>greedy = beam_width 1</li>
+      <li>log_probability additive</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao greedy chưa đủ và beam search giữ gì?</h2>
+    <p class="intro prose">
+      Học theo Chapter 16 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron) — phần giải mã (decoding) cho encoder–decoder và
+      Transformer. Bài 16.10 đi thẳng vào thuật toán beam search với
+      script <code>10_beam_search_decoder.py</code>.
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> chọn đường đi bằng cách rẽ chỗ sáng nhất từng bước (greedy) có thể kẹt trong ngõ cụt; beam search là giữ lại 3–5 đường "đang sáng" nhất và so sánh cả hành trình, không chỉ bước cuối.</p>
+<p><strong>Bài này học gì:</strong> beam search giải mã — giữ top-k giả thuyết một phần (partial hypotheses), cộng log-prob, prune theo rank có length penalty, chạy trên toy model deterministic.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được greedy khác beam ở đâu, tự chạy script và chỉnh <code>beam_width</code>/<code>length_penalty</code>, biết khi nào dùng beam search trong sản phẩm.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+beam width = độ rộng beam (số giả thuyết giữ lại) ·
+hypothesis = giả thuyết (chuỗi token đang xét) ·
+decoding = giải mã (sinh chuỗi output từ model) ·
+log probability = log xác suất (cộng thay vì nhân) ·
+EOS = token kết thúc chuỗi.</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Máy dịch / chatbot cần sinh chuỗi token tốt nhất — nhưng greedy (argmax từng bước) chỉ đi đúng 1 đường. Token "có vẻ tốt nhất ở bước này" không đảm bảo chuỗi tổng thể tốt nhất (local trap), và ta không bao giờ biết còn đường nào tốt hơn bị bỏ lỡ.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Beam search là decoder mặc định của rất nhiều hệ thống NMT/seq2seq. Hiểu prune theo top-k + length penalty → giải thích được tại sao đổi <code>num_beams</code> đổi output, tự kiểm chứng log-prob trên toy model, và chọn đúng chiến lược decoding cho bài toán.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Greedy decoding (bài 16.1 đã thấy <code>top-k sampling</code> / <code>temperature</code>) — hoặc sampling ngẫu nhiên. Greedy nhanh nhưng chỉ 1-best; sampling đa dạng nhưng không trả về chuỗi có xác suất cao nhất.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Greedy</em> kẹt local: trong bài này greedy may mắn trùng top-1, nhưng nói chung không có guarantee — thử đổi bảng <code>transitions</code> là thấy ngay. <em>Sampling</em> không tối ưu log-prob. <em>Exhaustive search</em> duyệt hết V<sup>max_length</sup> chuỗi — không khả thi. Beam search = prune có kiểm soát, chi phí tuyến tính theo <code>beam_width</code>.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Greedy vs Beam search — 1-best vs top-k</h3>
+    <div class="fx">
+      <span class="lbl">Greedy: argmax từng bước · Beam: giữ top-k theo tổng log-prob cả chuỗi</span>
+      greedy = beam_width 1 &nbsp;·&nbsp;
+      mỗi bước: beam × top-k token → candidates → prune về beam_width
+    </div>
+    <ul class="vars">
+      <li><strong>Log-prob cộng dồn</strong>: log P(y | x) = Σ<sub>t</sub> log P(y<sub>t</sub> | y<sub>&lt;t</sub>) — cộng thay vì nhân xác suất (tránh underflow số thực)</li>
+      <li>Bài này (beam_width=3, max_length=6): 3 giả thuyết cuối <span class="mono">[0,2,4,1] −0.996</span> · <span class="mono">[0,3,4,1] −1.487</span> · <span class="mono">[0,4,1] −2.688</span></li>
+      <li>Greedy (beam_width=1) cho cùng top-1 <span class="mono">[0,2,4,1] −0.996</span> — toy model này may mắn, nhưng beam còn giữ 2 phương án dự phòng để so sánh</li>
+      <li>Ứng viên mỗi bước: 3 beam × 3 token = 9 chuỗi, prune về 3 — chi phí O(max_length · beam_width · k), không phải O(V<sup>max_length</sup>)</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Length penalty — sửa bias chuỗi ngắn</h3>
+    <div class="fx">
+      <span class="lbl">Rank để prune (Wu et al., 2016): score = Σ log P / ((5 + |y|) / 6)^α</span>
+      α = length_penalty &nbsp;·&nbsp;
+      α = 0 → xếp theo raw log-prob &nbsp;·&nbsp;
+      α &gt; 0 → chuỗi dài được "chống đỡ" khi so sánh
+    </div>
+    <ul class="vars">
+      <li>Code dùng <code>rank()</code> <em>lúc prune</em>, nhưng hàm trả về sắp lại theo <strong>raw log-prob</strong> — chi tiết dễ miss khi đọc source</li>
+      <li>Trong bài: α = 0.0 / 0.6 / 1.0 cho <strong>cùng 3 kết quả</strong> — toy model quá ngắn nên penalty chưa tạo khác biệt; số liệu verify bằng cách chạy thật</li>
+      <li>Finished beam được <strong>mang đi nguyên trạng</strong> (không expand tiếp, không mất điểm) — nếu không, chuỗi đã kết thúc sẽ "chết oan" hoặc bị nhân thêm xác suất</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> Hugging Face <code>model.generate(num_beams=5,
+      length_penalty=1.0)</code> chính là thuật toán này. <code>num_beams=1</code>
+      = greedy. Khi cần tái lập tuyệt đối: beam search deterministic — cùng
+      model, cùng tham số → cùng output, không có random nào.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Script bài này <strong>chỉ cần numpy</strong> — không tải data, không
+      huấn luyện, chạy dưới 1 giây. Mọi số trong trang được lấy từ
+      <code>10_beam_search_decoder.py</code> chạy thật (deterministic,
+      không seed vì không có ngẫu nhiên).
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter16_nlp_rnns_attention_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 10_beam_search_decoder.py        <span class="dim"># chỉ cần numpy — không tải gì</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_16_10.html</code><span>Trang bạn đang đọc — lab beam playground</span></li>
+      <li><code>10_beam_search_decoder.py</code><span>beam_search() generic + toy deterministic model</span></li>
+      <li><code>README.md</code><span>Lab map chương 16 (18 labs)</span></li>
+      <li><code>requirements.txt</code><span>numpy&gt;=1.24 (nhóm core educational)</span></li>
+      <li><code>outputs/</code><span>Bài này không sinh figure/CSV — output là terminal</span></li>
+      <li><code>09_transformer_translation_en_es.py</code><span>Anh em 16.9 — Transformer NMT: encoder, causal decoder mask, cross-attention, training</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Generic beam search decoder — lõi thuật toán</h3>
+    <div class="snippet">
+      <header>10_beam_search_decoder.py · beam_search() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">beam_search</span>(step_fn, start_tokens, end_id, beam_width=<span class="tok-n">3</span>, max_length=<span class="tok-n">20</span>, length_penalty=<span class="tok-n">0.0</span>):
+    <span class="tok-c"># step_fn(prefix) trả về xác suất token kế tiếp; prefix là list token ID</span>
+    beams = [(list(start_tokens), <span class="tok-n">0.0</span>, <span class="tok-k">False</span>)]
+    <span class="tok-k">for</span> _ <span class="tok-k">in</span> range(max_length):
+        candidates = []
+        all_finished = <span class="tok-k">True</span>
+        <span class="tok-k">for</span> seq, logp, finished <span class="tok-k">in</span> beams:
+            <span class="tok-k">if</span> finished:
+                candidates.append((seq, logp, <span class="tok-k">True</span>))   <span class="tok-c"># finished: mang đi nguyên trạng</span>
+                <span class="tok-k">continue</span>
+            all_finished = <span class="tok-k">False</span>
+            probs = np.asarray(step_fn(seq), dtype=np.float64)
+            probs = np.clip(probs, <span class="tok-n">1e-12</span>, <span class="tok-n">1.0</span>)           <span class="tok-c"># tránh log(0)</span>
+            probs /= probs.sum()                          <span class="tok-c"># chuẩn hóa lại</span>
+            top_ids = np.argsort(probs)[-beam_width:][::-1]   <span class="tok-c"># top-k xác suất</span>
+            <span class="tok-k">for</span> token_id <span class="tok-k">in</span> top_ids:
+                new_seq = seq + [int(token_id)]
+                new_logp = logp + float(np.log(probs[token_id]))  <span class="tok-c"># cộng dồn</span>
+                candidates.append((new_seq, new_logp, int(token_id) == end_id))
+        <span class="tok-k">if</span> all_finished:
+            <span class="tok-k">break</span>
+        <span class="tok-k">def</span> <span class="tok-n">rank</span>(item):
+            seq, score, _ = item
+            denom = ((<span class="tok-n">5</span> + max(<span class="tok-n">1</span>, len(seq))) / <span class="tok-n">6</span>) ** length_penalty
+            <span class="tok-k">return</span> score / denom
+        beams = sorted(candidates, key=rank, reverse=<span class="tok-k">True</span>)[:beam_width]  <span class="tok-c"># prune</span>
+        <span class="tok-k">if</span> all(b[<span class="tok-n">2</span>] <span class="tok-k">for</span> b <span class="tok-k">in</span> beams):
+            <span class="tok-k">break</span>
+    <span class="tok-k">return</span> sorted(beams, key=<span class="tok-k">lambda</span> b: b[<span class="tok-n">1</span>], reverse=<span class="tok-k">True</span>)  <span class="tok-c"># trả về theo raw logp</span></pre>
+    <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+      3 điểm cần đọc kỹ: (1) finished beam đi qua nguyên trạng;
+      (2) <code>rank()</code> có length_penalty chỉ dùng lúc prune;
+      (3) return sắp theo <strong>raw log-prob</strong>, không phải rank.
+    </p>
+    </div>
+
+    <h3 style="margin-top:26px">Toy deterministic model — bảng chuyển trạng thái</h3>
+    <div class="snippet">
+      <header>10_beam_search_decoder.py · main() (trích)</header>
+<pre><span class="tok-c"># Vocabulary: 0=SOS, 1=EOS, 2=red, 3=blue, 4=bird</span>
+transitions = {
+    <span class="tok-n">0</span>: np.array([.<span class="tok-n">01</span>, .<span class="tok-n">01</span>, .<span class="tok-n">55</span>, .<span class="tok-n">35</span>, .<span class="tok-n">08</span>]),   <span class="tok-c"># từ SOS: red .55, blue .35</span>
+    <span class="tok-n">2</span>: np.array([.<span class="tok-n">01</span>, .<span class="tok-n">05</span>, .<span class="tok-n">05</span>, .<span class="tok-n">10</span>, .<span class="tok-n">79</span>]),   <span class="tok-c"># từ red: bird .79</span>
+    <span class="tok-n">3</span>: np.array([.<span class="tok-n">01</span>, .<span class="tok-n">08</span>, .<span class="tok-n">10</span>, .<span class="tok-n">05</span>, .<span class="tok-n">76</span>]),   <span class="tok-c"># từ blue: bird .76</span>
+    <span class="tok-n">4</span>: np.array([.<span class="tok-n">01</span>, .<span class="tok-n">85</span>, .<span class="tok-n">05</span>, .<span class="tok-n">05</span>, .<span class="tok-n">04</span>]),   <span class="tok-c"># từ bird: EOS .85</span>
+}
+step = <span class="tok-k">lambda</span> prefix: transitions.get(prefix[-<span class="tok-n">1</span>], np.array([.<span class="tok-n">01</span>, .<span class="tok-n">95</span>, .<span class="tok-n">01</span>, .<span class="tok-n">01</span>, .<span class="tok-n">02</span>]))
+results = beam_search(step, [<span class="tok-n">0</span>], end_id=<span class="tok-n">1</span>, beam_width=<span class="tok-n">3</span>, max_length=<span class="tok-n">6</span>)</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 10_beam_search_decoder.py · output thật</header>
+<pre>[0, 2, 4, 1] log_probability=-0.996 finished=True
+[0, 3, 4, 1] log_probability=-1.487 finished=True
+[0, 4, 1] log_probability=-2.688 finished=True</pre>
+    </div>
+
+    <p class="muted" style="font-size:0.88rem;margin-top:10px">
+      <strong>Đọc output:</strong> chuỗi tốt nhất SOS→red→bird→EOS:
+      ln(0.55) + ln(0.79) + ln(0.85) = <span class="mono">−0.996</span>.
+      Phương án 2: ln(0.35) + ln(0.76) + ln(0.85) =
+      <span class="mono">−1.487</span>. Phương án 3 "ngắn nhưng chưa chắc đã
+      xong": ln(0.08) + ln(0.85) = <span class="mono">−2.688</span> —
+      beam_width=3 nên [0,4,1] lọt top-3 dù kém top-1 hơn 1.69 nats.
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Beam playground — top-k giả thuyết từng bước</h2>
+    <p class="intro prose">
+      Lab chạy lại <strong>đúng thuật toán <code>beam_search()</code></strong>
+      bằng JavaScript mirror cùng bảng <code>transitions</code> — số liệu
+      deterministic và khớp output Python ở terminal (verify bằng cách chạy
+      lp=0). Chọn <code>beam_width</code>, kéo <code>length_penalty</code>
+      và bước trace để xem beam giữ lại những giả thuyết nào.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để tính beam search — hãy bật JavaScript.</p></noscript>
+        <div id="ladder" aria-live="polite">
+          <p class="muted" style="font-size:0.85rem;margin:0">Đang tính beam search…</p>
+        </div>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span class="mono">0=SOS · 1=EOS · 2=red · 3=blue · 4=bird</span>
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Beam đang mở</span>
+        <span><i class="sw-dot" style="background:var(--success)"></i>Đã finished (EOS)</span>
+        <span class="mono" id="ladderNote">Bar = xác suất chuỗi exp(logp)</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="bwSelect">Beam width</label>
+            <span class="c-value" id="bwLabel">3</span>
+          </div>
+          <select id="bwSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="1">1 — greedy (1-best)</option>
+            <option value="2">2 — top-2 giả thuyết</option>
+            <option value="3" selected>3 — top-3 (mặc định bài)</option>
+            <option value="5">5 — top-5 (thêm phương án dài)</option>
+          </select>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="lpSlider">Length penalty α</label>
+            <span class="c-value" id="lpLabel">0.0</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="lpSlider" min="0" max="1" step="0.1" value="0" aria-label="Length penalty">
+          </div>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="stepSlider">Bước trace t</label>
+            <span class="c-value" id="stepLabel">1</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="stepSlider" min="1" max="3" step="1" value="1" aria-label="Bước trace">
+          </div>
+          <p class="ctrl-note">
+            <strong>beam_width=1</strong> = greedy: ra đúng top-1
+            <span class="mono">[0,2,4,1] −0.996</span>.
+            <strong>beam_width=3</strong> (mặc định): 9 ứng viên/bước → giữ 3,
+            có <span class="mono">[0,4,1]</span> finished sớm ở t=2.
+            <strong>beam_width=5</strong>: thêm 2 chuỗi dài
+            <span class="mono">[0,2,3,4,1]</span> và <span class="mono">[0,3,2,4,1]</span>.
+            Kéo α &gt; 0 để thấy rank score đổi trong lúc prune.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Tại cấu hình hiện tại</h3>
+          <dl>
+            <dt>Best hypothesis</dt><dd class="good" id="valBest">—</dd>
+            <dt>Log-prob (raw)</dt><dd id="valLogp">—</dd>
+            <dt>Số bước trace</dt><dd id="valSteps">—</dd>
+            <dt>Ứng viên ở bước t</dt><dd id="valCand">—</dd>
+            <dt>Beam giữ lại</dt><dd id="valKept">—</dd>
+            <dt>Đã finished</dt><dd id="valDone">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · Trace từng bước (cấu hình hiện tại)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>#</th><th>Hypothesis</th><th>Token sequence</th><th>Log-prob</th><th>Rank score</th><th>Trạng thái</th></tr>
+        </thead>
+        <tbody id="traceTbody">
+          <tr><td colspan="6" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted" style="font-size:0.85rem;margin-top:8px">
+      Đọc bảng: ở t=1 mọi beam đều mở; t=2 có beam finished
+      <span class="mono">[0,4,1]</span> được mang nguyên trạng; t=3 (mặc định)
+      tất cả finished → loop <code>break</code>, trả về sort theo raw log-prob.
+    </p>
+
+    <h3 style="margin-top:26px">Bảng 2 · So sánh beam_width (α = 0 — khớp output Python)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>beam_width</th><th>Chiến lược</th><th>Kết quả (sort theo log-prob)</th><th>Top-1 logp</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody id="cmpTbody">
+          <tr><td colspan="5" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 3 · Bảng chuyển trạng thái (từ source)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Token kế sau ↓ / Token hiện tại →</th><th>0 SOS</th><th>1 EOS</th><th>2 red</th><th>3 blue</th><th>4 bird</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="mono">0 (SOS)</td><td class="num">0.01</td><td class="num">0.01</td><td class="num">0.55</td><td class="num">0.35</td><td class="num">0.08</td></tr>
+          <tr><td class="mono">1 (EOS)</td><td class="num">0.01</td><td class="num">0.95</td><td class="num">0.01</td><td class="num">0.01</td><td class="num">0.02</td></tr>
+          <tr><td class="mono">2 (red)</td><td class="num">0.01</td><td class="num">0.05</td><td class="num">0.05</td><td class="num">0.10</td><td class="num">0.79</td></tr>
+          <tr><td class="mono">3 (blue)</td><td class="num">0.01</td><td class="num">0.08</td><td class="num">0.10</td><td class="num">0.05</td><td class="num">0.76</td></tr>
+          <tr><td class="mono">4 (bird)</td><td class="num">0.01</td><td class="num">0.85</td><td class="num">0.05</td><td class="num">0.05</td><td class="num">0.04</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Bảng 1 (trace)</strong>: 3 bước với beam_width=3 — ứng viên 3→9→7 (bước 3 chỉ 2 beam mở × 3 token + 1 finished mang đi).</li>
+      <li><strong>Bảng 2 (so sánh)</strong>: tăng beam_width thêm <em>phương án</em>, không đổi top-1 trên toy model này. Greedy trùng best — may mắn của bảng <code>transitions</code>, không phải guarantee.</li>
+      <li><strong>Bảng 3 (transitions)</strong>: từ SOS, red (.55) dẫn đầu; từ bird, EOS (.85) áp đảo — đó là lý do [0,2,4,1] thắng. Đổi 1 ô .55 thành .30 là thấy greedy và beam cho kết quả khác.</li>
+      <li><strong>α length_penalty</strong>: trong bài đổi rank score nhưng không đổi top-3 (chuỗi cùng độ dài 3–4 token) — với câu thật (dài, EOS sớm) α ≈ 0.6–1.0 quyết định nhiều.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Beam search trong pipeline NMT / seq2seq thật</h2>
+    <p class="intro prose">
+      Beam search là decoder mặc định của hầu hết hệ thống dịch máy
+      (NMT), summarization, và speech-to-text. Hiểu tham số → chọn đúng
+      cho bài toán, không copy từ Hugging Face mà không biết tại sao.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng beam</div>
+        <p>Cần chuỗi <em>tốt nhất theo log-prob</em>: dịch máy, speech recognition, structured output (JSON/code). beam_width 4–10 là sweet spot cho NMT. Deterministic — cùng input ra cùng output, dễ debug.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
+        <p>Cần đa dạng (creative writing, chatbot mở) → sampling (temperature + top-p). Cần nhanh (real-time) → greedy hoặc beam_width=1. Beam search O(beam_width × V × max_length) — beam lớn, vocab lớn, latency tăng tuyến tính.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) <code>num_beams=5, length_penalty=0.6–1.0</code> cho NMT (Wu et al., 2016); (2) <code>early_stopping=True</code> dừng khi đủ finished beams; (3) <code>no_repeat_ngram_size=3</code> tránh lặp đoạn; (4) Tách <code>rank()</code> (prune) và <code>return</code> (sort theo raw logp) — chi tiết hay nhầm.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Length penalty = 0</strong> → beam ưu tiên chuỗi ngắn (vì log-prob cộng nhiều bước = âm nhiều hơn); (2) <strong>Finished beam bị expand tiếp</strong> → mất điểm hoặc sinh rác sau EOS; (3) <strong>Beam quá nhỏ</strong> (1–2) trên câu dài → miss phương án tốt; (4) <strong>Không chuẩn hóa probs</strong> → log(0) = -inf; (5) <strong>Nhầm rank score với raw logp</strong> khi trả về kết quả cuối.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>Greedy</strong>: beam_width=1, nhanh nhất, 1-best, hay kẹt local.
+          <strong>Sampling</strong>: random theo distribution, đa dạng nhưng không tối ưu log-prob.
+          <strong>Top-k sampling</strong>: chỉ lấy k token cao nhất rồi sample — lai giữa greedy và sampling.
+          <strong>Nucleus (top-p)</strong>: lấy đủ token để cum_prob ≥ p — adaptive k.
+          <strong>Beam</strong>: deterministic, tối ưu log-prob (trong phạm vi prune), trả về nhiều phương án.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup venv + pip install requirements (bài này chỉ cần numpy)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy python 10_beam_search_decoder.py — verify 3 dòng output (−0.996 / −1.487 / −2.688)</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở Interactive HTML — đổi beam_width 1/2/3/5, đọc bảng so sánh</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Kéo length_penalty α 0→1 + bước trace — quan sát rank score thay đổi</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Tính tay logp của [0,2,4,1] = ln .55 + ln .79 + ln .85 — khớp −0.996</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Greedy decoding khác beam search ở điểm nào? Vì sao greedy không đảm bảo chuỗi tốt nhất?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>Greedy</strong> = beam_width 1: mỗi bước chỉ giữ 1 token có xác suất cao nhất — O(max_length), chỉ 1 phương án.
+        <strong>Beam</strong>: mỗi bước mở rộng top-k beam × top-k token, prune về k theo tổng log-prob — giữ nhiều giả thuyết một phần.
+        Greedy không guarantee: token tốt nhất từng bước ≠ chuỗi tốt nhất (local trap). Trong bài này greedy may mắn trùng top-1 <span class="mono">[0,2,4,1] −0.996</span> — nhưng đó là may mắn của bảng <code>transitions</code>, đổi bảng là thấy ngay.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Vì sao beam search cộng log-prob thay vì nhân xác suất trực tiếp?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <strong>Underflow</strong>: xác suất 10 token × 0.05 ≈ 10<sup>-13</sup> — máy float64 còn ổn, nhưng chuỗi ~240 token (0,05<sup>237</sup> &lt; 1e-308) → dưới <code>1e-308</code> → thành 0 → log không xác định.
+        <strong>Log chuyển nhân → cộng</strong>: log(P₁·P₂·…·Pₙ) = log P₁ + log P₂ + … + log Pₙ. Cộng dồn ổn định với mọi độ dài.
+        Code: <code>new_logp = logp + float(np.log(probs[token_id]))</code> — mỗi bước cộng 1 log-prob.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Trong code này, length_penalty dùng ở đâu? Kết quả trả về sắp theo gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>Length_penalty (α) dùng lúc prune</strong>: <code>rank(score) = score / ((5+max(1,len))/6)^α</code> — α &gt; 0 nâng chuỗi dài lên trong khi chọn beam.
+        <strong>Return sắp theo raw log-prob</strong> (<code>sorted(beams, key=lambda b: b[1])</code>) — không dùng rank.
+        Trong bài: α = 0.0/0.6/1.0 cho cùng 3 kết quả (toy model chuỗi ngắn 3–4 token). Kéo α trong lab để thấy rank score đổi dù top-3 giữ nguyên.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Finished beam (đã sinh EOS) được xử lý thế nào? Vì sao không expand tiếp?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <strong>Mang đi nguyên trạng</strong>: <code>if finished: candidates.append((seq, logp, True)); continue</code> — không gọi <code>step_fn</code>, không nhân thêm xác suất.
+        <strong>Vì sao</strong>: sau EOS, model không có token kế tiếp "hợp lệ" — expand tiếp sẽ sinh rác (dùng default [.01,.95,…] → gần như luôn EOS lần nữa) hoặc làm logp biến đổi sai.
+        Trong bài: <span class="mono">[0,4,1]</span> finished ở t=2, t=3 vẫn nằm trong top-3 với cùng <span class="mono">−2.688</span>.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Vì sao <span class="mono">[0,4,1]</span> (logp −2.688) vẫn được giữ dù kém top-1 hơn 1.69 nats?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <strong>beam_width = 3</strong> — bài chỉ cần top-3, không cần top-1. Ứng viên t=2: [0,2,4] −0.834, [0,3,4] −1.324, [0,4,1] −2.688 (finished sớm) — 3 cái cao nhất lọt prune, [0,2,3] −2.900 bị loại.
+        <strong>Công dụng</strong>: [0,4,1] là phương án "ngắn gọn" — nếu downstream cần câu ngắn, nó là lựa chọn; nếu cần chuỗi đầy đủ ý nghĩa, [0,2,4,1] thắng. Beam giữ sự linh hoạt đó cho post-processing / reranking.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> beam_width tăng 3 → 5 cho thêm kết quả gì? Top-1 có đổi không? Vì sao?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>Thêm 2 chuỗi dài</strong>: <span class="mono">[0,2,3,4,1] −3.337</span> và <span class="mono">[0,3,2,4,1] −3.751</span> (SOS→red→blue→bird→EOS, SOS→blue→red→bird→EOS).
+        <strong>Top-1 không đổi</strong>: <span class="mono">[0,2,4,1] −0.996</span> — vì beam 5 vẫn prune theo cùng rank, và top-1 đã là local/global max trên toy model.
+        <strong>Bài học</strong>: tăng beam_width = tăng độ phủ (nhiều phương án hơn), không tự động tăng chất lượng top-1. Trên model thật, beam lớn hơn có thể cải thiện BLEU (nhiều phương án cho reranker), nhưng diminishing returns.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao beam search được xem là "best of both worlds" giữa greedy và sampling?</summary>
+      <div class="soc-a">Greedy: deterministic, nhanh, nhưng chỉ 1-best và hay kẹt local. Sampling: đa dạng, nhưng ngẫu nhiên và không tối ưu log-prob. <strong>Beam search</strong>: deterministic (cùng input → cùng output), tối ưu log-prob trong phạm vi prune, trả về nhiều phương án để rerank. Trade-off: chi phí O(beam_width × V × max_length) thay vì O(V^max_length) của exhaustive — prunes hầu hết search space mà vẫn giữ top-k chất lượng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất beam search là gì — BFS, DFS, hay something else?</summary>
+      <div class="soc-a"><strong>Best-first search</strong> trên tree của các chuỗi token, với điểm = tổng log-prob đã tích lũy (không có heuristic ước lượng phần còn lại như A* — log-prob ≤ 0 không liên quan điều kiện admissibility). Mỗi bước: expand top-k nodes theo điểm, prune về k. Không phải BFS (không explore hết depth), không phải DFS (không đi sâu 1 nhánh). Gần nhất với <strong>beam search trong AI search</strong> — giữ k node "đáng hứa hẹn" nhất ở mỗi level. Prune theo rank (có length_penalty) = heuristic function tùy biến theo độ dài.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify beam search implementation đúng?</summary>
+      <div class="soc-a">(1) <strong>beam_width=1</strong> phải trùng greedy — chạy được trong lab; (2) <strong>toy model deterministic</strong> cho log-prob cố định, tính tay bằng calculator: ln(.55)+ln(.79)+ln(.85) = −0.996; (3) <strong>Finished beam phải giữ nguyên logp</strong> — nếu expand tiếp sẽ thấy logp thay đổi vô lý; (4) <strong>Return sort theo raw logp</strong> — nếu sort theo rank score thì α ≠ 0 sẽ cho thứ tự khác; (5) So với <code>torch.nn.functional.log_softmax</code> trên model thật — beam search top-1 phải khớp greedy nếu V nhỏ (hoặc gần đúng).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu tăng beam_width lên 100 thì sao?</summary>
+      <div class="soc-a">Tốn O(100 × V × max_length) — với V=30k, max_len=100 → 300M phép tính mỗi lượt. Latency tăng tuyến tính, nhưng chất lượng top-1 không tăng tuyến tính (diminishing returns). Trong thực tế NMT: beam_width 4–10 đã đủ, sau đó rerank bằng model mạnh hơn hoặc dùng diverse beam search. <strong>Beam search curse</strong>: beam quá lớn → kết quả top-1 có log-prob cao nhưng "nhàm chán" (less diverse) — lý do creative writing dùng sampling thay vì beam.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Beam search vs sampling — chọn gì cho bài toán của mình?</summary>
+      <div class="soc-a"><strong>Chọn beam khi</strong>: cần chuỗi tối ưu theo log-prob (dịch máy, speech-to-text), cần deterministic (debug, reproducible), cần nhiều phương án cho reranking. <strong>Chọn sampling khi</strong>: cần đa dạng (creative writing, chatbot), cần đa dạng output cho augmentation. <strong>Lưu ý</strong>: temperature=0 = greedy, temperature→∞ = uniform sampling. Trong thực tế: NMT dùng beam, LLM chat dùng sampling (top-p=0.9, top-k=50), hybrid: beam rồi sample top-k từ beam results.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Beam search có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) <strong>Length bias</strong>: không có length_penalty → beam ưu tiên chuỗi ngắn (log-prob cộng nhiều bước = âm nhiều hơn) — dùng α ≈ 0.6–1.0; (2) <strong>Repetition loop</strong>: model lặp từ → beam giữ loop vì log-prob cao — dùng <code>no_repeat_ngram_size</code>; (3) <strong>Early EOS</strong>: model sinh EOS sớm → beam dừng sớm — dùng <code>min_length</code>; (4) <strong>Beam too small</strong>: beam=1–2 trên câu dài → miss phương án; (5) <strong>Not enough normalization</strong>: probs không clip/normalize → log(0) = -inf; (6) <strong>Beam curse</strong>: beam quá lớn → top-1 nhàm chán.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết beam search đang hoạt động đúng trong hệ thống thật?</summary>
+      <div class="soc-a">(1) <strong>Log-prob tăng khi tăng beam_width</strong> — nếu beam=5 cho log-prob thấp hơn beam=1, có bug; (2) <strong>Determinism test</strong>: chạy 2 lần, cùng input → cùng output (không có random); (3) <strong>Cross-check với greedy</strong>: beam_width=1 phải trùng greedy trên cùng model; (4) <strong>BLEU/ROUGE score</strong> trên val set: beam thường beat greedy trên NMT; (5) <strong>Unit test trên toy model</strong>: như bài này — log-prob cố định, verify bằng calculator; (6) <strong>Log-rank vs log-raw</strong>: nếu return sort khác α=0 sort, kiểm tra code có nhầm rank với raw.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Beam search nối với các bài nào trong chương 16?</summary>
+      <div class="soc-a"><strong>16.1 (top-k/temperature sampling)</strong>: sampling là phương án alternative — cùng output token, khác chiến lược; <strong>16.5–16.6 (encoder-decoder NMT)</strong>: beam search là decoder mặc định, <code>step_fn</code> = encoder-decoder forward; <strong>16.7 (attention math)</strong>: <code>step_fn</code> sử dụng attention để tính next-token probs; <strong>16.9 (Transformer NMT)</strong>: Transformer decoder cũng dùng beam search khi inference (HuggingFace <code>model.generate(num_beams=5)</code>); <strong>lab 11 (mini GPT — chưa có trang lesson 16.11)</strong>: causal LM sinh token tự động — greedy hoặc sampling, beam ít dùng vì creative task; <strong>16.12 (BERT MLM)</strong>: bidirectional, không sinh chuỗi — không cần beam.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng beam search vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Máy dịch</strong>: beam_width=5, length_penalty=0.6 (Wu et al., 2016 GNMT) — chuẩn NMT production; (2) <strong>Speech-to-text</strong>: beam_width=10, kết hợp LM shallow fusion; (3) <strong>Summarization</strong>: beam_width=4, <code>no_repeat_ngram_size=3</code>; (4) <strong>Structured output (JSON/code)</strong>: beam rồi constraint decoding (chỉ cho phép token hợp lệ); (5) <strong>Reranking</strong>: giữ top-5 beams, rerank bằng model lớn hơn (cross-encoder). <strong>Trong production</strong>: log beam results (log-prob, rank) để debug, dùng <code>early_stopping=True</code> khi đủ finished beams.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> viết notebook:
+        (1) Chạy <code>10_beam_search_decoder.py</code> với beam_width=1,2,3,5,10 — vẽ bảng log-prob top-1 theo beam_width;
+        (2) Sửa bảng <code>transitions</code> (đổi 0.55 → 0.30 ở ô SOS/red) — chạy lại, so greedy vs beam;
+        (3) Viết hàm <code>beam_search_verbose()</code> in ra từng bước trace (candidates + prune) — so với lab;
+        (4) Áp dụng beam search vào model Transformer nhỏ (bài 16.9) trên val set — so BLEU với greedy.
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Beam = top-k greedy</strong> — mỗi bước giữ beam_width giả thuyết, prune theo tổng log-prob. beam_width=1 là greedy.</li>
+      <li><strong>Log-prob cộng dồn</strong> — tránh underflow, so sánh được chuỗi khác độ dài.</li>
+      <li><strong>Length_penalty α</strong> — dùng lúc prune để chống bias chuỗi ngắn; return sắp theo raw logp (không phải rank).</li>
+      <li><strong>Finished beam mang đi nguyên trạng</strong> — không expand tiếp, không mất điểm.</li>
+      <li><strong>beam_width tăng = tăng độ phủ</strong>, không tự động tăng top-1. Toy model: 3→5 thêm 2 chuỗi dài, top-1 giữ nguyên −0.996.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>beam width</dt><dd>Số giả thuyết (hypotheses) giữ lại mỗi bước. 1 = greedy, 4–10 = NMT production, rất lớn = beam curse.</dd></div>
+      <div><dt>hypothesis</dt><dd>Chuỗi token một phần (partial sequence) đang được xét trong beam. Mỗi beam = 1 hypothesis.</dd></div>
+      <div><dt>log probability</dt><dd>ln(P) — log xác suất. Cộng dồn mỗi bước: log P(y) = Σ log P(y_t | y_&lt;t). Tránh underflow.</dd></div>
+      <div><dt>length penalty</dt><dd>α trong rank = score / ((5+|y|)/6)^α. α=0: không phạt. α&gt;0: nâng chuỗi dài lên. Wu et al., 2016: α ≈ 0.6–1.0 cho NMT.</dd></div>
+      <div><dt>EOS</dt><dd>End-of-sequence token — báo hiệu chuỗi kết thúc. Finished beam = beam đã sinh EOS, mang đi nguyên trạng.</dd></div>
+      <div><dt>decoding</dt><dd>Quá trình sinh chuỗi token từ model (inference). Chiến lược: greedy, beam search, sampling (temperature/top-k/top-p).</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 16 · Lesson 16.10 — Beam Search Decoder</span>
+    <span class="mono">beam_width=3 · max_length=6 · top-3 logp −0.996 / −1.487 / −2.688</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab beam playground: JS mirror của beam_search() trong 10_beam_search_decoder.py ══ */
+(() => {
+  const TOKENS = ["SOS", "EOS", "red", "blue", "bird"];
+  const TRANSITIONS = {
+    0: [0.01, 0.01, 0.55, 0.35, 0.08],
+    2: [0.01, 0.05, 0.05, 0.10, 0.79],
+    3: [0.01, 0.08, 0.10, 0.05, 0.76],
+    4: [0.01, 0.85, 0.05, 0.05, 0.04]
+  };
+  const DEFAULT_P = [0.01, 0.95, 0.01, 0.01, 0.02];
+  const END_ID = 1;
+  const $ = id => document.getElementById(id);
+
+  function stepFn(seq) {
+    const src = TRANSITIONS[seq[seq.length - 1]] || DEFAULT_P;
+    const clipped = src.map(x => Math.min(Math.max(x, 1e-12), 1.0));
+    const s = clipped.reduce((a, b) => a + b, 0);
+    return clipped.map(x => x / s);
+  }
+
+  /* argsort ascending (tie-break theo index) → lấy k cuối, đảo → descending */
+  function topKIds(probs, k) {
+    const idx = probs.map((p, i) => [p, i]);
+    idx.sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+    return idx.slice(-k).reverse().map(x => x[1]);
+  }
+
+  function beamSearch(beamWidth, maxLength, lengthPenalty) {
+    let beams = [{ seq: [0], logp: 0.0, done: false }];
+    const trace = [];
+    for (let t = 0; t < maxLength; t++) {
+      const candidates = [];
+      let allFinished = true;
+      for (const b of beams) {
+        if (b.done) { candidates.push({ seq: b.seq, logp: b.logp, done: true }); continue; }
+        allFinished = false;
+        const probs = stepFn(b.seq);
+        for (const tid of topKIds(probs, beamWidth)) {
+          candidates.push({
+            seq: b.seq.concat([tid]),
+            logp: b.logp + Math.log(probs[tid]),
+            done: tid === END_ID
+          });
+        }
+      }
+      if (allFinished) break;
+      const rank = it => it.logp / Math.pow((5 + Math.max(1, it.seq.length)) / 6, lengthPenalty);
+      const ranked = candidates.map((c, i) => ({ c, i, r: rank(c) }));
+      ranked.sort((a, b) => (b.r - a.r) || (a.i - b.i));
+      const kept = ranked.slice(0, beamWidth).map(x => x.c);
+      trace.push({
+        t: t + 1,
+        nCand: candidates.length,
+        kept: kept.map(b => ({ seq: b.seq, logp: b.logp, done: b.done, rank: rank(b) }))
+      });
+      beams = kept;
+      if (beams.every(b => b.done)) break;
+    }
+    const finals = beams.map(b => ({ seq: b.seq, logp: b.logp, done: b.done }))
+      .sort((a, b) => b.logp - a.logp);
+    return { finals, trace };
+  }
+
+  const fmt = x => (x >= 0 ? "+" : "") + x.toFixed(3);
+  const seqStr = seq => "[" + seq.join(", ") + "]";
+  const tokenStr = seq => seq.map(t => TOKENS[t]).join(" → ");
+
+  /* ── Bảng 2: so sánh beam_width (α=0, khớp output Python) ── */
+  function renderCmpTable() {
+    const tb = $("cmpTbody");
+    tb.innerHTML = "";
+    const notes = {
+      1: "greedy — trùng top-1",
+      2: "thêm phương án 2",
+      3: "mặc định bài — có [0,4,1] finished sớm",
+      5: "thêm 2 chuỗi dài 5 token"
+    };
+    for (const bw of [1, 2, 3, 5]) {
+      const r = beamSearch(bw, 6, 0.0);
+      const top = r.finals[0];
+      const rows = r.finals.map(f => seqStr(f.seq) + " " + fmt(f.logp)).join(" · ");
+      const tr = document.createElement("tr");
+      tr.innerHTML =
+        `<td class="num">${bw}</td>` +
+        `<td class="muted">${bw === 1 ? "greedy" : "top-" + bw}</td>` +
+        `<td class="mono" style="font-size:0.76rem">${rows}</td>` +
+        `<td class="num"><span class="good">${fmt(top.logp)}</span></td>` +
+        `<td class="muted">${notes[bw]}</td>`;
+      tb.appendChild(tr);
+    }
+  }
+
+  /* ── Cập nhật theo cấu hình hiện tại ── */
+  function update() {
+    const bw = parseInt($("bwSelect").value, 10);
+    const lp = parseFloat($("lpSlider").value);
+    const r = beamSearch(bw, 6, lp);
+    const nSteps = r.trace.length;
+
+    $("bwLabel").textContent = String(bw);
+    $("lpLabel").textContent = lp.toFixed(1);
+    const stepSlider = $("stepSlider");
+    stepSlider.max = String(Math.max(1, nSteps));
+    let step = parseInt(stepSlider.value, 10);
+    if (step > nSteps) { step = nSteps; stepSlider.value = String(step); }
+    $("stepLabel").textContent = String(step);
+
+    const cur = r.trace[step - 1];
+    const top = r.finals[0];
+
+    /* readout */
+    $("valBest").textContent = seqStr(top.seq);
+    $("valLogp").textContent = fmt(top.logp);
+    $("valSteps").textContent = String(nSteps);
+    $("valCand").textContent = cur ? String(cur.nCand) : "—";
+    $("valKept").textContent = cur ? String(cur.kept.length) : "—";
+    $("valDone").textContent = cur ? String(cur.kept.filter(b => b.done).length) : "—";
+
+    let msg;
+    if (bw === 1) {
+      msg = "Greedy (beam_width=1): mỗi bước chỉ giữ 1 token — cùng top-1 [0,2,4,1] −0.996, không có phương án dự phòng.";
+    } else if (bw === 3) {
+      msg = "Mặc định bài: 9 ứng viên/bước → prune về 3. Ở t=2 beam [0,4,1] finished sớm và được mang đi nguyên trạng tới cuối.";
+    } else if (bw === 5) {
+      msg = "beam_width=5: thêm [0,2,3,4,1] −3.337 và [0,3,2,4,1] −3.751 — top-1 vẫn [0,2,4,1] −0.996.";
+    } else {
+      msg = "beam_width=2: giữ 2 giả thuyết — top-1 và [0,3,4,1] −1.487; [0,4,1] −2.688 bị loại vì chỉ còn 1 suất.";
+    }
+    if (lp > 0) {
+      msg += ` α=${lp.toFixed(1)}: rank score = logp / ((5+len)/6)^${lp.toFixed(1)} — chuỗi dài được nâng lên lúc prune.`;
+    }
+    $("interpret").textContent = msg;
+
+    /* ladder: bar = exp(logp) = xác suất chuỗi */
+    const ladder = $("ladder");
+    ladder.innerHTML = "";
+    const maxP = Math.max(...cur.kept.map(b => Math.exp(b.logp)));
+    cur.kept.forEach((b, i) => {
+      const p = Math.exp(b.logp);
+      const pct = Math.max(3, (p / maxP) * 100);
+      const row = document.createElement("div");
+      row.className = "varrow";
+      row.style.gridTemplateColumns = "9.5rem 1fr 5.2rem";
+      row.innerHTML =
+        `<b>#${i + 1} ${seqStr(b.seq)}</b>` +
+        `<div class="track ${b.done ? "" : "dim"}"><i style="width:${pct.toFixed(1)}%"></i></div>` +
+        `<span>${fmt(b.logp)}</span>`;
+      ladder.appendChild(row);
+      const cap = document.createElement("p");
+      cap.className = "muted";
+      cap.style.cssText = "font-size:0.78rem;margin:-2px 0 8px 0";
+      cap.textContent = tokenStr(b.seq) + (b.done ? " · finished (EOS)" : " · đang mở");
+      ladder.appendChild(cap);
+    });
+    $("ladderNote").textContent = `t=${step} · bar = exp(logp) = xác suất chuỗi`;
+
+    /* bảng 1: trace */
+    const tb = $("traceTbody");
+    tb.innerHTML = "";
+    cur.kept.forEach((b, i) => {
+      const tr = document.createElement("tr");
+      tr.innerHTML =
+        `<td class="num">${i + 1}</td>` +
+        `<td class="mono">${seqStr(b.seq)}</td>` +
+        `<td class="mono">${tokenStr(b.seq)}</td>` +
+        `<td class="num">${fmt(b.logp)}</td>` +
+        `<td class="num">${fmt(b.rank)}</td>` +
+        `<td class="${b.done ? "good" : "muted"}">${b.done ? "finished" : "open"}</td>`;
+      tb.appendChild(tr);
+    });
+    const info = document.createElement("tr");
+    info.innerHTML = `<td colspan="6" class="muted">t=${step} · ${cur.nCand} ứng viên → giữ ${cur.kept.length} (α=${lp.toFixed(1)})</td>`;
+    tb.appendChild(info);
+  }
+
+  $("bwSelect").addEventListener("change", update);
+  $("lpSlider").addEventListener("input", update);
+  $("stepSlider").addEventListener("input", update);
+  renderCmpTable();
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l1610-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l1610-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>

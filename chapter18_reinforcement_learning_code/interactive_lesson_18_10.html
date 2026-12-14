@@ -1,0 +1,1575 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>DQN with Fixed Target Network</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='5' cy='5' r='2' fill='%231f77b4'/><circle cx='11' cy='6' r='2' fill='%23ff7f0e'/><circle cx='7' cy='11' r='2' fill='%232ca02c'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 18.10 về DQN with Fixed Target Network: target network đồng bộ định kỳ, target.set_weights, chống moving-target instability, Bellman target ổn định, CartPole-v1, epsilon decay, replay buffer, Huber loss, so sánh DQN basic Double DQN, bài 18.10 chương 18 Reinforcement Learning. Hay còn gọi là bài target network DQN, bài đồng bộ trọng số mạng đích, lesson 18.10.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/8.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Sync simulator": slider target_sync
+   (5/10/20/50/100) + episodes → timeline các mốc
+   target.set_weights(online.get_weights()), readouts
+   sync_count / steps / epsilon_floor; bảng so sánh
+   DQN basic (18.8) vs fixed target (18.10) vs Double (18.11);
+   frame First Principles + Socratic 9 tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+</head>
+<body>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 18.10</span>
+    <span class="name">DQN with Fixed Target Network</span>
+    <span class="file mono">09_dqn_fixed_target_network.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 18 · Reinforcement Learning phần 10</span>
+    <h1>DQN with Fixed Target Network</h1>
+    <p class="lead">
+      DQN tự chốt target bằng chính network đang train → target "chạy theo"
+      từng gradient step, bài toán mất ổn định. Bài này tách
+      <strong>một mạng đích (target network) riêng</strong> và
+      <strong>đồng bộ trọng số định kỳ</strong> (mặc định mỗi
+      <code>target_sync=20</code> episode) — cách đơn giản nhất để
+      ổn định DQN trước khi đi Double DQN / Dueling / PER.
+    </p>
+    <ul class="chips">
+      <li>Fixed Q-value targets</li>
+      <li>target.set_weights()</li>
+      <li>moving target → cố định</li>
+      <li>Huber loss + replay</li>
+      <li>CartPole-v1 · seed=42</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao DQN cần một mạng đích cố định?</h2>
+    <p class="intro prose">
+      Học theo Chapter 18 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần Fixed Q-Value Targets / target network —
+      nối tiếp 18.8 (DQN cơ bản) và chuẩn bị cho 18.11 (Double DQN).
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> giống như thi chạy — nếu vạch đích (target) cứ di chuyển theo bạn mỗi bước thì bạn không bao giờ biết mình đã chạy đủ nhanh chưa. Đóng băng vạch đích một thời gian rồi mới cập nhật → có mốc để so.</p>
+<p><strong>Bài này học gì:</strong> Tìm hiểu fixed target network — tại sao DQN cần, hoạt động thế nào, khi nào đồng bộ, khi nào không.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được moving-target instability, tự chạy script, và biết cách tune <code>target_sync</code>.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong> 
+target network = mạng đích (bản đóng băng để tính mục tiêu) · 
+online network = mạng trực tuyến (đang được train) · 
+sync = đồng bộ (sao chép trọng số) · 
+bootstrap = tự ước lượng mục tiêu từ chính mạng mình.</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">DQN bài 18.8 dùng chính online network tính max Q(s') → mỗi gradient step thay đổi luôn "đích" của loss. Target dao động, loss không hội tụ ổn định, reward CartPole rung lắc khó đánh giá.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Target network là đòn bẩy ổn định hóa DQN cổ điển — hiểu nó mới đọc được Double DQN (18.11), Dueling (18.12), và giải thích được vì sao "train DQN hay diverge" nếu thiếu bước này.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">DQN gốc (Mnih 2015) vấp exactly vấn đề này: y = r + γ max Q(s'; θ) với θ đổi liên tục. Cách cũ: hạ learning rate thật thấp / cầu may — chậm và vẫn không chắc chắn.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Online-only target</em> = moving target: gradient đuổi theo đích đang chạy. <em>Fix cứng từng step</em> (không bao giờ sync) thì target lỗi thời quá. Cần điểm cân bằng: đóng băng <code>target_sync</code> episode rồi <code>set_weights</code> một lần.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Bellman target — với mạng đích riêng</h3>
+    <div class="fx">
+      <span class="lbl">y = r + (1 − terminal) · γ · max<sub>a'</sub> Q(s'; θ⁻)</span>
+      θ⁻ = trọng số target network (đóng băng) &nbsp;·&nbsp;
+      θ = trọng số online network (đang train)
+    </div>
+    <ul class="vars">
+      <li><strong>Script dùng đúng công thức này</strong>: <code>max_next_q = target(next_states).max(axis=1)</code>, <code>y = rewards + (1.0 - terminals) * gamma * max_next_q</code> với <code>gamma=0.95</code></li>
+      <li><code>terminal</code> lấy từ Gymnasium <code>terminated</code> — không bootstrap qua state kết thúc thật (xem <code>common.step_env</code>)</li>
+      <li>Loss: <strong>Huber</strong> (<code>tf.keras.losses.huber</code>) — MSE khi lỗi nhỏ, MAE khi lỗi lớn → bớt nhạy với outlier reward</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Đồng bộ định kỳ — target.set_weights</h3>
+    <div class="fx">
+      <span class="lbl">Mỗi target_sync episode: target.set_weights(online.get_weights())</span>
+      copy θ → θ⁻ &nbsp;·&nbsp; reset đồng bộ = sao chép toàn bộ kernel/bias
+    </div>
+    <ul class="vars">
+      <li>Mặc định script: <code>--target-sync 20</code>, <code>--episodes 350</code>, <code>--seed 42</code></li>
+      <li>Khởi tạo: <code>target.set_weights(online.get_weights())</code> ngay đầu — hai mạng giống hệt nhau trước episode đầu</li>
+      <li>Target đứng yên <code>target_sync</code> episode → loss so với một "hình chụp" Q-function ổn định hơn</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> sync quá dày (mỗi episode) ≈ gần như không có target riêng;
+      sync quá thưa (mỗi 1000) → target lỗi thời, học chậm. Bắt đầu từ
+      <code>20</code> như script, rồi sweep <code>10 / 20 / 50</code> và so mean_return_10.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Hai network, một dòng sync</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script. Môi trường
+      đóng gói chưa cài TensorFlow/Gymnasium — output dưới đây là
+      <strong>expected output (from script docs)</strong>: định dạng
+      <code>print</code> và các giá trị mặc định lấy đúng từ
+      <code>09_dqn_fixed_target_network.py</code>, không có số bịa.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter18_reinforcement_learning_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 09_dqn_fixed_target_network.py --episodes 350   <span class="dim"># target-sync=20, seed=42</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_18_10.html</code><span>Trang bạn đang đọc — lab sync simulator</span></li>
+      <li><code>09_dqn_fixed_target_network.py</code><span>Script chính: online + target network</span></li>
+      <li><code>common.py</code><span>ReplayBuffer, make_env/step_env, set_seed</span></li>
+      <li><code>outputs/dqn_fixed_target.keras</code><span>Model online network được save cuối run</span></li>
+      <li><code>requirements.txt</code><span>tensorflow&gt;=2.15, gymnasium[classic-control]&gt;=0.29</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Hai mạng + đồng bộ</h3>
+    <div class="snippet">
+      <header>09_dqn_fixed_target_network.py · main() (trích)</header>
+<pre><span class="tok-n">online</span> = build_q_network(tf, obs_dim, n_actions)
+<span class="tok-n">target</span> = build_q_network(tf, obs_dim, n_actions)
+target.set_weights(online.get_weights())          <span class="tok-c"># khởi tạo giống hệt</span>
+...
+<span class="tok-k">if</span> (episode + <span class="tok-n">1</span>) % args.target_sync == <span class="tok-n">0</span>:
+    target.set_weights(online.get_weights())      <span class="tok-c"># sync mỗi target_sync episode</span></pre>
+    </div>
+
+    <h3 style="margin-top:26px">Train step — target đóng băng, online cập nhật</h3>
+    <div class="snippet">
+      <header>09_dqn_fixed_target_network.py · train_step() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">train_step</span>(tf, online, target, optimizer, replay, batch_size, gamma):
+    states, actions, rewards, next_states, terminals = replay.sample(batch_size)
+    max_next_q = target(next_states, training=<span class="tok-k">False</span>).numpy().max(axis=<span class="tok-n">1</span>)  <span class="tok-c"># θ⁻ đóng băng</span>
+    y = rewards + (<span class="tok-n">1.0</span> - terminals) * gamma * max_next_q
+    mask = tf.one_hot(actions, online.output_shape[-<span class="tok-n">1</span>])
+    <span class="tok-k">with</span> tf.GradientTape() <span class="tok-k">as</span> tape:
+        q = tf.reduce_sum(online(states, training=<span class="tok-k">True</span>) * mask, axis=<span class="tok-n">1</span>)
+        loss = tf.reduce_mean(tf.keras.losses.huber(y, q))
+    grads = tape.gradient(loss, online.trainable_variables)
+    optimizer.apply_gradients(zip(grads, online.trainable_variables))
+    <span class="tok-k">return</span> <span class="tok-f">float</span>(loss.numpy())</pre>
+    </div>
+
+    <h3 style="margin-top:26px">Tham số mặc định của script</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Tham số</th><th>Giá trị</th><th>Ý nghĩa</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="mono">--episodes</td><td class="num">350</td><td>Số episode train</td></tr>
+          <tr><td class="mono">--target-sync</td><td class="num">20</td><td>Sync target mỗi 20 episode</td></tr>
+          <tr><td class="mono">--seed</td><td class="num">42</td><td>set_seed: random / numpy / tf</td></tr>
+          <tr><td class="mono">gamma</td><td class="num">0.95</td><td>Discount factor trong y</td></tr>
+          <tr><td class="mono">batch / replay</td><td class="num">32 / 20000</td><td>Min replay trước train: 512</td></tr>
+          <tr><td class="mono">optimizer</td><td class="mono">Nadam 1e-3</td><td>Huber loss, 2×Dense(32, elu)</td></tr>
+          <tr><td class="mono">epsilon</td><td class="num">max(0.02, 1−t/10000)</td><td>Linear decay, floor 0.02</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 09_dqn_fixed_target_network.py · expected output (from script docs)</header>
+<pre><span class="dim"># Script in mỗi 10 episode (đúng định dạng print, KHÔNG có số bịa):</span>
+episode=  10 mean_return_10=&lt;float&gt; epsilon=&lt;float3&gt;
+episode=  20 mean_return_10=&lt;float&gt; epsilon=&lt;float3&gt;
+...
+episode= 350 mean_return_10=&lt;float&gt; epsilon=&lt;float3&gt;
+Saved outputs/dqn_fixed_target.keras
+
+<span class="dim"># Ghi chú từ README.md (§3 Chạy thử nhanh):</span>
+<span class="dim">#   python 09_dqn_fixed_target_network.py --episodes 350</span>
+<span class="dim"># Cần cài: pip install "tensorflow&gt;=2.15" "gymnasium[classic-control]&gt;=0.29"</span>
+<span class="dim"># Môi trường đóng gói hiện tại chưa có TF → không chạy thật được.</span></pre>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Sync simulator — target_sync quyết định bao nhiêu lần copy?</h2>
+    <p class="intro prose">
+      Lab mô phỏng <strong>lịch sync</strong> theo đúng logic script
+      <code>(episode+1) % target_sync == 0</code>. Kéo slider
+      <code>target_sync</code> và số episode để thấy tần suất
+      <code>set_weights</code>, epsilon tại episode cuối, và so sánh
+      biến thể DQN trong chương 18. Không có figure trong
+      <code>outputs/</code> (chỉ <code>.gitkeep</code>) — lab dùng
+      timeline + bảng tương tác.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ timeline — hãy bật JavaScript.</p></noscript>
+        <canvas id="syncCanvas" width="800" height="360" aria-label="Timeline các mốc đồng bộ target network"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-line" style="background:var(--c0)"></i>Online θ train</span>
+        <span><i class="sw-dot" style="background:var(--danger)"></i>Sync target.set_weights</span>
+        <span class="mono" id="canvasNote">Mỗi vạch đỏ = 1 lần copy θ → θ⁻</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="syncSelect">target_sync (mỗi N episode)</label>
+            <span class="c-value" id="syncLabel">20</span>
+          </div>
+          <select id="syncSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="5">5 — sync dày (gần online-only)</option>
+            <option value="10">10 — sync khá dày</option>
+            <option value="20" selected>20 — mặc định script</option>
+            <option value="50">50 — sync thưa</option>
+            <option value="100">100 — sync rất thưa</option>
+          </select>
+          <div class="ctrl-head" style="margin-top:12px">
+            <label for="episodesRange">Số episode train</label>
+            <span class="c-value" id="epLabel">350</span>
+          </div>
+          <input type="range" id="episodesRange" min="50" max="1000" step="50" value="350" style="width:100%">
+          <p class="ctrl-note">
+            Mặc định script: <strong>target_sync=20, episodes=350</strong> →
+            sync tại episode 20, 40, … 340 (và 350 nếu chia hết).
+            Sync dày hơn → target bám online nhanh nhưng kém "đóng băng";
+            sync thưa hơn → target ổn định nhưng lỗi thời.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Lịch sync hiện tại</h3>
+          <dl>
+            <dt>Số lần set_weights</dt><dd class="good" id="valSyncs">—</dd>
+            <dt>Episode sync cuối</dt><dd id="valLastSync">—</dd>
+            <dt>Khoảng cách (episode)</dt><dd id="valGap">—</dd>
+            <dt>Epsilon cuối (linear)</dt><dd id="valEps">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng · So sánh biến thể DQN trong Chapter 18</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Lesson</th><th>Biến thể</th><th>Target Q tính bằng</th><th>Điểm chính</th></tr>
+        </thead>
+        <tbody id="variant-tbody">
+          <tr><td colspan="4" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:16px">
+      <li><strong>18.8 basic DQN</strong>: dùng online network cho max Q(s') — moving target, dễ diverge.</li>
+      <li><strong>18.10 (bài này)</strong>: target network riêng, sync mỗi <code>target_sync=20</code> episode — fixed Q-value targets theo Géron.</li>
+      <li><strong>18.11 Double DQN</strong>: online chọn a*, target evaluate — giảm overestimation; vẫn cần target network.</li>
+      <li><strong>Epsilon</strong> trong script: <code>max(0.02, 1 − total_steps/10000)</code> — floor 0.02, independent của target_sync.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Target network trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Target network là standard component của DQN cổ điển — nhưng cách sync và các trick sau (Double, Dueling, PER) quyết định agent có ổn định không.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng target network</div>
+        <p>Mọi value-based deep RL (DQN, Double, Dueling, Rainbow) — bất cứ khi nào target Q chứa max Q của chính network đang train. CartPole, Atari, robotics control đều cần. Off-policy + bootstrap → gần như luôn đi kèm replay buffer.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG cần / thay thế</div>
+        <p>Policy-gradient (REINFORCE 18.7, Actor-Critic 18.14): loss không dùng max Q bootstrap → không cần target network riêng. Một số biến thể dùng Polyak averaging (soft sync) thay vì hard <code>set_weights</code> mỗi N episode.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Sync khởi tạo ngay khi tạo target; (2) target_sync theo episode (như script) hoặc theo timestep; (3) Log mean_return_10 mỗi 10 episode; (4) Sweep target_sync ∈ {10,20,50} với cùng seed; (5) Sau khi ổn, thử Double DQN (18.11) và PER (18.13).</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên sync khởi tạo</strong> → target khác online từ đầu, loss spike;
+          (2) <strong>Sync mỗi step</strong> → gần như không có target riêng, về lại basic DQN;
+          (3) <strong>Sync quá thưa</strong> → target lỗi thời, Q học chậm, reward plateau;
+          (4) <strong>Dùng truncated làm terminal</strong> → mất bootstrap; script đã tách <code>terminated</code> vs <code>truncated</code> trong <code>common.step_env</code>;
+          (5) <strong>Train target network luôn</strong> → phải <code>training=False</code> và không update optimizer cho θ⁻.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>18.8 basic DQN</strong>: một network, target = online — baseline dễ diverge.
+          <strong>18.10 fixed target</strong>: hard copy mỗi N episode — ổn định, hyperparameter target_sync.
+          <strong>18.11 Double</strong>: tách select/evaluate với target đã có — giảm overestimation.
+          <strong>Polyak (soft)</strong>: θ⁻ ← τθ + (1−τ)θ⁻ mỗi step — dùng nhiều trong DDPG/SAC, khác hard sync của bài này.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường (venv + pip install requirements.txt)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy 09_dqn_fixed_target_network.py --episodes 350 — xem log sync</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở Interactive HTML — đổi target_sync, đọc timeline sync</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">So sánh bảng biến thể DQN 18.8 / 18.10 / 18.11</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Verify outputs/dqn_fixed_target.keras được save cuối run</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao DQN dùng chính online network tính max Q(s') lại không ổn định?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>Moving target</strong>: mỗi gradient step cập nhật θ → target <code>y = r + γ max Q(s'; θ)</code> cũng đổi ngay. Loss đuổi theo đích đang chạy → oscillation, dễ diverge. Target network θ⁻ đóng băng trong <code>target_sync</code> episode → đích đứng yên, gradient so với một "hình chụp" Q-function.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Script đồng bộ target bằng lệnh gì, và mặc định mỗi bao nhiêu episode?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <code>target.set_weights(online.get_weights())</code> — sao chép toàn bộ kernel/bias θ → θ⁻. Điều kiện: <code>(episode + 1) % args.target_sync == 0</code>, mặc định <code>--target-sync 20</code>. Cũng được gọi một lần ngay lúc tạo mạng để θ⁻ = θ từ đầu.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Target network có được optimizer cập nhật không? Vì sao?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>Không</strong>. <code>optimizer.apply_gradients</code> chỉ nhận <code>online.trainable_variables</code>. Target được gọi với <code>training=False</code> và chỉ đổi khi <code>set_weights</code> định kỳ. Nếu train cả target → lại thành moving target, mất mục đích của fixed Q-value targets.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Với target_sync=20 và episodes=350, có bao nhiêu lần set_weights (kể cả khởi tạo)?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Khởi tạo: <strong>1</strong> lần. Trong loop: episode 20, 40, … 340 → <code>floor(350/20) = 17</code> lần (350 % 20 = 10 ≠ 0 nên không sync ở 350). Tổng cộng <strong>18</strong> lần copy trọng số. (Lab sync simulator tính đúng biểu thức này.)
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Vì sao script tách <code>terminated</code> và <code>truncated</code> khi tính target?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <strong>terminated</strong>: state kết thúc thật (pole ngã) → không bootstrap, mask <code>(1.0 - terminals)</code> chặn γ·max Q. <strong>truncated</strong>: hit time limit (500 step) → episode cắt nhưng state vẫn "sống", vẫn bootstrap được. Nếu coi truncated là terminal thì mất nhiều target hợp lệ; nếu coi terminated là không terminal thì học sai. <code>common.step_env</code> trả <code>bootstrap_terminal = terminated</code>.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Target_sync nên lớn hay nhỏ? Trade-off là gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>Quá nhỏ</strong> (mỗi 1–2 episode): target bám online quá nhanh → gần basic DQN, ít lợi thế ổn định. <strong>Quá lớn</strong> (mỗi 500): target lỗi thời, y sai lệch, learning chậm / plateau. Sweet spot phụ thuộc task — script chọn <strong>20</strong> cho CartPole 350 episode. Thực hành: sweep {10,20,50} cùng seed=42, so mean_return_10 cuối.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao "đóng băng đích" lại giúp hội tụ?</summary>
+      <div class="soc-a">Loss <code>L = huber(y, Q(s;a;θ))</code> với <code>y</code> phụ thuộc θ⁻. Trong mỗi episode, θ⁻ hằng số → L là hàm lồi-xấp-xỉ của θ, gradient well-defined. Nếu θ⁻ = θ đổi liên tục, bạn đang minimize một hàm đang trôi — không có fixed point rõ ràng. <strong>Tự kiểm chứng:</strong> đọc <code>train_step</code>: target chỉ đứng ngoài GradientTape, không nhận gradient.
+</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của fixed Q-value targets là gì?</summary>
+      <div class="soc-a">Phân tách <em>người định đích</em> (θ⁻, chậm) khỏi <em>người học</em> (θ, nhanh). Giống fitted Q-iteration kinh điển: fit vào target cố định rồi mới refresh target. Target network là bản neural-network hóa của bước "đóng băng y" này. Hard sync = refresh toàn bộ một lần; Polyak = refresh dần.
+</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify sync chạy đúng?</summary>
+      <div class="soc-a">(1) In/log số lần <code>set_weights</code> — với target_sync=20, episodes=350 phải là 17 lần trong loop + 1 khởi tạo; (2) So <code>np.allclose(target.get_weights(), online.get_weights())</code> ngay sau sync → True, ngay trước sync khác nhau; (3) Lab sync simulator khớp lịch với biểu thức <code>(ep+1)%N==0</code>.
+</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu sync mỗi episode thay vì mỗi 20?</summary>
+      <div class="soc-a">Mỗi episode θ⁻ ← θ mới → y luôn dùng Q-network vừa train xong episode trước. Gần DQN online-only (18.8) với trễ 1 episode. Ưu: target ít lỗi thời. Nhược: mất lợi thế "đích đứng yên" trong lúc train hàng trăm gradient step của episode đó → instability giảm nhưng không triệt để.
+</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Hard sync vs Polyak averaging?</summary>
+      <div class="soc-a"><strong>Hard (bài này)</strong>: đơn giản, hyperparameter rời rạc (mỗi N), target đứng yên hoàn toàn giữa 2 sync — dễ lý giải, dễ debug. <strong>Polyak</strong>: θ⁻ ← τθ+(1−τ)θ⁻ mỗi step, mượt nhưng thêm τ, target luôn hơi lỗi thời, khó "đóng băng" tuyệt đối. CartPole/DQN cổ điển: hard sync đủ; continuous control (DDPG/SAC): hay Polyak.
+</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Target network có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) <strong>Quên init sync</strong> → θ⁻ ngẫu nhiên, y sai hoàn toàn; (2) <strong>Sync thưa quá</strong> → Q học trên target cũ, reward plateau; (3) <strong>Sync dày quá</strong> → về lại moving target; (4) <strong>Overestimation</strong> vẫn còn — fixed target giảm nhưng không hết max bias → Double DQN (18.11); (5) <strong>Replay quá mới</strong> (capacity nhỏ) → correlation cao, target "chưa đủ lịch sử".
+</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết agent thực sự ổn định?</summary>
+      <div class="soc-a">(1) <strong>mean_return_10</strong> tăng mượt, không diverge về ~0 (script in mỗi 10 episode); (2) Chạy nhiều seed — variance giữa các run nhỏ; (3) So curve với 18.8 (không target) — 18.10 thường ít spike hơn; (4) Loss Huber không tăng dài hạn; (5) CartPole-v1 solved: mean_return_10 ≥ 475 (threshold môi trường, không phải của script).
+</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ target network với các bài còn lại của chương 18?</summary>
+      <div class="soc-a">18.8 (basic DQN) là "bài trước" — thiếu target, dễ diverge. 18.11 (Double) dùng target network để evaluate action do online chọn. 18.12 (Dueling) đổi kiến trúc network — target vẫn cần. 18.13 (PER) đổi sampling replay — target vẫn cần. 18.14 (Actor-Critic) không bootstrap max Q → không cần target network kiểu này. Mạch: replay (18.8) → fixed target (bài này) → double (18.11) → dueling/PER (18.12–13).
+</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng target network vào sản phẩm?</summary>
+      <div class="soc-a">(1) <strong>Game AI / robotics</strong>: mọi DQN production đều có target network; (2) <strong>Offline RL</strong>: fit vào fixed dataset với target cố định từng epoch; (3) <strong>Self-play</strong>: đối thủ policy đóng băng (cũng là "target"); (4) <strong>Debug</strong>: log khoảng cách ‖θ−θ⁻‖ — quá nhỏ = sync dày, quá lớn = target lỗi thời; (5) Khi port sang TF/PyTorch mới: luôn test <code>set_weights</code> round-trip.
+</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng <code>09_dqn_fixed_target_network.py</code>
+        — trong Notebook: (1) cho chạy 3 seed (42/0/1) với target_sync=20, so mean_return_10 cuối;
+        (2) sweep target_sync ∈ {5,10,20,50} cùng seed=42, vẽ bảng reward;
+        (3) monkey-patch <code>train_step</code> để log ‖θ−θ⁻‖ mỗi 100 step;
+        (4) (khám phá) tắt sync hoàn toàn (target_sync=episodes) — curve có giống 18.8 không?
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Moving target là bệnh của DQN</strong> — online tính max Q(s') thì đích đổi sau mỗi gradient step.</li>
+      <li><strong>Target network θ⁻ đóng băng</strong> — <code>y = r + (1−terminal)·γ·max Q(s'; θ⁻)</code>, optimizer chỉ update θ.</li>
+      <li><strong>Hard sync mỗi target_sync episode</strong> — <code>target.set_weights(online.get_weights())</code>, mặc định 20.</li>
+      <li><strong>Khởi tạo sync</strong> + <code>training=False</code> khi tính target + Huber + replay 20k = pipeline chuẩn.</li>
+      <li><strong>Stability ≠ unbiased</strong> — vẫn còn overestimation → Double DQN (18.11) là bước tiếp theo.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>target network</dt><dd>Mạng θ⁻ sao chép từ online θ, đóng băng giữa hai sync — cung cấp target Q ổn định.</dd></div>
+      <div><dt>fixed Q-value targets</dt><dd>Chiến lược dùng target mạng đóng băng thay vì online network để tính y (Géron ch.18).</dd></div>
+      <div><dt>set_weights</dt><dd><code>target.set_weights(online.get_weights())</code> — copy toàn bộ tham số θ → θ⁻ một lần.</dd></div>
+      <div><dt>moving target</dt><dd>Đích của loss đổi liên tục vì phụ thuộc chính network đang train — gây instability.</dd></div>
+      <div><dt>bootstrap</dt><dd>Ước lượng Q(s,a) từ chính mạng (qua max Q(s'; ·)) thay vì dùng reward quan sát được đầy đủ.</dd></div>
+      <div><dt>Huber loss</dt><dd>MSE khi |error|&lt;1, MAE khi lớn hơn — bớt nhạy outlier, dùng trong <code>train_step</code> của script.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 18 · Lesson 18.10 — DQN with Fixed Target Network</span>
+    <span class="mono">seed=42 · target-sync=20 · episodes=350 · gamma=0.95</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab sync simulator: timeline target.set_weights ══ */
+(() => {
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const VARIANTS = [
+    { lesson: "18.8", name: "Basic DQN", target: "online (cùng θ)", key: "moving target, dễ diverge" },
+    { lesson: "18.10", name: "Fixed target (bài này)", target: "target θ⁻, sync mỗi N ep", key: "hard set_weights, seed=42" },
+    { lesson: "18.11", name: "Double DQN", target: "online chọn, target evaluate", key: "giảm overestimation" },
+    { lesson: "18.12", name: "Dueling DQN", target: "target θ⁻ (cần thiết)", key: "value + advantage streams" },
+    { lesson: "18.13", name: "Double+Dueling+PER", target: "target θ⁻ + prioritized replay", key: "kết hợp các trick" },
+    { lesson: "18.14", name: "Actor-Critic", target: "không dùng max-Q target", key: "policy + value baseline" }
+  ];
+
+  function syncEpisodes(episodes, syncN) {
+    const marks = [];
+    for (let ep = syncN; ep <= episodes; ep += syncN) marks.push(ep);
+    return marks;
+  }
+
+  function epsilonAt(totalSteps) {
+    return Math.max(0.02, 1 - totalSteps / 10000);
+  }
+
+  function renderVariantTable() {
+    const tb = $("variant-tbody");
+    tb.innerHTML = "";
+    VARIANTS.forEach(row => {
+      const tr = document.createElement("tr");
+      const note = row.lesson === "18.10" ? "<span class='good'>bài này</span>" : "";
+      tr.innerHTML =
+        `<td class="mono">${row.lesson}</td>` +
+        `<td>${row.name}</td>` +
+        `<td class="mono">${row.target}</td>` +
+        `<td class="muted">${row.key} ${note}</td>`;
+      tb.appendChild(tr);
+    });
+  }
+
+  function draw(episodes, syncN) {
+    const c = $("syncCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height, padL = 56, padR = 24, padT = 40, padB = 44;
+    ctx.clearRect(0, 0, W, H);
+
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const danger = cssVar("--danger") || "#d62728";
+    const marks = syncEpisodes(episodes, syncN);
+
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const xOf = ep => padL + (ep / episodes) * plotW;
+    const midY = padT + plotH * 0.55;
+
+    /* nền */
+    ctx.fillStyle = lineCol;
+    ctx.globalAlpha = 0.35;
+    ctx.fillRect(padL, padT, plotW, plotH);
+    ctx.globalAlpha = 1;
+
+    /* trục */
+    ctx.strokeStyle = mutedCol; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(padL, midY); ctx.lineTo(W - padR, midY);
+    ctx.stroke();
+    ctx.fillStyle = mutedCol; ctx.font = "12px system-ui"; ctx.textAlign = "center";
+    for (let i = 0; i <= 5; i++) {
+      const ep = Math.round((episodes * i) / 5);
+      const x = xOf(ep);
+      ctx.beginPath(); ctx.moveTo(x, midY - 5); ctx.lineTo(x, midY + 5); ctx.stroke();
+      ctx.fillText(String(ep), x, midY + 22);
+    }
+    ctx.textAlign = "left";
+    ctx.fillText("episode", padL, H - 8);
+
+    /* đường online train */
+    ctx.strokeStyle = c0; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(padL, midY - 28);
+    ctx.lineTo(W - padR, midY - 28);
+    ctx.stroke();
+    ctx.fillStyle = c0;
+    ctx.fillText("online θ (gradient mỗi step)", padL, midY - 36);
+
+    /* vạch sync */
+    marks.forEach(ep => {
+      const x = xOf(ep);
+      ctx.strokeStyle = danger; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(x, midY - 48); ctx.lineTo(x, midY + 10); ctx.stroke();
+      ctx.fillStyle = danger;
+      ctx.beginPath(); ctx.arc(x, midY - 48, 4, 0, Math.PI * 2); ctx.fill();
+    });
+
+    /* nhãn */
+    ctx.fillStyle = mutedCol; ctx.font = "bold 13px system-ui";
+    ctx.fillText(`target_sync=${syncN} · episodes=${episodes} · syncs=${marks.length}`, padL, 24);
+
+    /* legend dưới */
+    ctx.font = "12px system-ui";
+    ctx.fillStyle = danger;
+    ctx.fillText("● set_weights(θ→θ⁻)", padL, H - 8 - 0);
+    ctx.fillStyle = mutedCol;
+    ctx.textAlign = "right";
+    ctx.fillText(`khoảng cách ${syncN} episode`, W - padR, H - 8);
+    ctx.textAlign = "left";
+  }
+
+  function update() {
+    const syncN = parseInt($("syncSelect").value, 10);
+    const episodes = parseInt($("episodesRange").value, 10);
+    $("syncLabel").textContent = String(syncN);
+    $("epLabel").textContent = String(episodes);
+
+    const marks = syncEpisodes(episodes, syncN);
+    const lastSync = marks.length ? marks[marks.length - 1] : 0;
+    /* epsilon: script tính theo total_steps; ước lượng trung bình ~ episode_len trung bình.
+       Không bịa reward — chỉ dùng đúng công thức với floor 0.02 và giả định max_steps/ep tối đa 500. */
+    const stepsUpper = episodes * 500;
+    const epsUpper = epsilonAt(stepsUpper);
+    const epsNow = epsilonAt(Math.min(10000, stepsUpper)); /* floor region nếu chạy đủ 10k step */
+
+    $("valSyncs").textContent = String(marks.length + 1) + " (gồm khởi tạo)";
+    $("valLastSync").textContent = lastSync ? String(lastSync) : "—";
+    $("valGap").textContent = String(syncN);
+    $("valEps").textContent = epsNow.toFixed(3) + " … " + epsUpper.toFixed(3);
+
+    let msg;
+    if (syncN <= 5) {
+      msg = "Sync dày: target bám online nhanh — ít lợi thế " +
+        "\"đích đứng yên\", gần basic DQN (18.8).";
+    } else if (syncN <= 20) {
+      msg = "Phạm vi mặc định script (20): target đóng băng đủ lâu " +
+        "để gradient ổn định, refresh kịp khi θ tiến.";
+    } else {
+      msg = "Sync thưa: target ổn định nhưng có thể lỗi thời — " +
+        "mean_return_10 có thể plateau, thử giảm về 10–20.";
+    }
+    $("interpret").textContent = msg;
+    draw(episodes, syncN);
+  }
+
+  $("syncSelect").addEventListener("change", update);
+  $("episodesRange").addEventListener("input", update);
+  renderVariantTable();
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l1810-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l1810-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+</body>
+</html>

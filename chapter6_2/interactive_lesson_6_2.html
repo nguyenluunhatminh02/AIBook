@@ -1,0 +1,2164 @@
+<meta charset="utf-8">
+<title>CART Training Algorithm</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M8 5 L4.5 10.5 M8 5 L11.5 10.5' fill='none' stroke='%231f77b4' stroke-width='1.6'/><rect x='6' y='1.8' width='4' height='4.4' rx='1.2' fill='%231f77b4'/><circle cx='4.5' cy='12' r='2.1' fill='%23ff7f0e'/><circle cx='11.5' cy='12' r='2.1' fill='%232ca02c'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 6.2 về CART Training Algorithm (thuật toán huấn luyện cây CART): duyệt mọi feature × mọi ngưỡng ở root Iris với 119 ứng viên split, weighted impurity, best split petal length ≤ 2.45 wg=0.333333 hòa với petal width ≤ 0.8, so sánh Gini vs Entropy (root gini 0.666667, entropy 1.584963, node [0,50,50] entropy 1.0 gini 0.5, cây đầy identical structure), bảng hold-out 6 cấu hình criterion × depth, lab bảng root split candidates top 10 và sơ đồ cây SVG tương tác. Hay còn gọi là CART, decision tree training, split selection, impurity, lesson 6.2, Hands-On ML chương 6.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa nguyên khối bài 5.3: token --c0/--c1 (+ --c2 cho lớp
+   thứ 3), font Be Vietnam Pro + Space Grotesk + JetBrains Mono,
+   5 khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab 6.1: canvas vùng quyết định + sơ đồ SVG cây
+   render từ JSON nhúng (17 cây đã train, trình duyệt chỉ
+   traverse — không .fit()), công thức trong .fx. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shade0: rgba(31, 119, 180, 0.10);
+  --shade1: rgba(255, 127, 14, 0.11);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shade0: rgba(86, 160, 221, 0.14);
+    --shade1: rgba(255, 161, 92, 0.13);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shade0: rgba(86, 160, 221, 0.14);
+  --shade1: rgba(255, 161, 92, 0.13);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+.en {
+  display: block;
+  font-size: 0.88rem;
+  color: var(--muted);
+  border-left: 3px solid var(--line);
+  padding-left: 12px;
+  margin-bottom: 8px;
+}
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+.chips li.bad {
+  color: var(--danger-ink);
+  border-color: var(--danger);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition (EN/VI) ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+.defn .en { border: none; padding: 0; margin-bottom: 6px; font-style: italic; }
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .bad { color: var(--danger-ink); font-weight: 600; }
+table.preds td .good { color: var(--success); font-weight: 600; }
+th .th-sub {
+  display: block;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0.02em;
+  font-size: 0.68rem;
+  opacity: 0.8;
+}
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Lab tương tác ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; position: relative; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-dot.o { background: var(--c1); }
+.sw-ring { width: 13px; height: 13px; border-radius: 50%; border: 2.4px solid var(--sv); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--sv); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.select-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.select-row label {
+  display: grid;
+  gap: 5px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.select-row select {
+  min-width: 0;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.9rem;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.bad { color: var(--danger-ink); }
+.readout dd.good { color: var(--success); }
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .select-row { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Bài 6.1: lớp thứ 3 (virginica) + lab 2 chế độ xem canvas/SVG ── */
+:root {
+  --c2: #2ca02c;
+  --shade2: rgba(44, 160, 44, 0.12);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --c2: #5fc77f;
+    --shade2: rgba(95, 199, 127, 0.14);
+  }
+}
+:root[data-theme="dark"] {
+  --c2: #5fc77f;
+  --shade2: rgba(95, 199, 127, 0.14);
+}
+.sw-dot.g { background: var(--c2); }
+.sw-ring.e { border-color: var(--danger); }
+
+.lab-views {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+}
+.lab-views > .lab-tree {
+  border-left: 1px solid var(--line);
+  background: var(--surface);
+  padding: 12px 14px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tree-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.tree-head b { color: var(--accent); font-weight: 600; text-transform: none; letter-spacing: 0; }
+.tree-scroll { overflow: auto; flex: 1; min-height: 0; }
+.tree-scroll svg { display: block; }
+.tree-cap {
+  font-size: 0.7rem;
+  color: var(--muted);
+  line-height: 1.5;
+  margin-top: 8px;
+  border-top: 1px dashed var(--line);
+  padding-top: 7px;
+}
+.tbl-cap {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-top: 8px;
+}
+@media (max-width: 860px) {
+  .lab-views { grid-template-columns: 1fr; }
+  .lab-views > .lab-tree { border-left: none; border-top: 1px solid var(--line); }
+}
+
+/* ── Bài 6.2: bảng root split candidates (canvas + table lab) ── */
+#candChart { margin-top: 6px; }
+#candTable { min-width: 660px; }
+#expText { white-space: pre; }
+table.preds tbody tr { cursor: pointer; }
+table.preds tbody tr:hover td { background: var(--surface-2); }
+table.preds tr.best td { background: var(--shade2); }
+table.preds tbody tr.best:hover td { background: var(--shade2); }
+table.preds tr.best td:first-child::before { content: "\2605 "; color: var(--success); font-size: 0.85em; }
+table.preds tr.sel td { box-shadow: inset 0 0 0 1.5px var(--accent); }
+table.preds tr.sel td:first-child { font-weight: 700; }
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+background: var(--surface);
+border: 1px solid var(--line);
+border-left: 3px solid var(--c0);
+border-radius: 12px;
+overflow: hidden;
+margin-top: 14px;
+}
+.frame-row {
+display: grid;
+grid-template-columns: 11.5rem 1fr;
+gap: 4px 16px;
+padding: 11px 16px;
+border-bottom: 1px solid var(--line);
+font-size: 0.92rem;
+line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+font-weight: 600;
+font-size: 0.74rem;
+text-transform: uppercase;
+letter-spacing: 0.08em;
+color: var(--accent);
+padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+background: var(--surface);
+border: 1px solid var(--line);
+border-radius: 10px;
+padding: 10px 14px;
+}
+.soc summary {
+cursor: pointer;
+font-weight: 600;
+font-size: 0.93rem;
+list-style: none;
+display: flex;
+gap: 10px;
+align-items: center;
+line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+content: "+";
+margin-left: auto;
+font-family: "JetBrains Mono", monospace;
+color: var(--muted);
+font-weight: 400;
+flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+font-family: "JetBrains Mono", monospace;
+font-size: 0.68rem;
+background: var(--surface-2);
+border: 1px solid var(--line);
+border-radius: 6px;
+padding: 2px 8px;
+color: var(--accent);
+flex: none;
+letter-spacing: 0.04em;
+}
+.soc-a {
+font-size: 0.88rem;
+color: var(--muted);
+line-height: 1.65;
+border-left: 3px solid var(--accent);
+padding-left: 12px;
+margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+.frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+/* ── Protocol V2 additions ── */
+.v2-box{border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-top:14px;background:var(--surface-2)}
+.v2-box h4{margin:0 0 8px;font-size:0.95rem;color:var(--c1-ink)}
+.v2-box ul,.v2-box ol{margin:6px 0;padding-left:20px}
+.v2-box li{font-size:0.92rem;line-height:1.65;margin-bottom:4px}
+.v2-lvl{display:block;font-weight:600;color:var(--c0);font-size:0.9rem;margin-top:8px}
+.v2-diagram{background:var(--surface);border:1px dashed var(--line);border-radius:8px;padding:12px 14px;margin-top:12px;overflow-x:auto;font:12px/1.5 "JetBrains Mono",monospace;color:var(--fg);white-space:pre}
+.v2-mastery label{display:flex;gap:8px;align-items:flex-start;font-size:0.9rem;line-height:1.5;margin:5px 0;cursor:pointer}
+</style>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 6.2</span>
+    <span class="name">CART Training Algorithm</span>
+    <span class="file mono">generate_solutions.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 6 · Decision Trees phần 2</span>
+    <h1>CART Training Algorithm</h1>
+    <p class="lead">
+      Bài 6.1 dựng được cây; bài này mở thuật toán <strong>CART</strong> bên
+      trong — cách scikit-learn thật sự huấn luyện cây: tại mỗi node
+      <strong>duyệt mọi feature × mọi ngưỡng</strong>, tính
+      <strong>weighted impurity</strong> của hai node con, rồi chọn split giảm
+      impurity nhiều nhất. Trên Iris 4 feature có tới
+      <strong>119 ứng viên split ở root</strong> — ta sẽ soi từng ứng viên,
+      thấy cả hai split <em>hòa nhau</em>, và so sánh
+      <strong>Gini vs Entropy</strong> trên 6 cây đã train trước.
+    </p>
+    <ul class="chips">
+      <li>Iris · 150 mẫu · 3 lớp · 4 features</li>
+      <li>119 root split candidates</li>
+      <li>Best: petal length ≤ 2.45 · wg=0.333333</li>
+      <li>Root gini 0.666667 · entropy 1.584963</li>
+      <li>Hold-out 75/25 · seed 42</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>CART chọn split như thế nào</h2>
+    <p class="intro prose">
+      Học theo sách <em>Hands-On Machine Learning</em> (Aurélien Géron), chương
+      Decision Trees — mỗi khái niệm có bản tiếng Anh bên cạnh bản tiếng Việt
+      (diễn giải theo sách, không trích nguyên văn).
+    </p>
+<div class="easybox">
+  <div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+  <p><strong>Ví dụ đời thường:</strong> Lập nhóm dự án: thử mọi tiêu chí, mọi mốc, nhóm nào mỗi bên “thuần” nhất thì chọn (bên mê đá, bên mê sách). CART cũng vậy: thử mọi cách chia, chấm theo mức “lẫn lộn” hai nhánh, chọn cách giảm lẫn lộn nhất.</p>
+  <p><strong>Bài này học gì:</strong> Cách máy tính huấn luyện cây quyết định: thử mọi cách chia (từng đặc điểm × từng mức), chấm điểm, giữ tốt nhất rồi lặp lại.</p>
+  <p><strong>Sau bài này bạn sẽ:</strong> giải thích được vì sao máy tính chọn nhánh “dài đài hoa ≤ 2.45” trong 119 cách chia, và tự chạy lệnh huấn luyện cây.</p>
+  <div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong> CART = cách máy tính luyện cây quyết định; split = một lần chia làm 2 nhóm; impurity = mức trộn lẫn trong nhóm; weighted impurity = điểm trộn lẫn theo tỷ lệ nhóm; Gini = thước đo trộn lẫn 0–1 (0 là thuần).</div>
+</div>
+
+<div class="frame" role="note" aria-label="Vấn đề thực tế">
+<div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">CART cần chọn split tốt nhất ở mỗi node — nhưng "tốt nhất" nghĩa là gì khi có <strong>119 ứng viên</strong> ở root Iris? Thuật toán phải duyệt mọi feature × mọi ngưỡng, tính weighted impurity, rồi argmin.</span></div>
+<div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Hiểu được cách cây quyết định thực sự huấn luyện, đọc được <code>feature_importances</code>, biết khi nào tie xảy ra (pl≤2.45 và pw≤0.8 cùng wg=0.333333), và giải thích được vì sao gini với entropy cho cùng cấu trúc cây nhưng khác importance.</span></div>
+<div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">ID3 (1986) dùng <em>information gain</em> = entropy decrease; C4.5 (1993) dùng <em>gain ratio</em> để chống bias với feature có nhiều giá trị. Cả hai chỉ làm classification, không regression.</span></div>
+<div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v">ID3/C4.5 không thống nhất classification và regression; CART (1984) brute-force mọi feature × mọi ngưỡng với weighted impurity, dùng được cho cả hai task. Trên Iris 4-feature, CART tìm ra best split petal length ≤ 2.45 trong 119 ứng viên — điều ID3 không làm được vì chỉ xử lý attribute rời rạc, không duyệt mọi ngưỡng trên feature liên tục.</span></div>
+</div>
+
+
+    <div class="defn">
+      <span class="en">CART (Classification and Regression Trees) trains binary trees greedily: at each node it evaluates every candidate split — every feature with every threshold — and keeps the one whose two children have the lowest weighted impurity.</span>
+      <strong>Tiếng Việt:</strong> CART là thuật toán huấn luyện cây nhị phân
+      của scikit-learn. Tại mỗi node, nó thử <strong>mọi feature × mọi
+      ngưỡng</strong>, tính impurity có trọng số của hai node con, rồi giữ
+      split có weighted impurity <strong>nhỏ nhất</strong>. Hai node con trở
+      thành cây con và quy trình lặp lại tới khi đạt điều kiện dừng. Bài 6.1
+      mới chỉ xem <em>kết quả</em> của cây; bài này xem <em>quyết định</em>
+      đằng sau từng nhánh.
+    </div>
+
+    <div class="fx">
+      <span class="lbl">Chi phí của một split — weighted impurity (CART)</span>
+      J(k, t) = (n<sub>left</sub> / n) · <b>Gini(left)</b> + (n<sub>right</sub> / n) · <b>Gini(right)</b> &nbsp;&nbsp;→&nbsp;&nbsp; split* = argmin<sub>k, t</sub> J(k, t)
+    </div>
+    <div class="fx">
+      <span class="lbl">Impurity decrease — mức giảm impurity so với node cha</span>
+      Δ(k, t) = <b>Gini(parent)</b> − J(k, t) &nbsp;&nbsp;(tương tự với entropy nếu criterion="entropy")
+    </div>
+    <div class="fx">
+      <span class="lbl">Ứng viên ngưỡng (threshold candidate)</span>
+      mỗi feature: mọi <b>(x<sub>(i)</sub> + x<sub>(i+1)</sub>) / 2</b> giữa hai giá trị kế nhau, sao cho hai phía đều có mẫu &nbsp;→&nbsp; Iris 4 feature = <b>119</b> ứng viên ở root
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+<div class="v2-box v2-goals">
+  <h4>🎓 Mục tiêu bài học (§16.2)</h4>
+  <ul>
+    <li><strong>Hiểu:</strong> vì sao CART brute-force <em>mọi feature × mọi ngưỡng</em> tại mỗi node và weighted impurity J(k,t) = (n<sub>left</sub>/n)·Gini(left) + (n<sub>right</sub>/n)·Gini(right) chọn ra split tốt nhất trong <strong>119 ứng viên</strong> ở root Iris.</li>
+    <li><strong>Giải thích được:</strong> tie thật <code>petal length ≤ 2.45</code> ↔ <code>petal width ≤ 0.8</code> cùng wg = <strong>0.333333</strong>, và vì sao gini <strong>0.666667</strong> với entropy <strong>1.584963</strong> là hai thang khác đơn vị, không so sánh chéo được.</li>
+    <li><strong>Tự chạy/code được:</strong> chạy <code>generate_solutions.py</code>, tự tính J(k,t) cho một ứng viên, và train 6 cấu hình {gini, entropy} × depth {2, 3, None} rồi đọc <code>export_text</code> và <code>feature_importances</code>.</li>
+    <li><strong>Vận dụng vào:</strong> bảng hold-out 75/25 seed 42 — chọn depth theo test accuracy (depth=2 → <strong>0.9474</strong>, depth=None → <strong>1.0000</strong> với 9 lá / 17 node) và giải thích cây cho stakeholder bằng luật "nếu → thì".</li>
+  </ul>
+</div>
+
+<div class="v2-box v2-levels">
+  <h4>🧠 Ba cấp độ hiểu (§1.2)</h4>
+  <span class="v2-lvl">Level 1 — ELI5:</span>
+  Như chia lớp thành hai nhóm: thử <em>mọi</em> luật ("chiều cao ≤ 1,4 m", "đeo kính hay không"…), nhóm nào mỗi bên "thuần" nhất (toàn bạn nam / toàn bạn nữ) thì giữ luật đó. CART cũng vậy — thử mọi cách chia, chấm mức "lẫn lộn", giữ cách giảm lẫn lộn nhất rồi lặp lại.
+  <span class="v2-lvl">Level 2 — Kỹ thuật:</span>
+  CART (Breiman 1984) huấn luyện cây nhị phân greedily: tại mỗi node, xét mọi threshold candidate = trung bình hai giá trị kế nhau của từng feature, tính weighted impurity của hai node con, chọn argmin. Root Iris 150 mẫu [50, 50, 50] có <strong>119 ứng viên</strong>; split thắng là <code>petal length ≤ 2.45</code> với J = <strong>0.333333</strong>, impurity decrease Δ = <strong>0.333334</strong>.
+  <span class="v2-lvl">Level 3 — Engineering:</span>
+  Trade-offs: brute-force mỗi node tốn O(n<sub>features</sub> × n log n) nên dữ liệu lớn cần pre-sampling; gini rẻ hơn entropy (không có log₂) nên là mặc định; greedy không đảm bảo cây tốt nhất toàn cục; depth=None đạt train 1.0000 nhưng dễ overfit — regularization (bài 6.3) kiểm soát điều này; cùng cấu trúc cây nhưng feature_importances khác thang (0.5507 vs 0.6454) nên đừng so importance giữa hai criterion.
+</div>
+
+<div class="v2-box v2-math">
+  <h4>🔢 Ví dụ số nhỏ — Math Intuition (§4)</h4>
+  <p style="margin:6px 0 4px;font-size:0.92rem">Đo weighted impurity J(k,t) cho split <code>petal length ≤ 2.45</code> trên root Iris (150 mẫu, counts [50, 50, 50]) — số lấy từ bài:</p>
+  <ul>
+    <li><strong>Bước 1 — impurity node cha:</strong> Gini(root) = 1 − 3 × (1/3)² = <strong>0.666667</strong> (đã verify trong bài).</li>
+    <li><strong>Bước 2 — impurity hai node con:</strong> trái [50, 0, 0] → Gini = 0; phải [0, 50, 50] → Gini = 1 − 2 × (0.5)² = 0.5. Nhân trọng số: J = (50/150) × 0 + (100/150) × 0.5 = <strong>0.333333</strong>.</li>
+    <li><strong>Bước 3 — giảm impurity:</strong> Δ = 0.666667 − 0.333333 = <strong>0.333334</strong> — đúng con số <code>impurity_decrease</code> của ứng viên số 1 trong bảng root split candidates của bài (ứng viên thứ 3 là <code>petal length ≤ 3.15</code> với wg = 0.343038, kém hơn).</li>
+  </ul>
+</div>
+
+<pre class="v2-diagram">Input: Iris 150 mẫu × 4 features · root counts [50, 50, 50]
+  │
+  ▼
+Root: duyệt 119 ứng viên (feature × midpoint threshold)
+  │   J(k,t) = (50/150)·0 + (100/150)·0.5 = 0.333333  → argmin
+  ▼
+Best split: petal length ≤ 2.45   (hòa: petal width ≤ 0.8 — cùng partition)
+  ├─ trái  [50, 0, 0]  gini 0.000  → leaf: setosa
+  └─ phải [0, 50, 50]  gini 0.500  → split tiếp: petal width ≤ 1.75
+        ├─ [0, 49, 5] → versicolor
+        └─ [0, 1, 45] → virginica
+Output: depth=2 · 3 lá · test 0.9474 (hold-out 75/25 · seed 42)</pre>
+
+        <h3 style="margin-top:0">Vì sao duyệt mọi feature × mọi ngưỡng?</h3>
+        <p class="muted" style="font-size:0.9rem">
+          CART không "đoán" feature nào quan trọng rồi mới chia — nó
+          <strong>brute-force</strong>: với 4 feature Iris, mọi ngưỡng hợp lệ
+          hợp lại thành 119 ứng viên, mỗi ứng viên chỉ mất một lần quét dữ
+          liệu để đếm lớp hai phía. Chọn theo trọng số (n<sub>child</sub>/n)
+          buộc split phải giảm impurity <em>trên toàn bộ</em> mẫu, không chỉ
+          tách được một ô nhỏ cho đúng một điểm.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Vì sao tính weighted impurity?</h3>
+        <p class="muted" style="font-size:0.9rem">
+          Nếu chỉ so impurity tuyệt đối của node con, cây sẽ ưu tiên split
+          tách 1 mẫu thuần khiết (impurity 0) dù 149 mẫu còn lại vẫn trộn.
+          Nhân với n<sub>child</sub>/n<sub>parent</sub> khiến split tách
+          50/100 "đủ nặng" để thắng — đúng như kết quả:
+          <code>petal length ≤ 2.45</code> thắng trong 119 ứng viên.
+        </p>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Split tốt nhất ở root — tính tay</h3>
+    <div class="fx">
+      <span class="lbl">Root Iris: 150 mẫu chia đều 50/50/50 (đã verify bằng code)</span>
+      Gini(root) = 1 − 3 × (1/3)² = <b>0.666667</b> &nbsp;&nbsp;·&nbsp;&nbsp;
+      H(root) = −3 × (1/3) × log₂(1/3) = <b>1.584963</b>
+    </div>
+    <div class="fx">
+      <span class="lbl">Best split — petal length ≤ 2.45 (ứng viên số 1 trong 119)</span>
+      Trái: [50, 0, 0] → Gini = 0 &nbsp;·&nbsp; Phải: [0, 50, 50] → Gini = 1 − 2×(0.5)² = 0.5<br>
+      J = (50/150)×0 + (100/150)×0.5 = <b>0.333333</b> &nbsp;→&nbsp;
+      Δ = 0.666667 − 0.333333 = <b>0.333334</b> (làm tròn 6 chữ số; giá trị thật đều bằng 1/3)
+    </div>
+
+    <figure class="figure">
+      <svg viewBox="0 0 770 250" role="img" aria-label="Sơ đồ split tốt nhất ở root: petal length ≤ 2.45 tách 50 setosa thuần khỏi 100 mẫu trộn 0/50/50" style="display:block;width:100%;height:auto">
+        <line x1="385" y1="74" x2="150" y2="140" style="stroke:var(--muted)" stroke-width="1.6"/>
+        <line x1="385" y1="74" x2="600" y2="140" style="stroke:var(--muted)" stroke-width="1.6"/>
+        <text x="250" y="102" text-anchor="middle" style="fill:var(--muted);font-family:'JetBrains Mono',monospace;font-size:11.5px">≤ 2.45</text>
+        <text x="510" y="102" text-anchor="middle" style="fill:var(--muted);font-family:'JetBrains Mono',monospace;font-size:11.5px">&gt; 2.45</text>
+        <rect x="255" y="10" width="260" height="64" rx="10" style="fill:var(--surface-2);stroke:var(--line)" stroke-width="1.6"/>
+        <text x="385" y="36" text-anchor="middle" style="fill:var(--fg);font-family:'JetBrains Mono',monospace;font-size:13px;font-weight:600">petal length ≤ 2.45</text>
+        <text x="385" y="56" text-anchor="middle" style="fill:var(--muted);font-family:'JetBrains Mono',monospace;font-size:11.5px">gini = 0.667 · n = 150 · [50, 50, 50]</text>
+        <rect x="40" y="140" width="220" height="76" rx="10" style="fill:var(--shade2);stroke:var(--c2)" stroke-width="1.8"/>
+        <text x="150" y="166" text-anchor="middle" style="fill:var(--c2);font-family:'Space Grotesk',sans-serif;font-size:13.5px;font-weight:700">setosa thuần · class 0</text>
+        <text x="150" y="187" text-anchor="middle" style="fill:var(--muted);font-family:'JetBrains Mono',monospace;font-size:11.5px">n = 50 · gini = 0.000</text>
+        <text x="150" y="204" text-anchor="middle" style="fill:var(--muted);font-family:'JetBrains Mono',monospace;font-size:11px">[50, 0, 0]</text>
+        <rect x="470" y="140" width="260" height="76" rx="10" style="fill:var(--shade0);stroke:var(--c0)" stroke-width="1.8"/>
+        <text x="600" y="166" text-anchor="middle" style="fill:var(--c0-ink);font-family:'Space Grotesk',sans-serif;font-size:13.5px;font-weight:700">versicolor + virginica</text>
+        <text x="600" y="187" text-anchor="middle" style="fill:var(--muted);font-family:'JetBrains Mono',monospace;font-size:11.5px">n = 100 · gini = 0.500</text>
+        <text x="600" y="204" text-anchor="middle" style="fill:var(--muted);font-family:'JetBrains Mono',monospace;font-size:11px">[0, 50, 50]</text>
+        <text x="385" y="240" text-anchor="middle" style="fill:var(--muted);font-family:'JetBrains Mono',monospace;font-size:11.5px">weighted_gini = 0.333333 · impurity_decrease = 0.333334</text>
+      </svg>
+      <figcaption>
+        Split thắng trong 119 ứng viên root: <code>petal length ≤ 2.45</code>
+        — weighted_gini 0.333333, tách setosa thuần (50 mẫu) sang trái;
+        nhánh phải 100 mẫu vẫn trộn 50/50 nên cây phải split tiếp.
+      </figcaption>
+    </figure>
+
+    <div class="defn" style="border-left-color:var(--c1);margin-top:18px">
+      <strong>Hiểu đúng "hòa" (tie):</strong>
+      <code>petal width ≤ 0.8</code> cũng cho weighted_gini =
+      <strong>0.333333</strong> y hệt <code>petal length ≤ 2.45</code> — cả
+      hai split <strong>tách y hệt nhau</strong> (50 setosa thuần bên trái,
+      [0, 50, 50] bên phải). Đây là tie thật sự, không phải làm tròn: hai
+      feature chỉ "mắt xích" nhau mà thôi. Cây của scikit-learn chọn
+      <code>petal length ≤ 2.45</code> ở root (xem export_text trong khối
+      Experiment). Ứng viên thứ 3 — <code>petal length ≤ 3.15</code> — đã
+      kém hơn với wg = 0.3430.
+    </div>
+
+    <h3 style="margin-top:26px">Gini vs Entropy — cùng việc, hai thước đo</h3>
+    <div class="defn">
+      <span class="en">Gini impurity and entropy are interchangeable impurity measures for CART: the algorithm structure is identical — only the cost function changes. Gini is the default because it is slightly cheaper to compute (no logarithm).</span>
+      <strong>Tiếng Việt:</strong> Hai criterion dùng <em>cùng một phép
+      duyệt</em> (mọi feature × mọi ngưỡng, argmin weighted impurity) — chỉ
+      thước đo impurity khác nhau. Gini là mặc định của scikit-learn vì
+      rẻ hơn (không có log₂). Trên dataset cụ thể, hai criterion có thể
+      chọn cùng một bộ split — hoặc khác nhau; phải tự chạy mới biết.
+    </div>
+    <div class="fx">
+      <span class="lbl">Cùng một node trộn [0, 50, 50] — hai con số khác nhau, cả hai đều "hoàn toàn không thuần khiết với 2 lớp bằng nhau" (đã verify)</span>
+      Gini([0,50,50]) = 1 − (0.5² + 0.5²) = <b>0.500000</b> &nbsp;&nbsp;·&nbsp;&nbsp;
+      H([0,50,50]) = −0.5·log₂0.5 − 0.5·log₂0.5 = <b>1.000000</b>
+    </div>
+    <p class="muted" style="font-size:0.9rem;margin-top:10px">
+      <strong>Đừng so sánh chéo hai con số.</strong> Gini có thang
+      [0, 1 − 1/K] = [0, 0.667] với K = 3 lớp; entropy có thang
+      [0, log₂K] = [0, 1.585]. Root Iris đạt đúng đỉnh của cả hai thang
+      (0.666667 và 1.584963) — không có nghĩa node nào "loang lổ gấp đôi
+      node nào"; chỉ nghĩa là hai thước đo khác đơn vị.
+    </p>
+
+    <div class="defn" style="border-left-color:var(--success);margin-top:18px">
+      <strong>Kết quả đối chiếu trên Iris 4 feature (đã verify):</strong>
+      hai cây <code>criterion="gini"</code> và <code>criterion="entropy"</code>
+      mọc đủ sâu cho ra <strong>cấu trúc giống hệt nhau</strong>
+      (<code>export_text</code> identical — <code>same_full_structure:
+      true</code> trong JSON). Nhưng
+      <strong>feature_importances vẫn khác</strong>: petal length
+      <strong>0.5507</strong> (gini) vs <strong>0.6454</strong> (entropy) —
+      vì impurity decrease của hai thước đo khác thang. Cấu trúc giống không
+      có nghĩa mọi con số giống.
+    </div>
+
+    <p class="muted" style="font-size:0.9rem;margin-top:14px">
+      Lưu ý phạm vi: "cấu trúc giống hệt" là kết quả trên
+      <strong>Iris 4 feature, seed 42, bộ tham số này</strong> — không phải
+      quy luật chung. Trên dataset khác, hai criterion thường chọn nhánh
+      khác nhau ở các split gần hòa.
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học trong Terminal, tạo môi trường ảo, rồi chạy script
+      sinh dữ liệu — script này tự enumerate 119 split candidates, train 6
+      cây, đối chiếu gini với entropy, và xuất JSON cho trang tương tác này.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup môi trường</header>
+<pre>cd chapter6_2
+
+python3 -m venv .venv
+source .venv/bin/activate
+
+pip install -r requirements.txt
+
+python generate_solutions.py         <span class="dim"># sinh 119 ứng viên + 6 cây + CSV + 2 biểu đồ</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_6_2.html</code><span>Trang bạn đang đọc — đổi criterion × depth, soi bảng split candidates</span></li>
+      <li><code>generate_solutions.py</code><span>Enumerate mọi split ở root + train 6 cây + đối chiếu gini/entropy</span></li>
+      <li><code>lesson_6_2_solutions.json</code><span>Top 30 ứng viên + 6 cây nhúng + hold-out + 150 điểm (trình duyệt traverse, không .fit())</span></li>
+      <li><code>requirements.txt</code><span>scikit-learn, matplotlib, pandas</span></li>
+      <li><code>outputs/lesson_6_2_metrics.csv</code><span>Bảng accuracy hold-out (6 dòng cấu hình)</span></li>
+      <li><code>outputs/01_root_split_candidates.png</code><span>Biểu đồ top 10 ứng viên split ở root</span></li>
+      <li><code>outputs/02_gini_vs_entropy.png</code><span>So sánh hai cây criterion=gini và entropy (depth=3)</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Bước 1 · Weighted gini của một split</h3>
+    <div class="snippet">
+      <header>generate_solutions.py · WEIGHTED GINI</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">weighted_gini</span>(children_counts):
+    <span class="tok-s">"""Weighted Gini of a split given class-count arrays of children."""</span>
+    total = <span class="tok-k">sum</span>(c.<span class="tok-n">sum</span>() <span class="tok-k">for</span> c <span class="tok-k">in</span> children_counts)
+    weighted, ginis = <span class="tok-n">0.0</span>, []
+    <span class="tok-k">for</span> c <span class="tok-k">in</span> children_counts:
+        n = c.<span class="tok-n">sum</span>()
+        p = c / n
+        g = <span class="tok-n">1.0</span> - np.<span class="tok-n">sum</span>(p**<span class="tok-n">2</span>)
+        ginis.<span class="tok-k">append</span>(<span class="tok-k">float</span>(g))
+        weighted += (n / total) * g
+    <span class="tok-k">return</span> weighted, ginis</pre>
+    </div>
+
+    <h3 style="margin-top:26px">Bước 2 · Mọi ngưỡng = mọi điểm giữa hai giá trị kế nhau</h3>
+    <div class="snippet">
+      <header>generate_solutions.py · ENUMERATE ROOT SPLITS</header>
+<pre><span class="tok-k">for</span> i <span class="tok-k">in</span> <span class="tok-k">range</span>(<span class="tok-k">len</span>(xs) - <span class="tok-n">1</span>):
+    <span class="tok-k">if</span> xs[i] == xs[i + <span class="tok-n">1</span>]:
+        <span class="tok-k">continue</span>                          <span class="tok-c"># bỏ ngưỡng giữa 2 giá trị trùng</span>
+    thr = <span class="tok-k">float</span>((xs[i] + xs[i + <span class="tok-n">1</span>]) / <span class="tok-n">2.0</span>)  <span class="tok-c"># ứng viên ngưỡng</span>
+    left_mask = col &lt;= thr
+    right_mask = ~left_mask
+    left_counts  = np.<span class="tok-n">bincount</span>(y[left_mask],  minlength=<span class="tok-n">3</span>)
+    right_counts = np.<span class="tok-n">bincount</span>(y[right_mask], minlength=<span class="tok-n">3</span>)
+    wg, ginis = <span class="tok-n">weighted_gini</span>([left_counts, right_counts])
+    <span class="tok-k">if</span> left_counts.<span class="tok-n">sum</span>() == <span class="tok-n">0</span> <span class="tok-k">or</span> right_counts.<span class="tok-n">sum</span>() == <span class="tok-n">0</span>:
+        <span class="tok-k">continue</span>                          <span class="tok-c"># 1 phía rỗng → không phải split</span>
+    <span class="tok-c"># ... lưu feature, threshold, counts, weighted_gini, impurity_decrease</span></pre>
+    </div>
+    <p class="muted" style="font-size:0.9rem;margin-top:10px">
+      Lặp 4 feature × mọi ngưỡng hợp lệ cho ra <strong>119 ứng viên</strong>
+      ở root (con số in ra thật: <code>ROOT SPLIT CANDIDATES (119
+      total)</code>). Script sort theo <code>weighted_gini</code> tăng dần và
+      giữ top 30 vào JSON cho bảng tương tác.
+    </p>
+
+    <h3 style="margin-top:26px">Bước 3 · Train 6 cây: {gini, entropy} × depth {2, 3, None}</h3>
+    <div class="snippet">
+      <header>generate_solutions.py · TRAIN + SO SÁNH</header>
+<pre><span class="tok-k">for</span> criterion <span class="tok-k">in</span> [<span class="tok-s">"gini"</span>, <span class="tok-s">"entropy"</span>]:
+    <span class="tok-k">for</span> depth <span class="tok-k">in</span> [<span class="tok-n">2</span>, <span class="tok-n">3</span>, <span class="tok-k">None</span>]:
+        m = <span class="tok-n">DecisionTreeClassifier</span>(
+            criterion=criterion, max_depth=depth, random_state=<span class="tok-n">42</span>
+        )
+        m.<span class="tok-n">fit</span>(X, y)                      <span class="tok-c"># X = cả 4 feature Iris</span>
+        tr = <span class="tok-n">accuracy_score</span>(y, m.<span class="tok-n">predict</span>(X))
+        te = <span class="tok-n">accuracy_score</span>(yte, m.<span class="tok-n">predict</span>(Xte))
+
+<span class="tok-c"># Gini và entropy có chọn cùng cấu trúc cây không?</span>
+same_structure = <span class="tok-n">export_text</span>(g_full, feature_names=FEATURES) == \
+                 <span class="tok-n">export_text</span>(e_full, feature_names=FEATURES)</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python generate_solutions.py · output thật (trích)</header>
+<pre>=== DATASET ===
+Shape: (150, 4) classes: [50, 50, 50]
+<span class="dim"># script in: root gini = 0.666667 · root entropy = 0.528321 (công thức print thiếu ×3); entropy thật = 1.584963 = log₂3, khớp tính tay, lưu trong JSON meta</span>
+
+=== ROOT SPLIT CANDIDATES (119 total) ===
+Top 8 by weighted gini:
+  petal length (cm)  &lt;=  2.45  wg=0.3333  Δ=0.3333  (50/100)
+  petal width (cm)   &lt;=   0.8  wg=0.3333  Δ=0.3333  (50/100)
+  petal length (cm)  &lt;=  3.15  wg=0.3430  Δ=0.3236  (51/99)
+  petal width (cm)   &lt;=  0.55  wg=0.3432  Δ=0.3234  (49/101)
+  petal length (cm)  &lt;=   1.8  wg=0.3529  Δ=0.3137  (48/102)
+  petal width (cm)   &lt;=  0.45  wg=0.3529  Δ=0.3137  (48/102)
+  petal length (cm)  &lt;=   3.4  wg=0.3608  Δ=0.3059  (53/97)
+  petal length (cm)  &lt;=  3.55  wg=0.3764  Δ=0.2903  (55/95)
+
+Best: petal length (cm) &lt;= 2.45 wg=0.333333 (book: petal length &lt;= 2.45)
+gini_depth_2                 train=0.960 test=0.947 depth=2 leaves=3
+gini_depth_3                 train=0.973 test=0.947 depth=3 leaves=5
+gini_depth_none              train=1.000 test=1.000 depth=5 leaves=9
+entropy_depth_2              train=0.960 test=0.947 depth=2 leaves=3
+entropy_depth_3              train=0.973 test=0.947 depth=3 leaves=5
+entropy_depth_none           train=1.000 test=1.000 depth=5 leaves=9
+
+Full trees identical structure (gini vs entropy)? True
+Node [0,50,50]: entropy=1.000000 (expect 1.0), gini=0.500000 (expect 0.5)
+Saved: /home/kronosss2002/Desktop/AIBook/chapter6_2/lesson_6_2_solutions.json (25381 bytes)
+Saved: /home/kronosss2002/Desktop/AIBook/chapter6_2/outputs/lesson_6_2_metrics.csv
+Saved 2 plots to outputs/</pre>
+    </div>
+
+    <figure class="figure">
+      <img src="outputs/01_root_split_candidates.png" alt="Biểu đồ thanh ngang top 10 ứng viên split ở root Iris: petal length 2.45 và petal width 0.8 dẫn đầu với impurity decrease 0.3333" width="1400" height="770">
+      <figcaption>
+        Output thật — top 10 trong 119 ứng viên split ở root (mọi ngưỡng trên
+        4 feature), xếp theo impurity decrease. Hai ứng viên dẫn đầu
+        (<code>petal length ≤ 2.45</code> và <code>petal width ≤ 0.8</code>)
+        hòa nhau ở 0.3333; ứng viên thứ 3 là 0.3430.
+      </figcaption>
+    </figure>
+
+    <figure class="figure">
+      <img src="outputs/02_gini_vs_entropy.png" alt="Hai cây quyết định criterion gini và entropy depth 3 trên Iris 4 feature, cấu trúc giống hệt nhau" width="1960" height="840">
+      <figcaption>
+        Output thật — hai cây <code>criterion=gini</code> và
+        <code>criterion=entropy</code> (depth=3, acc=0.973) trên Iris 4
+        feature: <strong>cấu trúc giống hệt nhau</strong> — cùng ngưỡng ở
+        từng node, cùng từng lớp lá. Đây là kết quả cụ thể của dataset này,
+        không phải quy luật chung.
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Bảng split candidates và 6 cây {gini, entropy} × depth {2, 3, None}</h2>
+    <p class="intro prose">
+      Bên trái là <strong>top 10 ứng viên split ở root</strong> — biểu đồ +
+      bảng, sắp xếp được, ứng viên tốt nhất luôn tô xanh; nhấp một dòng (hoặc
+      một thanh) để soi chi tiết. Bên phải là <strong>sơ đồ cây</strong> +
+      <code>export_text</code> của cấu hình đang chọn. Cả hai đều render từ
+      JSON nhúng — trình duyệt chỉ traverse, <strong>không
+      <code>.fit()</code></strong>.
+    </p>
+
+    <div class="lab">
+      <div class="lab-views">
+        <div class="lab-plot">
+          <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ tương tác — hãy bật JavaScript trong trình duyệt.</p></noscript>
+          <div class="tree-head">
+            <span>Root split candidates · top 10 / 119</span>
+            <b id="sortLabel">impurity_decrease ↓</b>
+          </div>
+          <canvas id="candChart" width="760" height="420" aria-label="Biểu đồ thanh impurity decrease của top 10 ứng viên split ở root Iris"></canvas>
+          <div class="tbl-wrap">
+            <table class="preds" id="candTable">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Feature</th>
+                  <th>Threshold</th>
+                  <th>n<span class="th-sub">left / right</span></th>
+                  <th>Left counts<span class="th-sub">[set, ver, vir]</span></th>
+                  <th>Right counts<span class="th-sub">[set, ver, vir]</span></th>
+                  <th>weighted_gini</th>
+                  <th>impurity_decrease</th>
+                </tr>
+              </thead>
+              <tbody id="candBody"></tbody>
+            </table>
+          </div>
+          <p class="tbl-cap" id="candDetail">—</p>
+          <p class="tbl-cap">
+            ★ = split tốt nhất trong 119 ứng viên · nhấp dòng/thanh để chọn ·
+            hai hàng đầu hòa nhau (wg = 0.333333) vì cùng tách setosa.
+          </p>
+        </div>
+        <div class="lab-tree">
+          <div class="tree-head">
+            <span>Tree structure</span>
+            <b id="treeCfgLabel">gini · depth=2</b>
+          </div>
+          <div class="tree-scroll" id="treeScroll">
+            <svg id="treeSvg" width="360" height="300" aria-label="Sơ đồ cây quyết định hiện tại"></svg>
+          </div>
+          <div class="tree-head" style="margin-top:12px;margin-bottom:6px">
+            <span>export_text</span>
+            <b>scikit-learn</b>
+          </div>
+          <div class="snippet" style="margin-top:0">
+            <header>export_text · criterion × depth</header>
+            <pre id="expText"></pre>
+          </div>
+          <div class="tree-cap">
+            Node trong: feature + ngưỡng · impurity · n_samples.<br>
+            Lá: lớp dự đoán · counts [setosa, versicolor, virginica].
+          </div>
+        </div>
+      </div>
+
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot g"></i>Best split (wg = 0.333333)</span>
+        <span><i class="sw-dot b"></i>Ứng viên khác</span>
+        <span><i class="sw-ring"></i>Đang chọn</span>
+        <span><i class="sw-dot o"></i>Node/lá tô theo lớp đa số</span>
+      </div>
+
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label>Cấu hình cây</label>
+            <span class="c-value mono" id="configLabel">gini · depth=2</span>
+          </div>
+          <div class="select-row">
+            <label>criterion
+              <select id="criterion">
+                <option value="gini" selected>gini</option>
+                <option value="entropy">entropy</option>
+              </select>
+            </label>
+            <label>max_depth
+              <select id="maxDepth">
+                <option value="2" selected>2</option>
+                <option value="3">3</option>
+                <option value="none">None (full)</option>
+              </select>
+            </label>
+            <label>Sắp xếp ứng viên
+              <select id="sortSel">
+                <option value="imp" selected>impurity_decrease ↓</option>
+                <option value="thr">threshold ↑</option>
+                <option value="feat">feature A→Z</option>
+              </select>
+            </label>
+          </div>
+          <p class="ctrl-note">
+            6 mô hình đã train trước bằng
+            <code>DecisionTreeClassifier(criterion, max_depth, random_state=42)</code>
+            trên <strong>cả 4 feature</strong> Iris (150 mẫu), nhúng JSON.
+            Trình duyệt chỉ traverse cây — không <code>.fit()</code> trong
+            browser. Bảng ứng viên lấy top 10 từ 119 split candidates ở
+            root.
+          </p>
+        </div>
+
+        <div class="readout">
+          <h3>Mô hình hiện tại</h3>
+          <dl>
+            <dt>Config</dt><dd id="roCfg">—</dd>
+            <dt>Train accuracy</dt><dd id="roTrain">—</dd>
+            <dt>Test accuracy</dt><dd id="roTest">—</dd>
+            <dt>Tree depth (thực)</dt><dd id="roDepth">—</dd>
+            <dt>Number of leaves</dt><dd id="roLeaves">—</dd>
+            <dt>Number of nodes</dt><dd id="roNodes">—</dd>
+            <dt>Imp.: petal length</dt><dd id="roImp0">—</dd>
+            <dt>Imp.: petal width</dt><dd id="roImp1">—</dd>
+          </dl>
+          <p class="ctrl-note" style="margin-top:0">
+            Test accuracy tính trên 38 mẫu hold-out (25% của 150). "Tree depth
+            (thực)" là độ sâu thật — với <code>max_depth=None</code> cây tự
+            dừng ở depth 5 vì mọi lá đã thuần khiết.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng hold-out · 6 cấu hình (75/25 stratify, seed 42)</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Chia 75% train / 25% test (stratify, seed 42), fit trên
+      <strong>toàn bộ 150 mẫu 4 feature</strong>, đánh giá trên train và test:
+    </p>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr>
+            <th>Config</th>
+            <th>Train acc</th>
+            <th>Test acc</th>
+            <th>Tree depth<span class="th-sub">(thực tế)</span></th>
+            <th>Leaves</th>
+            <th>Nodes</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>gini, depth=2</td><td class="num">0.9600</td><td class="num">0.9474</td><td class="num">2</td><td class="num">3</td><td class="num">5</td></tr>
+          <tr><td>gini, depth=3</td><td class="num">0.9733</td><td class="num">0.9474</td><td class="num">3</td><td class="num">5</td><td class="num">9</td></tr>
+          <tr><td><strong>gini, depth=None</strong></td><td class="num">1.0000</td><td class="num"><span class="good">1.0000</span></td><td class="num">5</td><td class="num">9</td><td class="num">17</td></tr>
+          <tr><td>entropy, depth=2</td><td class="num">0.9600</td><td class="num">0.9474</td><td class="num">2</td><td class="num">3</td><td class="num">5</td></tr>
+          <tr><td>entropy, depth=3</td><td class="num">0.9733</td><td class="num">0.9474</td><td class="num">3</td><td class="num">5</td><td class="num">9</td></tr>
+          <tr><td><strong>entropy, depth=None</strong></td><td class="num">1.0000</td><td class="num"><span class="good">1.0000</span></td><td class="num">5</td><td class="num">9</td><td class="num">17</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="tbl-cap">
+      Cây không giới hạn depth vẫn dừng ở depth 5 / 9 lá / 17 node — train
+      100% nghĩa là mọi lá đều đã thuần khiết, impurity không giảm thêm,
+      không phải cây "mọc vô hạn".
+    </p>
+
+    <p class="intro prose" style="margin-top:16px">
+      <strong>Đọc bảng — insight chính:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Gini ≡ Entropy trên dataset này</strong>: cả 6 dòng
+      entropy trùng khớp từng số với gini (train, test, depth, leaves,
+      nodes) — và cấu trúc cây đầy <code>same_full_structure: true</code>.
+      Tuy nhiên <strong>feature_importances vẫn khác thang</strong>: petal
+      length 0.5507 (gini) vs 0.6454 (entropy) ở depth=None — impurity
+      decrease của hai thước đo không cùng đơn vị.</li>
+      <li><strong>depth=None đạt train 1.000 / test 1.000</strong> — với 4
+      feature, cây đầy đủ (depth 5, 9 lá) phân loại đúng cả 38 mẫu test.
+      Khác hẳn bài 6.1 với chỉ 2 feature petal (cây đầy test 0.9211): thêm
+      sepal features giúp tách sạch ranh giới versicolor/virginica trên
+      split này.</li>
+      <li><strong>depth=2 và depth=3 có cùng test 0.9474</strong>: train
+      tăng từ 0.9600 lên 0.9733 nhưng test đi ngang — 2 mẫu train thêm
+      đúng không cải thiện gì trên 38 mẫu test. Mô hình gọn nhất đạt
+      test tốt là depth=2 (5 node).</li>
+      <li><strong>Root có 2 ứng viên hòa</strong>: <code>petal length ≤
+      2.45</code> và <code>petal width ≤ 0.8</code> cùng wg=0.333333 vì
+      cùng tách y hệt nhau (setosa). Ứng viên thứ 3 đã 0.3430 — cách
+      biệt 0.0097 so với ngôi đầu, chứng tỏ "gap" giữa best và phần còn
+      lại là thật, không phải nhiễu làm tròn.</li>
+      <li><strong>Đọc importance phải cùng criterion</strong>: ở depth=2,
+      petal length là 0.562 (gini) vs 0.6662 (entropy) — hai con số
+      mô tả cùng cây (cấu trúc giống hệt) nhưng khác thang impurity. So
+      importance giữa hai criterion là so apples với oranges.</li>
+    </ul>
+    <p class="muted" style="font-size:0.8rem">
+      * Mọi số liệu tự chạy xác minh bằng scikit-learn trên máy này
+      (Iris 4 feature, split 75/25 stratify, random_state=42). Các giá trị
+      thuộc dataset và split cụ thể của bài — không phải accuracy đảm bảo
+      trên dataset khác.
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Dùng CART chọn split trong dự án thật</h2>
+    <p class="intro prose">
+      Hiểu cách CART duyệt split giúp bạn đọc được cây, giải thích được
+      importances, và biết khi nào cây là sai công cụ. Dưới đây là bốn góc
+      nhìn thực hành.
+    </p>
+
+    <div class="cards two">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>1 · Khi nào dùng</div>
+        <p>Dữ liệu <strong>tabular</strong> với interpretable là yêu cầu
+        (luật "nếu → thì" từng node); cần <code>feature_importances</code>
+        làm bước lọc feature nhanh (petal length 0.5507 / petal width
+        0.4226 ở cây đầy gini); baseline với preprocessing tối giản —
+        không scaler, không kernel; dữ liệu vừa phải (CART brute-force
+        mọi feature × mọi ngưỡng ở mỗi node).</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>2 · Khi nào không</div>
+        <p>Ảnh/text/embedding cao chiều — linear model hoặc boosting thường
+        mạnh và ổn định hơn cây đơn; dữ liệu nhiễu nặng, nhiều outlier
+        (greedy split dễ bám điểm lệch); cần xác suất mượt (lá trả step
+        function); bài toán tuyến tính đơn giản — hồi quy thẳng vừa nhanh
+        vừa ít variance hơn.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>3 · Mẹo thực hành</div>
+        <p>Giữ <code>criterion="gini"</code> làm mặc định — trên Iris
+        4-feature cho cây giống hệt entropy mà tránh log₂; khi thấy hai
+        split hòa wg (pl≤2.45 vs pw≤0.8) hãy kiểm tra <em>partition của
+        y</em> trước khi cho là bug; đọc importance <strong>cùng
+        criterion</strong>; luôn chia hold-out trước khi tin accuracy
+        (depth=None train 1.000 chưa nói gì nếu không có test).</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--danger)"></span>4 · Giới hạn &amp; trade-offs</div>
+        <p>Train tốn theo <strong>mỗi node duyệt mọi feature × mọi
+        ngưỡng</strong> — dữ liệu lớn thì cây sâu rất đắt; CART là
+        <strong>greedy</strong>, không đảm bảo cây tốt nhất toàn cục;
+        ranh giới axis-aligned; importance theo impurity bias về feature
+        có nhiều ngưỡng hơn; variance cao với dữ liệu mới đổi — đó là lý
+        do Random Forest/Boosting (bài tiếp theo) dùng nhiều cây.</p>
+      </li>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi chạy script — tiến độ lưu ngay trong trình duyệt
+      của bạn. Rồi thử trả lời 4 câu hỏi bên dưới bằng lời, không chỉ nhớ
+      công thức.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường trong <code>chapter6_2</code> (venv + pip install -r requirements.txt)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy <code>generate_solutions.py</code> — thấy 119 ứng viên, Best pl≤2.45 wg=0.333333, 6 dòng cây</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Tính tay weighted_gini của split <code>petal length ≤ 2.45</code> = 0.333333 và giải thích tại sao phải nhân trọng số</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Giải thích tie: <code>petal width ≤ 0.8</code> cùng wg=0.333333 vì cùng tách y (setosa)</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Mở HTML, đổi criterion × depth — đọc export_text và đối chiếu gini với entropy</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Đọc bảng hold-out: 6 dòng trùng nhau giữa 2 criterion; depth=None đạt train/test 1.0000</label></li>
+    </ul>
+
+    <div class="qbox">
+      <p class="q">
+        <strong>Q1.</strong> Root của Iris 4 feature có gini và entropy bao
+        nhiêu? Vì sao entropy "to" hơn gini?
+      </p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        Gini(root) = 1 − 3×(1/3)² = <strong>0.666667</strong>;
+        H(root) = −3×(1/3)×log₂(1/3) = <strong>1.584963</strong>. Entropy
+        "to" hơn không phải vì node "loang lổ hơn" — hai thước đo khác
+        thang: gini ∈ [0, 1 − 1/3] = [0, 0.667], entropy ∈ [0, log₂3] =
+        [0, 1.585]. Cả hai đều đạt đúng đỉnh thang của mình ở root chia
+        đều 50/50/50.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q">
+        <strong>Q2.</strong> CART chọn split nào ở root Iris? Có ứng viên
+        nào hòa không?
+      </p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        Trong <strong>119</strong> ứng viên, <code>petal length ≤ 2.45</code>
+        thắng: weighted_gini = <strong>0.333333</strong>, impurity_decrease
+        = <strong>0.333334</strong> (0.666667 − 0.333333), tách
+        (50/100) với trái [50, 0, 0] gini=0, phải [0, 50, 50] gini=0.5.
+        Hòa thật với <code>petal width ≤ 0.8</code> — cùng wg =
+        <strong>0.333333</strong> vì hai split tách y hệt nhau (setosa).
+        Ứng viên thứ 3 (<code>petal length ≤ 3.15</code>) đã 0.3430.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q">
+        <strong>Q3.</strong> Node có counts [0, 50, 50] — entropy và gini
+        của nó lần lượt là bao nhiêu? Hai con số có mâu thuẫn không?
+      </p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        Entropy = <strong>1.000000</strong>, gini =
+        <strong>0.500000</strong> (đã verify bằng code). Không mâu thuẫn:
+        node trộn đều 2 lớp (setosa = 0) ở trạng thái "hoàn toàn hỗn
+        loạn" theo cả hai thước đo — mỗi lớp chiếm đúng 50%. Chỉ khác thang
+        đo: entropy của node 2 lớp đều nằm ở log₂2 = 1.0; gini của node 2
+        lớp đều nằm ở 1 − 2×(0.5)² = 0.5. Không so trực tiếp hai con số
+        với nhau.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q">
+        <strong>Q4.</strong> Đọc bảng hold-out — điều gì nhất quán giữa gini
+        và entropy? Cây <code>max_depth=None</code> đạt gì?
+      </p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Cả 6 dòng entropy trùng khớp hệt gini (cùng train/test/depth/leaves/
+        nodes), và cấu trúc cây đầy giống hệt
+        (<code>same_full_structure: true</code>). <code>depth=None</code>:
+        train <strong>1.0000</strong>, test <strong>1.0000</strong>, depth
+        thực 5, <strong>9 lá</strong>, <strong>17 node</strong> — ở cả hai
+        criterion. Nhưng <strong>feature_importances vẫn khác</strong>: petal
+        length 0.5507 (gini) vs 0.6454 (entropy) — cùng cây, hai thang
+        impurity.
+      </div>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> viết lại
+        <code>enumerate_root_splits(X, y)</code> bằng numpy thuần (không
+        dùng hàm có sẵn của sklearn cho phần duyệt) — đếm đúng
+        <strong>119</strong> ứng viên và tìm ra
+        <code>petal length ≤ 2.45</code> với weighted_gini =
+        <strong>0.333333</strong>. Rồi train hai cây đầy đủ với
+        <code>criterion="gini"</code> và <code>"entropy"</code>, đối chiếu
+        <code>export_text</code> (phải giống hệt) và
+        <code>feature_importances_</code> của petal length (0.5507 vs 0.6454
+        — phải khác). Kết luận bằng một câu: cấu trúc giống không có nghĩa
+        mọi số liệu giống.
+      </p>
+    </div>
+
+    
+<h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+<p class="intro prose" style="margin-bottom:0">Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so hướng dẫn. Đây là cách một senior engineer học khi đọc paper.</p>
+<div class="socratic">
+<details class="soc"><summary><span class="soc-tier">Why</span>Vì sao CART phải duyệt mọi feature × mọi ngưỡng thay vì chỉ chọn feature "quan trọng nhất" rồi chia?</summary>
+<div class="soc-a">CART không "đoán" feature nào quan trọng — nó <strong>brute-force</strong> vì impurity decrease của một feature phụ thuộc vào ngưỡng cụ thể. Trên Iris root, petal length ≤ 2.45 thắng trong 119 ứng viên với wg=0.333333, nhưng petal width ≤ 0.8 cũng cho wg y hệt (tie thật sự). Nếu chỉ xét feature importance, ta sẽ miss tie này.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">What</span>Weighted impurity là gì? Vì sao phải nhân với n<sub>child</sub>/n<sub>parent</sub> thay vì chỉ so impurity tuyệt đối của node con?</summary>
+<div class="soc-a">Weighted impurity J(k,t) = (n<sub>left</sub>/n)·G(left) + (n<sub>right</sub>/n)·G(right). Nếu chỉ so impurity tuyệt đối, cây sẽ ưu tiên split tách 1 mẫu thuần khiết (impurity 0) dù 149 mẫu còn lại vẫn trộn. Nhân với trọng số buộc split phải giảm impurity <strong>trên toàn bộ mẫu</strong> — đúng như kết quả: petal length ≤ 2.45 thắng vì tách 50 setosa thuần (trái [50,0,0] gini=0) và 100 mẫu trộn (phải [0,50,50] gini=0.5), J = (50/150)×0 + (100/150)×0.5 = 0.333333.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">How</span>Làm thế nào để tính ra 119 ứng viên split ở root Iris? Công thức ngưỡng candidate là gì?</summary>
+<div class="soc-a">Mỗi feature: mọi ngưỡng = (x<sub>(i)</sub> + x<sub>(i+1)</sub>)/2 giữa hai giá trị kế nhau (sorted), sao cho hai phía đều có mẫu. Iris 4 feature, mỗi feature có ~30 ngưỡng hợp lệ, tổng 119. Script <code>generate_solutions.py</code> enumerate bằng vòng lặp: <code>for i in range(len(xs)-1): if xs[i] != xs[i+1]: thr = (xs[i]+xs[i+1])/2</code>. Chạy script sẽ thấy output: "ROOT SPLIT CANDIDATES (119 total)".</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">What if</span>Nếu CART chọn petal width ≤ 0.8 thay vì petal length ≤ 2.45 ở root, cây có khác không?</summary>
+<div class="soc-a">Không khác — hai split <strong>tách y hệt nhau</strong>: trái [50,0,0] setosa thuần, phải [0,50,50] trộn versicolor+virginica. Đây là tie thật sự, không phải làm tròn: cả hai đều cho wg=0.333333. scikit-learn chọn petal length ≤ 2.45 (xem export_text trong lab), nhưng nếu thay đổi thứ tự feature trong data, có thể chọn pw≤0.8. Kiểm tra bằng cách xem partition của y: nếu hai split cho cùng left_mask/right_mask, chúng là tie.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Trade-offs</span>Gini và entropy — criterion nào tốt hơn? Trên Iris 4-feature, hai cây có giống nhau không?</summary>
+<div class="soc-a">Hai criterion dùng <strong>cùng thuật toán</strong> (brute-force mọi feature × mọi ngưỡng, argmin weighted impurity), chỉ khác thước đo. Trên Iris 4-feature, cây đầy (depth=None) có <strong>cấu trúc giống hệt</strong> (export_text identical, same_full_structure=true). Nhưng <strong>feature_importances khác thang</strong>: petal length 0.5507 (gini) vs 0.6454 (entropy) vì impurity decrease của hai thước đo khác đơn vị. Gini là mặc định vì rẻ hơn (không có log₂).</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Failure</span>Khi nào CART chọn sai split? Điều gì xảy ra nếu dữ liệu có nhiều outlier?</summary>
+<div class="soc-a">CART là <strong>greedy</strong> — chọn split tốt nhất ở node hiện tại, không đảm bảo cây tốt nhất toàn cục. Với outlier, split có thể bám vào điểm lệch: ví dụ nếu có 1 mẫu setosa với petal length=10 (outlier), ngưỡng ≤ 2.45 vẫn thắng nhưng node phải sẽ có impurity cao hơn. CART cũng bias về feature có nhiều ngưỡng hơn (continuous feature có nhiều candidate hơn categorical). Đó là lý do Random Forest (bài 7.5) dùng nhiều cây để giảm variance.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Verification</span>Làm thế nào để verify rằng gini và entropy cho cùng cấu trúc cây trên Iris 4-feature?</summary>
+<div class="soc-a">Chạy <code>generate_solutions.py</code>, so sánh <code>export_text(g_full)</code> với <code>export_text(e_full)</code> — phải giống hệt (output: "Full trees identical structure? True"). Rồi kiểm tra bảng hold-out: 6 dòng {gini, entropy} × {depth=2,3,None} phải có cùng train/test/depth/leaves/nodes. Cuối cùng, xem JSON: <code>same_full_structure: true</code>. Nhưng nhớ: feature_importances vẫn khác (0.5507 vs 0.6454) — cấu trúc giống không có nghĩa mọi số liệu giống.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ với bài 6.1 (First Decision Tree) và bài 6.3 (Regularization) — CART đóng vai trò gì trong chuỗi bài?</summary>
+<div class="soc-a">Bài 6.1 dựng được cây nhưng chỉ xem <em>kết quả</em> (vùng quyết định, export_text); bài 6.2 mở <em>thuật toán</em> đằng sau (cách CART chọn split, weighted impurity, tie). Bài 6.3 sẽ giải quyết vấn đề cây mọc quá sâu (depth=None train 1.000 nhưng có thể overfit) bằng regularization: max_depth, min_samples_split, pruning. Hiểu CART giúp đọc được tại sao pruning cần thiết: mỗi split giảm impurity, nhưng giảm quá nhiều có thể bám nhiễu.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Application</span>Trong production, khi nào dùng CART đơn lẻ thay vì Random Forest/Boosting?</summary>
+<div class="soc-a">Dùng CART đơn khi cần <strong>interpretable</strong> (luật "nếu → thì" từng node cho business stakeholder), dữ liệu tabular vừa phải (CART brute-force mọi feature × mọi ngưỡng ở mỗi node nên đắt với data lớn), cần baseline nhanh với preprocessing tối giản (không scaler, không kernel). Ví dụ: giải thích cho bác sĩ tại sao bệnh nhân được chẩn đoán A: "petal length ≤ 2.45 → setosa". Nếu cần accuracy cao hơn, dùng Random Forest (bài 7.5) hoặc Gradient Boosting (bài 7.8) — nhưng mất interpretability.</div>
+</details>
+</div>
+
+
+<div class="v2-box v2-exercises">
+  <h4>📝 Bài tập vận dụng (§12 C–G)</h4>
+  <ul>
+    <li><strong>C. Numerical:</strong> Với node có counts [0, 49, 5] (54 mẫu, 2 lớp), tự tính Gini = 1 − (49/54)² − (5/54)² và entropy = −(49/54)·log₂(49/54) − (5/54)·log₂(5/54). So với con số trong JSON: gini ≈ <strong>0.168038</strong>, entropy ≈ <strong>0.445065</strong> — hai số khác thang nhưng cùng mô tả "gần thuần versicolor, 5 mẫu virginica lẫn vào".</li>
+    <li><strong>D. Coding:</strong> Viết hàm <code>enumerate_candidates(X, y)</code> trả về đúng <strong>119</strong> ứng viên root trên Iris; với mỗi ứng viên tính left_counts, right_counts, weighted_gini; assert ứng viên tốt nhất là <code>petal length ≤ 2.45</code> với wg = <strong>0.333333</strong>.</li>
+    <li><strong>E. Debugging:</strong> Đoạn code sau báo "best split = petal length ≤ 3.15 wg = 0.3430" — sai ở đâu? Gợi ý: tác giả quên nhân trọng số n<sub>child</sub>/n<sub>parent</sub>, chỉ so impurity tuyệt đối của node con. Sửa lại và verify ra 0.333333.</li>
+    <li><strong>F. Real-world:</strong> Một phòng khám cần giải thích cho bác sĩ vì sao bệnh nhân được phân loại "loại A". Dùng CART depth=2 (3 lá, test 0.9474) viết 3 luật "nếu → thì" từ <code>export_text</code>; so với Random Forest 100 cây — trade-off interpretability vs accuracy là gì?</li>
+    <li><strong>G. Teach-back:</strong> Giải thích cho bạn cùng lớp 3 điểm: (i) vì sao phải duyệt <em>mọi</em> feature × mọi ngưỡng thay vì chọn feature "quan trọng nhất"; (ii) tie <code>pl≤2.45</code> ↔ <code>pw≤0.8</code> là tie thật vì cùng partition; (iii) cùng cấu trúc cây nhưng feature_importances khác (0.5507 vs 0.6454) vì hai thang impurity khác đơn vị.</li>
+  </ul>
+</div>
+
+<div class="v2-box v2-mastery">
+  <h4>🎯 Mức độ thành thạo L0–L4 (§17)</h4>
+  <label><input type="checkbox"> <span><strong>L0 Unfamiliar</strong> — chưa giải thích được CART chọn split như thế nào, nhầm gini với entropy là hai thuật toán khác nhau.</span></label>
+  <label><input type="checkbox"> <span><strong>L1 Recognition</strong> — nhận ra weighted impurity J(k,t), 119 ứng viên root, và tie pl≤2.45 ↔ pw≤0.8 khi đọc bảng.</span></label>
+  <label><input type="checkbox"> <span><strong>L2 Understanding</strong> — tự tính tay Gini(root)=0.666667, J=0.333333, Δ=0.333334 và giải thích được vì sao hai criterion cho cùng cấu trúc cây nhưng importance khác.</span></label>
+  <label><input type="checkbox"> <span><strong>L3 Application</strong> — tự viết <code>enumerate_candidates</code> ra đúng 119 ứng viên, train 6 cây {gini, entropy}×{2,3,None}, đối chiếu <code>export_text</code> và <code>feature_importances_</code>.</span></label>
+  <label><input type="checkbox"> <span><strong>L4 Transfer</strong> — phân tích được khi nào CART đơn lẻ phù hợp hơn Random Forest/Boosting (interpretable, data nhỏ, baseline nhanh), và dự đoán được tie sẽ xuất hiện ở dataset nào (khi hai feature tạo cùng partition).</span></label>
+</div>
+
+<div class="v2-box v2-reflect">
+  <h4>🪞 Tự phản tư (§16.10)</h4>
+  <ol>
+    <li>Điều mình hiểu rõ nhất trong bài này là gì? (ví dụ: công thức J(k,t), ý nghĩa tie, hay vì sao gini/entropy khác thang)</li>
+    <li>Điều nào mình vẫn chỉ nhớ chứ chưa thực sự hiểu? (ví dụ: vì sao <code>petal length</code> được chọn thay vì <code>petal width</code> khi hòa, hay cơ chế <code>feature_importances_</code> được tính từ tổng impurity decrease)</li>
+    <li>Sai lầm nào mình vừa mắc (đọc nhầm bảng, so sánh chéo gini với entropy, quên trọng số…), và lần sau gặp bài tương tự mình sẽ tiếp cận khác đi ra sao?</li>
+  </ol>
+</div>
+
+<h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>CART duyệt mọi feature × mọi ngưỡng</strong> — chọn split minimize weighted impurity; Iris root có 119 ứng viên, best petal length ≤ 2.45 (wg 0.333333).</li>
+      <li><strong>Tie là thật</strong> — petal width ≤ 0.8 cùng wg 0.333333 vì cùng tách y (setosa); kiểm tra partition trước khi nghi ngờ thuật toán.</li>
+      <li><strong>Gini và entropy cùng thuật toán, khác thang</strong> — trên Iris 4-feature cấu trúc cây đầy giống hệt (TRUE), nhưng feature_importances khác (0.5507 vs 0.6454).</li>
+      <li><strong>Hold-out 6 cấu hình</strong> — depth=2 test 0.9474, depth=None test 1.0000 (depth 5, 9 lá, 17 node); mọi dòng entropy trùng gini.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>CART</dt><dd>Classification and Regression Trees — thuật toán greedy huấn luyện cây nhị phân của scikit-learn.</dd></div>
+      <div><dt>weighted impurity</dt><dd>(n_left/n)·G(left) + (n_right/n)·G(right) — chi phí một split; argmin trên mọi ứng viên.</dd></div>
+      <div><dt>threshold candidate</dt><dd>Ngưỡng giữa hai giá trị kế nhau của một feature; Iris root có 119 ứng viên.</dd></div>
+      <div><dt>tie</dt><dd>Hai split có weighted_gini bằng nhau — pl≤2.45 và pw≤0.8 cùng 0.333333 (cùng partition y).</dd></div>
+      <div><dt>impurity decrease</dt><dd>G(parent) − weighted impurity; best split: 0.666667 − 0.333333 = 0.333334.</dd></div>
+      <div><dt>entropy</dt><dd>−Σ p·log₂p — criterion thay thế; root 1.584963, node [0,50,50] → 1.000000.</dd></div>
+      <div><dt>feature importance</dt><dd>Tổng impurity decrease mỗi feature đóng góp — khác giữa gini/entropy dù cùng cấu trúc cây.</dd></div>
+      <div><dt>export_text</dt><dd>Diễn đạt text của cây — dùng để đối chiếu gini với entropy dòng nào cũng giống hệt.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 6 · Lesson 6.2 — CART Training Algorithm</span>
+    <span class="mono">Iris 4 features · 119 root candidates · split 75/25 stratify seed 42</span>
+  </div>
+</footer>
+
+<script type="application/json" id="lesson-data">{"meta": {"features": ["petal length (cm)", "petal width (cm)", "sepal length (cm)", "sepal width (cm)"], "class_names": ["setosa", "versicolor", "virginica"], "n_samples": 150, "root_gini": 0.666667, "root_entropy": 1.584963, "n_root_candidates": 119, "same_full_structure": true, "entropy_mixed_node": 1.0, "gini_mixed_node": 0.5}, "root_candidates": [{"feature": "petal length (cm)", "feature_idx": 0, "threshold": 2.45, "n_left": 50, "n_right": 100, "left_counts": [50, 0, 0], "right_counts": [0, 50, 50], "left_gini": 0.0, "right_gini": 0.5, "weighted_gini": 0.333333, "impurity_decrease": 0.333334}, {"feature": "petal width (cm)", "feature_idx": 1, "threshold": 0.8, "n_left": 50, "n_right": 100, "left_counts": [50, 0, 0], "right_counts": [0, 50, 50], "left_gini": 0.0, "right_gini": 0.5, "weighted_gini": 0.333333, "impurity_decrease": 0.333334}, {"feature": "petal length (cm)", "feature_idx": 0, "threshold": 3.15, "n_left": 51, "n_right": 99, "left_counts": [50, 1, 0], "right_counts": [0, 49, 50], "left_gini": 0.038447, "right_gini": 0.499949, "weighted_gini": 0.343038, "impurity_decrease": 0.323629}, {"feature": "petal width (cm)", "feature_idx": 1, "threshold": 0.55, "n_left": 49, "n_right": 101, "left_counts": [49, 0, 0], "right_counts": [1, 50, 50], "left_gini": 0.0, "right_gini": 0.509754, "weighted_gini": 0.343234, "impurity_decrease": 0.323433}, {"feature": "petal length (cm)", "feature_idx": 0, "threshold": 1.8, "n_left": 48, "n_right": 102, "left_counts": [48, 0, 0], "right_counts": [2, 50, 50], "left_gini": 0.0, "right_gini": 0.519031, "weighted_gini": 0.352941, "impurity_decrease": 0.313726}, {"feature": "petal width (cm)", "feature_idx": 1, "threshold": 0.45, "n_left": 48, "n_right": 102, "left_counts": [48, 0, 0], "right_counts": [2, 50, 50], "left_gini": 0.0, "right_gini": 0.519031, "weighted_gini": 0.352941, "impurity_decrease": 0.313726}, {"feature": "petal length (cm)", "feature_idx": 0, "threshold": 3.4, "n_left": 53, "n_right": 97, "left_counts": [50, 3, 0], "right_counts": [0, 47, 50], "left_gini": 0.1068, "right_gini": 0.499522, "weighted_gini": 0.36076, "impurity_decrease": 0.305907}, {"feature": "petal length (cm)", "feature_idx": 0, "threshold": 3.55, "n_left": 55, "n_right": 95, "left_counts": [50, 5, 0], "right_counts": [0, 45, 50], "left_gini": 0.165289, "right_gini": 0.498615, "weighted_gini": 0.376396, "impurity_decrease": 0.290271}, {"feature": "petal length (cm)", "feature_idx": 0, "threshold": 3.65, "n_left": 56, "n_right": 94, "left_counts": [50, 6, 0], "right_counts": [0, 44, 50], "left_gini": 0.191327, "right_gini": 0.497963, "weighted_gini": 0.383485, "impurity_decrease": 0.283182}, {"feature": "petal length (cm)", "feature_idx": 0, "threshold": 1.65, "n_left": 44, "n_right": 106, "left_counts": [44, 0, 0], "right_counts": [6, 50, 50], "left_gini": 0.0, "right_gini": 0.551798, "weighted_gini": 0.389937, "impurity_decrease": 0.27673}, {"feature": "petal length (cm)", "feature_idx": 0, "threshold": 3.75, "n_left": 57, "n_right": 93, "left_counts": [50, 7, 0], "right_counts": [0, 43, 50], "left_gini": 0.215451, "right_gini": 0.497167, "weighted_gini": 0.390115, "impurity_decrease": 0.276552}, {"feature": "petal width (cm)", "feature_idx": 1, "threshold": 1.05, "n_left": 57, "n_right": 93, "left_counts": [50, 7, 0], "right_counts": [0, 43, 50], "left_gini": 0.215451, "right_gini": 0.497167, "weighted_gini": 0.390115, "impurity_decrease": 0.276552}, {"feature": "petal width (cm)", "feature_idx": 1, "threshold": 1.65, "n_left": 102, "n_right": 48, "left_counts": [50, 48, 4], "right_counts": [0, 2, 46], "left_gini": 0.536717, "right_gini": 0.079861, "weighted_gini": 0.390523, "impurity_decrease": 0.276144}, {"feature": "petal width (cm)", "feature_idx": 1, "threshold": 1.75, "n_left": 104, "n_right": 46, "left_counts": [50, 49, 5], "right_counts": [0, 1, 45], "left_gini": 0.544564, "right_gini": 0.042533, "weighted_gini": 0.390608, "impurity_decrease": 0.276059}, {"feature": "petal length (cm)", "feature_idx": 0, "threshold": 4.75, "n_left": 95, "n_right": 55, "left_counts": [50, 44, 1], "right_counts": [0, 6, 49], "left_gini": 0.508366, "right_gini": 0.19438, "weighted_gini": 0.393238, "impurity_decrease": 0.273429}, {"feature": "petal length (cm)", "feature_idx": 0, "threshold": 3.85, "n_left": 58, "n_right": 92, "left_counts": [50, 8, 0], "right_counts": [0, 42, 50], "left_gini": 0.237812, "right_gini": 0.496219, "weighted_gini": 0.396302, "impurity_decrease": 0.270365}, {"feature": "petal length (cm)", "feature_idx": 0, "threshold": 4.85, "n_left": 99, "n_right": 51, "left_counts": [50, 46, 3], "right_counts": [0, 4, 47], "left_gini": 0.528109, "right_gini": 0.14456, "weighted_gini": 0.397703, "impurity_decrease": 0.268964}, {"feature": "petal width (cm)", "feature_idx": 1, "threshold": 1.55, "n_left": 98, "n_right": 52, "left_counts": [50, 45, 3], "right_counts": [0, 5, 47], "left_gini": 0.527905, "right_gini": 0.173817, "weighted_gini": 0.405154, "impurity_decrease": 0.261513}, {"feature": "petal width (cm)", "feature_idx": 1, "threshold": 1.15, "n_left": 60, "n_right": 90, "left_counts": [50, 10, 0], "right_counts": [0, 40, 50], "left_gini": 0.277778, "right_gini": 0.493827, "weighted_gini": 0.407407, "impurity_decrease": 0.25926}, {"feature": "petal length (cm)", "feature_idx": 0, "threshold": 4.95, "n_left": 104, "n_right": 46, "left_counts": [50, 48, 6], "right_counts": [0, 2, 44], "left_gini": 0.552515, "right_gini": 0.083176, "weighted_gini": 0.408584, "impurity_decrease": 0.258083}, {"feature": "petal length (cm)", "feature_idx": 0, "threshold": 3.95, "n_left": 61, "n_right": 89, "left_counts": [50, 11, 0], "right_counts": [0, 39, 50], "left_gini": 0.295619, "right_gini": 0.492362, "weighted_gini": 0.412353, "impurity_decrease": 0.254314}, {"feature": "petal width (cm)", "feature_idx": 1, "threshold": 0.35, "n_left": 41, "n_right": 109, "left_counts": [41, 0, 0], "right_counts": [9, 50, 50], "left_gini": 0.0, "right_gini": 0.572342, "weighted_gini": 0.415902, "impurity_decrease": 0.250765}, {"feature": "petal length (cm)", "feature_idx": 0, "threshold": 4.65, "n_left": 90, "n_right": 60, "left_counts": [50, 39, 1], "right_counts": [0, 11, 49], "left_gini": 0.503457, "right_gini": 0.299444, "weighted_gini": 0.421852, "impurity_decrease": 0.244815}, {"feature": "petal length (cm)", "feature_idx": 0, "threshold": 5.05, "n_left": 108, "n_right": 42, "left_counts": [50, 49, 9], "right_counts": [0, 1, 41], "left_gini": 0.572874, "right_gini": 0.046485, "weighted_gini": 0.425485, "impurity_decrease": 0.241182}, {"feature": "petal width (cm)", "feature_idx": 1, "threshold": 1.25, "n_left": 65, "n_right": 85, "left_counts": [50, 15, 0], "right_counts": [0, 35, 50], "left_gini": 0.35503, "right_gini": 0.484429, "weighted_gini": 0.428356, "impurity_decrease": 0.238311}, {"feature": "petal length (cm)", "feature_idx": 0, "threshold": 4.05, "n_left": 66, "n_right": 84, "left_counts": [50, 16, 0], "right_counts": [0, 34, 50], "left_gini": 0.367309, "right_gini": 0.481859, "weighted_gini": 0.431457, "impurity_decrease": 0.23521}, {"feature": "petal length (cm)", "feature_idx": 0, "threshold": 4.55, "n_left": 87, "n_right": 63, "left_counts": [50, 36, 1], "right_counts": [0, 14, 49], "left_gini": 0.498349, "right_gini": 0.345679, "weighted_gini": 0.434227, "impurity_decrease": 0.23244}, {"feature": "petal width (cm)", "feature_idx": 1, "threshold": 1.45, "n_left": 86, "n_right": 64, "left_counts": [50, 35, 1], "right_counts": [0, 15, 49], "left_gini": 0.496214, "right_gini": 0.358887, "weighted_gini": 0.437621, "impurity_decrease": 0.229046}, {"feature": "petal length (cm)", "feature_idx": 0, "threshold": 4.15, "n_left": 69, "n_right": 81, "left_counts": [50, 19, 0], "right_counts": [0, 31, 50], "left_gini": 0.399076, "right_gini": 0.472489, "weighted_gini": 0.438719, "impurity_decrease": 0.227948}, {"feature": "sepal length (cm)", "feature_idx": 2, "threshold": 5.45, "n_left": 52, "n_right": 98, "left_counts": [45, 6, 1], "right_counts": [5, 44, 49], "left_gini": 0.237426, "right_gini": 0.545814, "weighted_gini": 0.438906, "impurity_decrease": 0.227761}], "trees": {"gini_depth_2": {"criterion": "gini", "max_depth": 2, "train_acc": 0.96, "test_acc": 0.9474, "tree_depth": 2, "n_leaves": 3, "n_nodes": 5, "feature_importances": [0.562, 0.438, 0.0, 0.0], "tree": {"leaf": false, "feature": "petal length (cm)", "feature_idx": 0, "threshold": 2.45, "n_samples": 150, "impurity": 0.6666666666666667, "left": {"leaf": true, "n_samples": 50, "impurity": 0.0, "counts": [50, 0, 0], "proba": [1.0, 0.0, 0.0], "pred": 0}, "right": {"leaf": false, "feature": "petal width (cm)", "feature_idx": 1, "threshold": 1.75, "n_samples": 100, "impurity": 0.5, "left": {"leaf": true, "n_samples": 54, "impurity": 0.16803840877914955, "counts": [0, 49, 5], "proba": [0.0, 0.907407, 0.092593], "pred": 1}, "right": {"leaf": true, "n_samples": 46, "impurity": 0.042533081285444196, "counts": [0, 1, 45], "proba": [0.0, 0.021739, 0.978261], "pred": 2}}}, "export_text": "|--- petal length (cm) <= 2.45\n|   |--- class: 0\n|--- petal length (cm) >  2.45\n|   |--- petal width (cm) <= 1.75\n|   |   |--- class: 1\n|   |--- petal width (cm) >  1.75\n|   |   |--- class: 2\n"}, "gini_depth_3": {"criterion": "gini", "max_depth": 3, "train_acc": 0.9733, "test_acc": 0.9474, "tree_depth": 3, "n_leaves": 5, "n_nodes": 9, "feature_importances": [0.5856, 0.4144, 0.0, 0.0], "tree": {"leaf": false, "feature": "petal length (cm)", "feature_idx": 0, "threshold": 2.45, "n_samples": 150, "impurity": 0.6666666666666667, "left": {"leaf": true, "n_samples": 50, "impurity": 0.0, "counts": [50, 0, 0], "proba": [1.0, 0.0, 0.0], "pred": 0}, "right": {"leaf": false, "feature": "petal width (cm)", "feature_idx": 1, "threshold": 1.75, "n_samples": 100, "impurity": 0.5, "left": {"leaf": false, "feature": "petal length (cm)", "feature_idx": 0, "threshold": 4.95, "n_samples": 54, "impurity": 0.16803840877914955, "left": {"leaf": true, "n_samples": 48, "impurity": 0.04079861111111116, "counts": [0, 47, 1], "proba": [0.0, 0.979167, 0.020833], "pred": 1}, "right": {"leaf": true, "n_samples": 6, "impurity": 0.4444444444444444, "counts": [0, 2, 4], "proba": [0.0, 0.333333, 0.666667], "pred": 2}}, "right": {"leaf": false, "feature": "petal length (cm)", "feature_idx": 0, "threshold": 4.85, "n_samples": 46, "impurity": 0.042533081285444196, "left": {"leaf": true, "n_samples": 3, "impurity": 0.4444444444444444, "counts": [0, 1, 2], "proba": [0.0, 0.333333, 0.666667], "pred": 2}, "right": {"leaf": true, "n_samples": 43, "impurity": 0.0, "counts": [0, 0, 43], "proba": [0.0, 0.0, 1.0], "pred": 2}}}}, "export_text": "|--- petal length (cm) <= 2.45\n|   |--- class: 0\n|--- petal length (cm) >  2.45\n|   |--- petal width (cm) <= 1.75\n|   |   |--- petal length (cm) <= 4.95\n|   |   |   |--- class: 1\n|   |   |--- petal length (cm) >  4.95\n|   |   |   |--- class: 2\n|   |--- petal width (cm) >  1.75\n|   |   |--- petal length (cm) <= 4.85\n|   |   |   |--- class: 2\n|   |   |--- petal length (cm) >  4.85\n|   |   |   |--- class: 2\n"}, "gini_depth_none": {"criterion": "gini", "max_depth": null, "train_acc": 1.0, "test_acc": 1.0, "tree_depth": 5, "n_leaves": 9, "n_nodes": 17, "feature_importances": [0.5507, 0.4226, 0.0267, 0.0], "tree": {"leaf": false, "feature": "petal length (cm)", "feature_idx": 0, "threshold": 2.45, "n_samples": 150, "impurity": 0.6666666666666667, "left": {"leaf": true, "n_samples": 50, "impurity": 0.0, "counts": [50, 0, 0], "proba": [1.0, 0.0, 0.0], "pred": 0}, "right": {"leaf": false, "feature": "petal width (cm)", "feature_idx": 1, "threshold": 1.75, "n_samples": 100, "impurity": 0.5, "left": {"leaf": false, "feature": "petal length (cm)", "feature_idx": 0, "threshold": 4.95, "n_samples": 54, "impurity": 0.16803840877914955, "left": {"leaf": false, "feature": "petal width (cm)", "feature_idx": 1, "threshold": 1.65, "n_samples": 48, "impurity": 0.04079861111111116, "left": {"leaf": true, "n_samples": 47, "impurity": 0.0, "counts": [0, 47, 0], "proba": [0.0, 1.0, 0.0], "pred": 1}, "right": {"leaf": true, "n_samples": 1, "impurity": 0.0, "counts": [0, 0, 1], "proba": [0.0, 0.0, 1.0], "pred": 2}}, "right": {"leaf": false, "feature": "petal width (cm)", "feature_idx": 1, "threshold": 1.55, "n_samples": 6, "impurity": 0.4444444444444444, "left": {"leaf": true, "n_samples": 3, "impurity": 0.0, "counts": [0, 0, 3], "proba": [0.0, 0.0, 1.0], "pred": 2}, "right": {"leaf": false, "feature": "sepal length (cm)", "feature_idx": 2, "threshold": 6.95, "n_samples": 3, "impurity": 0.4444444444444444, "left": {"leaf": true, "n_samples": 2, "impurity": 0.0, "counts": [0, 2, 0], "proba": [0.0, 1.0, 0.0], "pred": 1}, "right": {"leaf": true, "n_samples": 1, "impurity": 0.0, "counts": [0, 0, 1], "proba": [0.0, 0.0, 1.0], "pred": 2}}}}, "right": {"leaf": false, "feature": "petal length (cm)", "feature_idx": 0, "threshold": 4.85, "n_samples": 46, "impurity": 0.042533081285444196, "left": {"leaf": false, "feature": "sepal length (cm)", "feature_idx": 2, "threshold": 5.95, "n_samples": 3, "impurity": 0.4444444444444444, "left": {"leaf": true, "n_samples": 1, "impurity": 0.0, "counts": [0, 1, 0], "proba": [0.0, 1.0, 0.0], "pred": 1}, "right": {"leaf": true, "n_samples": 2, "impurity": 0.0, "counts": [0, 0, 2], "proba": [0.0, 0.0, 1.0], "pred": 2}}, "right": {"leaf": true, "n_samples": 43, "impurity": 0.0, "counts": [0, 0, 43], "proba": [0.0, 0.0, 1.0], "pred": 2}}}}, "export_text": "|--- petal length (cm) <= 2.45\n|   |--- class: 0\n|--- petal length (cm) >  2.45\n|   |--- petal width (cm) <= 1.75\n|   |   |--- petal length (cm) <= 4.95\n|   |   |   |--- petal width (cm) <= 1.65\n|   |   |   |   |--- class: 1\n|   |   |   |--- petal width (cm) >  1.65\n|   |   |   |   |--- class: 2\n|   |   |--- petal length (cm) >  4.95\n|   |   |   |--- petal width (cm) <= 1.55\n|   |   |   |   |--- class: 2\n|   |   |   |--- petal width (cm) >  1.55\n|   |   |   |   |--- sepal length (cm) <= 6.95\n|   |   |   |   |   |--- class: 1\n|   |   |   |   |--- sepal length (cm) >  6.95\n|   |   |   |   |   |--- class: 2\n|   |--- petal width (cm) >  1.75\n|   |   |--- petal length (cm) <= 4.85\n|   |   |   |--- sepal length (cm) <= 5.95\n|   |   |   |   |--- class: 1\n|   |   |   |--- sepal length (cm) >  5.95\n|   |   |   |   |--- class: 2\n|   |   |--- petal length (cm) >  4.85\n|   |   |   |--- class: 2\n"}, "entropy_depth_2": {"criterion": "entropy", "max_depth": 2, "train_acc": 0.96, "test_acc": 0.9474, "tree_depth": 2, "n_leaves": 3, "n_nodes": 5, "feature_importances": [0.6662, 0.3338, 0.0, 0.0], "tree": {"leaf": false, "feature": "petal length (cm)", "feature_idx": 0, "threshold": 2.45, "n_samples": 150, "impurity": 1.584962500721156, "left": {"leaf": true, "n_samples": 50, "impurity": 0.0, "counts": [50, 0, 0], "proba": [1.0, 0.0, 0.0], "pred": 0}, "right": {"leaf": false, "feature": "petal width (cm)", "feature_idx": 1, "threshold": 1.75, "n_samples": 100, "impurity": 1.0, "left": {"leaf": true, "n_samples": 54, "impurity": 0.44506485705083865, "counts": [0, 49, 5], "proba": [0.0, 0.907407, 0.092593], "pred": 1}, "right": {"leaf": true, "n_samples": 46, "impurity": 0.15109697051711368, "counts": [0, 1, 45], "proba": [0.0, 0.021739, 0.978261], "pred": 2}}}, "export_text": "|--- petal length (cm) <= 2.45\n|   |--- class: 0\n|--- petal length (cm) >  2.45\n|   |--- petal width (cm) <= 1.75\n|   |   |--- class: 1\n|   |--- petal width (cm) >  1.75\n|   |   |--- class: 2\n"}, "entropy_depth_3": {"criterion": "entropy", "max_depth": 3, "train_acc": 0.9733, "test_acc": 0.9474, "tree_depth": 3, "n_leaves": 5, "n_nodes": 9, "feature_importances": [0.6898, 0.3102, 0.0, 0.0], "tree": {"leaf": false, "feature": "petal length (cm)", "feature_idx": 0, "threshold": 2.45, "n_samples": 150, "impurity": 1.584962500721156, "left": {"leaf": true, "n_samples": 50, "impurity": 0.0, "counts": [50, 0, 0], "proba": [1.0, 0.0, 0.0], "pred": 0}, "right": {"leaf": false, "feature": "petal width (cm)", "feature_idx": 1, "threshold": 1.75, "n_samples": 100, "impurity": 1.0, "left": {"leaf": false, "feature": "petal length (cm)", "feature_idx": 0, "threshold": 4.95, "n_samples": 54, "impurity": 0.44506485705083865, "left": {"leaf": true, "n_samples": 48, "impurity": 0.14609425012013633, "counts": [0, 47, 1], "proba": [0.0, 0.979167, 0.020833], "pred": 1}, "right": {"leaf": true, "n_samples": 6, "impurity": 0.9182958340544896, "counts": [0, 2, 4], "proba": [0.0, 0.333333, 0.666667], "pred": 2}}, "right": {"leaf": false, "feature": "petal length (cm)", "feature_idx": 0, "threshold": 4.85, "n_samples": 46, "impurity": 0.15109697051711368, "left": {"leaf": true, "n_samples": 3, "impurity": 0.9182958340544896, "counts": [0, 1, 2], "proba": [0.0, 0.333333, 0.666667], "pred": 2}, "right": {"leaf": true, "n_samples": 43, "impurity": 0.0, "counts": [0, 0, 43], "proba": [0.0, 0.0, 1.0], "pred": 2}}}}, "export_text": "|--- petal length (cm) <= 2.45\n|   |--- class: 0\n|--- petal length (cm) >  2.45\n|   |--- petal width (cm) <= 1.75\n|   |   |--- petal length (cm) <= 4.95\n|   |   |   |--- class: 1\n|   |   |--- petal length (cm) >  4.95\n|   |   |   |--- class: 2\n|   |--- petal width (cm) >  1.75\n|   |   |--- petal length (cm) <= 4.85\n|   |   |   |--- class: 2\n|   |   |--- petal length (cm) >  4.85\n|   |   |   |--- class: 2\n"}, "entropy_depth_none": {"criterion": "entropy", "max_depth": null, "train_acc": 1.0, "test_acc": 1.0, "tree_depth": 5, "n_leaves": 9, "n_nodes": 17, "feature_importances": [0.6454, 0.3314, 0.0232, 0.0], "tree": {"leaf": false, "feature": "petal length (cm)", "feature_idx": 0, "threshold": 2.45, "n_samples": 150, "impurity": 1.584962500721156, "left": {"leaf": true, "n_samples": 50, "impurity": 0.0, "counts": [50, 0, 0], "proba": [1.0, 0.0, 0.0], "pred": 0}, "right": {"leaf": false, "feature": "petal width (cm)", "feature_idx": 1, "threshold": 1.75, "n_samples": 100, "impurity": 1.0, "left": {"leaf": false, "feature": "petal length (cm)", "feature_idx": 0, "threshold": 4.95, "n_samples": 54, "impurity": 0.44506485705083865, "left": {"leaf": false, "feature": "petal width (cm)", "feature_idx": 1, "threshold": 1.65, "n_samples": 48, "impurity": 0.14609425012013633, "left": {"leaf": true, "n_samples": 47, "impurity": 0.0, "counts": [0, 47, 0], "proba": [0.0, 1.0, 0.0], "pred": 1}, "right": {"leaf": true, "n_samples": 1, "impurity": 0.0, "counts": [0, 0, 1], "proba": [0.0, 0.0, 1.0], "pred": 2}}, "right": {"leaf": false, "feature": "petal width (cm)", "feature_idx": 1, "threshold": 1.55, "n_samples": 6, "impurity": 0.9182958340544896, "left": {"leaf": true, "n_samples": 3, "impurity": 0.0, "counts": [0, 0, 3], "proba": [0.0, 0.0, 1.0], "pred": 2}, "right": {"leaf": false, "feature": "sepal length (cm)", "feature_idx": 2, "threshold": 6.95, "n_samples": 3, "impurity": 0.9182958340544896, "left": {"leaf": true, "n_samples": 2, "impurity": 0.0, "counts": [0, 2, 0], "proba": [0.0, 1.0, 0.0], "pred": 1}, "right": {"leaf": true, "n_samples": 1, "impurity": 0.0, "counts": [0, 0, 1], "proba": [0.0, 0.0, 1.0], "pred": 2}}}}, "right": {"leaf": false, "feature": "petal length (cm)", "feature_idx": 0, "threshold": 4.85, "n_samples": 46, "impurity": 0.15109697051711368, "left": {"leaf": false, "feature": "sepal length (cm)", "feature_idx": 2, "threshold": 5.95, "n_samples": 3, "impurity": 0.9182958340544896, "left": {"leaf": true, "n_samples": 1, "impurity": 0.0, "counts": [0, 1, 0], "proba": [0.0, 1.0, 0.0], "pred": 1}, "right": {"leaf": true, "n_samples": 2, "impurity": 0.0, "counts": [0, 0, 2], "proba": [0.0, 0.0, 1.0], "pred": 2}}, "right": {"leaf": true, "n_samples": 43, "impurity": 0.0, "counts": [0, 0, 43], "proba": [0.0, 0.0, 1.0], "pred": 2}}}}, "export_text": "|--- petal length (cm) <= 2.45\n|   |--- class: 0\n|--- petal length (cm) >  2.45\n|   |--- petal width (cm) <= 1.75\n|   |   |--- petal length (cm) <= 4.95\n|   |   |   |--- petal width (cm) <= 1.65\n|   |   |   |   |--- class: 1\n|   |   |   |--- petal width (cm) >  1.65\n|   |   |   |   |--- class: 2\n|   |   |--- petal length (cm) >  4.95\n|   |   |   |--- petal width (cm) <= 1.55\n|   |   |   |   |--- class: 2\n|   |   |   |--- petal width (cm) >  1.55\n|   |   |   |   |--- sepal length (cm) <= 6.95\n|   |   |   |   |   |--- class: 1\n|   |   |   |   |--- sepal length (cm) >  6.95\n|   |   |   |   |   |--- class: 2\n|   |--- petal width (cm) >  1.75\n|   |   |--- petal length (cm) <= 4.85\n|   |   |   |--- sepal length (cm) <= 5.95\n|   |   |   |   |--- class: 1\n|   |   |   |--- sepal length (cm) >  5.95\n|   |   |   |   |--- class: 2\n|   |   |--- petal length (cm) >  4.85\n|   |   |   |--- class: 2\n"}}, "holdout": [{"config": "gini, depth=2", "criterion": "gini", "max_depth": 2, "train_acc": 0.96, "test_acc": 0.9474, "tree_depth": 2, "n_leaves": 3, "n_nodes": 5}, {"config": "gini, depth=3", "criterion": "gini", "max_depth": 3, "train_acc": 0.9733, "test_acc": 0.9474, "tree_depth": 3, "n_leaves": 5, "n_nodes": 9}, {"config": "gini, depth=None", "criterion": "gini", "max_depth": null, "train_acc": 1.0, "test_acc": 1.0, "tree_depth": 5, "n_leaves": 9, "n_nodes": 17}, {"config": "entropy, depth=2", "criterion": "entropy", "max_depth": 2, "train_acc": 0.96, "test_acc": 0.9474, "tree_depth": 2, "n_leaves": 3, "n_nodes": 5}, {"config": "entropy, depth=3", "criterion": "entropy", "max_depth": 3, "train_acc": 0.9733, "test_acc": 0.9474, "tree_depth": 3, "n_leaves": 5, "n_nodes": 9}, {"config": "entropy, depth=None", "criterion": "entropy", "max_depth": null, "train_acc": 1.0, "test_acc": 1.0, "tree_depth": 5, "n_leaves": 9, "n_nodes": 17}], "points_4d": [[1.4, 0.2, 5.1, 3.5, 0], [1.4, 0.2, 4.9, 3.0, 0], [1.3, 0.2, 4.7, 3.2, 0], [1.5, 0.2, 4.6, 3.1, 0], [1.4, 0.2, 5.0, 3.6, 0], [1.7, 0.4, 5.4, 3.9, 0], [1.4, 0.3, 4.6, 3.4, 0], [1.5, 0.2, 5.0, 3.4, 0], [1.4, 0.2, 4.4, 2.9, 0], [1.5, 0.1, 4.9, 3.1, 0], [1.5, 0.2, 5.4, 3.7, 0], [1.6, 0.2, 4.8, 3.4, 0], [1.4, 0.1, 4.8, 3.0, 0], [1.1, 0.1, 4.3, 3.0, 0], [1.2, 0.2, 5.8, 4.0, 0], [1.5, 0.4, 5.7, 4.4, 0], [1.3, 0.4, 5.4, 3.9, 0], [1.4, 0.3, 5.1, 3.5, 0], [1.7, 0.3, 5.7, 3.8, 0], [1.5, 0.3, 5.1, 3.8, 0], [1.7, 0.2, 5.4, 3.4, 0], [1.5, 0.4, 5.1, 3.7, 0], [1.0, 0.2, 4.6, 3.6, 0], [1.7, 0.5, 5.1, 3.3, 0], [1.9, 0.2, 4.8, 3.4, 0], [1.6, 0.2, 5.0, 3.0, 0], [1.6, 0.4, 5.0, 3.4, 0], [1.5, 0.2, 5.2, 3.5, 0], [1.4, 0.2, 5.2, 3.4, 0], [1.6, 0.2, 4.7, 3.2, 0], [1.6, 0.2, 4.8, 3.1, 0], [1.5, 0.4, 5.4, 3.4, 0], [1.5, 0.1, 5.2, 4.1, 0], [1.4, 0.2, 5.5, 4.2, 0], [1.5, 0.2, 4.9, 3.1, 0], [1.2, 0.2, 5.0, 3.2, 0], [1.3, 0.2, 5.5, 3.5, 0], [1.4, 0.1, 4.9, 3.6, 0], [1.3, 0.2, 4.4, 3.0, 0], [1.5, 0.2, 5.1, 3.4, 0], [1.3, 0.3, 5.0, 3.5, 0], [1.3, 0.3, 4.5, 2.3, 0], [1.3, 0.2, 4.4, 3.2, 0], [1.6, 0.6, 5.0, 3.5, 0], [1.9, 0.4, 5.1, 3.8, 0], [1.4, 0.3, 4.8, 3.0, 0], [1.6, 0.2, 5.1, 3.8, 0], [1.4, 0.2, 4.6, 3.2, 0], [1.5, 0.2, 5.3, 3.7, 0], [1.4, 0.2, 5.0, 3.3, 0], [4.7, 1.4, 7.0, 3.2, 1], [4.5, 1.5, 6.4, 3.2, 1], [4.9, 1.5, 6.9, 3.1, 1], [4.0, 1.3, 5.5, 2.3, 1], [4.6, 1.5, 6.5, 2.8, 1], [4.5, 1.3, 5.7, 2.8, 1], [4.7, 1.6, 6.3, 3.3, 1], [3.3, 1.0, 4.9, 2.4, 1], [4.6, 1.3, 6.6, 2.9, 1], [3.9, 1.4, 5.2, 2.7, 1], [3.5, 1.0, 5.0, 2.0, 1], [4.2, 1.5, 5.9, 3.0, 1], [4.0, 1.0, 6.0, 2.2, 1], [4.7, 1.4, 6.1, 2.9, 1], [3.6, 1.3, 5.6, 2.9, 1], [4.4, 1.4, 6.7, 3.1, 1], [4.5, 1.5, 5.6, 3.0, 1], [4.1, 1.0, 5.8, 2.7, 1], [4.5, 1.5, 6.2, 2.2, 1], [3.9, 1.1, 5.6, 2.5, 1], [4.8, 1.8, 5.9, 3.2, 1], [4.0, 1.3, 6.1, 2.8, 1], [4.9, 1.5, 6.3, 2.5, 1], [4.7, 1.2, 6.1, 2.8, 1], [4.3, 1.3, 6.4, 2.9, 1], [4.4, 1.4, 6.6, 3.0, 1], [4.8, 1.4, 6.8, 2.8, 1], [5.0, 1.7, 6.7, 3.0, 1], [4.5, 1.5, 6.0, 2.9, 1], [3.5, 1.0, 5.7, 2.6, 1], [3.8, 1.1, 5.5, 2.4, 1], [3.7, 1.0, 5.5, 2.4, 1], [3.9, 1.2, 5.8, 2.7, 1], [5.1, 1.6, 6.0, 2.7, 1], [4.5, 1.5, 5.4, 3.0, 1], [4.5, 1.6, 6.0, 3.4, 1], [4.7, 1.5, 6.7, 3.1, 1], [4.4, 1.3, 6.3, 2.3, 1], [4.1, 1.3, 5.6, 3.0, 1], [4.0, 1.3, 5.5, 2.5, 1], [4.4, 1.2, 5.5, 2.6, 1], [4.6, 1.4, 6.1, 3.0, 1], [4.0, 1.2, 5.8, 2.6, 1], [3.3, 1.0, 5.0, 2.3, 1], [4.2, 1.3, 5.6, 2.7, 1], [4.2, 1.2, 5.7, 3.0, 1], [4.2, 1.3, 5.7, 2.9, 1], [4.3, 1.3, 6.2, 2.9, 1], [3.0, 1.1, 5.1, 2.5, 1], [4.1, 1.3, 5.7, 2.8, 1], [6.0, 2.5, 6.3, 3.3, 2], [5.1, 1.9, 5.8, 2.7, 2], [5.9, 2.1, 7.1, 3.0, 2], [5.6, 1.8, 6.3, 2.9, 2], [5.8, 2.2, 6.5, 3.0, 2], [6.6, 2.1, 7.6, 3.0, 2], [4.5, 1.7, 4.9, 2.5, 2], [6.3, 1.8, 7.3, 2.9, 2], [5.8, 1.8, 6.7, 2.5, 2], [6.1, 2.5, 7.2, 3.6, 2], [5.1, 2.0, 6.5, 3.2, 2], [5.3, 1.9, 6.4, 2.7, 2], [5.5, 2.1, 6.8, 3.0, 2], [5.0, 2.0, 5.7, 2.5, 2], [5.1, 2.4, 5.8, 2.8, 2], [5.3, 2.3, 6.4, 3.2, 2], [5.5, 1.8, 6.5, 3.0, 2], [6.7, 2.2, 7.7, 3.8, 2], [6.9, 2.3, 7.7, 2.6, 2], [5.0, 1.5, 6.0, 2.2, 2], [5.7, 2.3, 6.9, 3.2, 2], [4.9, 2.0, 5.6, 2.8, 2], [6.7, 2.0, 7.7, 2.8, 2], [4.9, 1.8, 6.3, 2.7, 2], [5.7, 2.1, 6.7, 3.3, 2], [6.0, 1.8, 7.2, 3.2, 2], [4.8, 1.8, 6.2, 2.8, 2], [4.9, 1.8, 6.1, 3.0, 2], [5.6, 2.1, 6.4, 2.8, 2], [5.8, 1.6, 7.2, 3.0, 2], [6.1, 1.9, 7.4, 2.8, 2], [6.4, 2.0, 7.9, 3.8, 2], [5.6, 2.2, 6.4, 2.8, 2], [5.1, 1.5, 6.3, 2.8, 2], [5.6, 1.4, 6.1, 2.6, 2], [6.1, 2.3, 7.7, 3.0, 2], [5.6, 2.4, 6.3, 3.4, 2], [5.5, 1.8, 6.4, 3.1, 2], [4.8, 1.8, 6.0, 3.0, 2], [5.4, 2.1, 6.9, 3.1, 2], [5.6, 2.4, 6.7, 3.1, 2], [5.1, 2.3, 6.9, 3.1, 2], [5.1, 1.9, 5.8, 2.7, 2], [5.9, 2.3, 6.8, 3.2, 2], [5.7, 2.5, 6.7, 3.3, 2], [5.2, 2.3, 6.7, 3.0, 2], [5.0, 1.9, 6.3, 2.5, 2], [5.2, 2.0, 6.5, 3.0, 2], [5.4, 2.3, 6.2, 3.4, 2], [5.1, 1.8, 5.9, 3.0, 2]]}</script>
+<script>
+"use strict";
+/* Nếu JS gặp lỗi, hiển thị ngay trong ô biểu đồ thay vì để ô trống câm. */
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab: bảng 119 ứng viên split + 6 cây đã train — traverse JSON, không .fit() ══ */
+(() => {
+  /* ── Nạp JSON nhúng (guard nếu thiếu / sai cấu trúc) ── */
+  let data;
+  try {
+    const el = document.getElementById("lesson-data");
+    if (!el) throw new Error("thiếu thẻ script#lesson-data");
+    data = JSON.parse(el.textContent);
+    if (!data || !data.meta || !Array.isArray(data.root_candidates) || !data.trees) {
+      throw new Error("lesson-data rỗng hoặc sai cấu trúc");
+    }
+  } catch (err) {
+    const box = document.querySelector(".lab-plot");
+    if (box) {
+      const p = document.createElement("p");
+      p.className = "js-error";
+      p.textContent = "Không nạp được JSON nhúng: " + err.message;
+      box.insertBefore(p, box.firstChild);
+    }
+    return;
+  }
+
+  const canvas = document.getElementById("candChart");
+  const ctx = canvas.getContext("2d");
+  const treeSvg = document.getElementById("treeSvg");
+  const selCrit = document.getElementById("criterion");
+  const selDepth = document.getElementById("maxDepth");
+  const selSort = document.getElementById("sortSel");
+  const sortLabel = document.getElementById("sortLabel");
+  const configLabel = document.getElementById("configLabel");
+  const treeCfgLabel = document.getElementById("treeCfgLabel");
+  const expText = document.getElementById("expText");
+  const candBody = document.getElementById("candBody");
+  const candDetail = document.getElementById("candDetail");
+  const roCfg = document.getElementById("roCfg");
+  const roTrain = document.getElementById("roTrain");
+  const roTest = document.getElementById("roTest");
+  const roDepth = document.getElementById("roDepth");
+  const roLeaves = document.getElementById("roLeaves");
+  const roNodes = document.getElementById("roNodes");
+  const roImp0 = document.getElementById("roImp0");
+  const roImp1 = document.getElementById("roImp1");
+  const classes = data.meta.class_names;
+
+  const BEST = data.root_candidates[0];          // petal length ≤ 2.45, wg=0.333333
+  const TOP = data.root_candidates.slice(0, 10); // top 10 theo impurity_decrease
+  let selected = BEST;
+  const keyOf = (c, d) => c + "_depth_" + d;
+
+  /* ── Màu theo CSS token (hỗ trợ dark mode) ── */
+  function theme() {
+    const cs = getComputedStyle(document.documentElement);
+    const g = n => (cs.getPropertyValue(n) || "").trim();
+    return {
+      c0: g("--c0") || "#1f77b4",
+      c1: g("--c1") || "#ff7f0e",
+      c2: g("--c2") || "#2ca02c",
+      c0ink: g("--c0-ink") || g("--c0") || "#1f77b4",
+      c1ink: g("--c1-ink") || g("--c1") || "#ff7f0e",
+      danger: g("--danger") || "#d62728",
+      success: g("--success") || "#24734d",
+      muted: g("--muted") || "#5d6675",
+      line: g("--line") || "#dfe4ec",
+      sv: g("--sv") || "#101318",
+      surface: g("--surface") || "#ffffff"
+    };
+  }
+  function rgba(hex, a) {
+    let h = String(hex).trim().replace("#", "");
+    if (h.length === 3) h = h.split("").map(c => c + c).join("");
+    const n = parseInt(h, 16);
+    if (isNaN(n)) return "rgba(0,0,0," + a + ")";
+    return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")";
+  }
+  const classColor = (t, cls) => (cls === 0 ? t.c0 : cls === 1 ? t.c1 : t.c2);
+  const classInk = (t, cls) => (cls === 0 ? t.c0ink : cls === 1 ? t.c1ink : t.c2);
+  const shortF = f => String(f)
+    .replace("petal length (cm)", "pl").replace("petal width (cm)", "pw")
+    .replace("sepal length (cm)", "sl").replace("sepal width (cm)", "sw");
+  const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const fmt = v => String(Math.round(v * 1000) / 1000);
+  const isBest = c => c.feature === BEST.feature && c.threshold === BEST.threshold;
+  const isSel = c => c.feature === selected.feature && c.threshold === selected.threshold;
+
+  /* ── Thứ tự hiển thị top-10 (thành viên luôn là top 10 theo impurity_decrease) ── */
+  function sortedList() {
+    const arr = TOP.slice();
+    if (selSort.value === "thr") arr.sort((a, b) => a.threshold - b.threshold);
+    else if (selSort.value === "feat") {
+      arr.sort((a, b) => a.feature === b.feature
+        ? a.threshold - b.threshold
+        : a.feature.localeCompare(b.feature));
+    }
+    return arr; // "imp": TOP đã sort sẵn theo weighted_gini tăng dần
+  }
+
+  /* ── Canvas: thanh impurity decrease của top-10 ── */
+  const MARG = { l: 96, r: 78, t: 30, b: 16 };
+  function drawChart(list) {
+    const t = theme();
+    const W = canvas.width, H = canvas.height;
+    const pw = W - MARG.l - MARG.r, ph = H - MARG.t - MARG.b;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = t.muted;
+    ctx.font = "11px 'JetBrains Mono', monospace";
+    ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+    ctx.fillText("impurity decrease = 0.666667 − weighted gini", MARG.l, 16);
+    const maxD = Math.max.apply(null, list.map(c => c.impurity_decrease));
+    const rowH = ph / list.length;
+    list.forEach((c, i) => {
+      const y = MARG.t + i * rowH;
+      const bh = Math.max(14, Math.min(26, rowH - 10));
+      const w = Math.max(3, (c.impurity_decrease / maxD) * pw);
+      const best = isBest(c), sel = isSel(c);
+      const by = y + (rowH - bh) / 2;
+      ctx.fillStyle = best ? t.success : rgba(t.c0, 0.85);
+      ctx.fillRect(MARG.l, by, w, bh);
+      if (sel) {
+        ctx.strokeStyle = t.c0ink; ctx.lineWidth = 2;
+        ctx.strokeRect(MARG.l - 1, by - 1, w + 2, bh + 2);
+      }
+      ctx.fillStyle = t.sv;
+      ctx.textAlign = "right"; ctx.textBaseline = "middle";
+      ctx.font = "11px 'JetBrains Mono', monospace";
+      ctx.fillText(shortF(c.feature) + " ≤ " + c.threshold, MARG.l - 8, y + rowH / 2);
+      ctx.textAlign = "left";
+      ctx.fillStyle = best ? t.success : t.muted;
+      ctx.fillText(c.impurity_decrease.toFixed(4), MARG.l + w + 6, y + rowH / 2);
+    });
+    ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+  }
+
+  /* ── Cây nhúng: lá có counts sẵn; node trong = tổng hai con ── */
+  function withCounts(node) {
+    if (node.leaf) node._c = node.counts.slice();
+    else {
+      withCounts(node.left);
+      withCounts(node.right);
+      node._c = [0, 1, 2].map(i => node.left._c[i] + node.right._c[i]);
+    }
+    return node;
+  }
+  function majority(counts) {
+    let b = 0;
+    for (let i = 1; i < 3; i++) if (counts[i] > counts[b]) b = i;
+    return b;
+  }
+
+  /* ── Sơ đồ SVG cây: layout tính từ JSON ── */
+  function renderTree(tree, crit) {
+    const t = theme();
+    withCounts(tree);
+    const NW = 150, NH = 54, HG = 24, VG = 42, PAD = 14;
+    let slot = 0, maxD = 0, nextId = 0;
+    (function assign(n, depth) {
+      n.id = nextId++;
+      n._d = depth;
+      if (depth > maxD) maxD = depth;
+      if (n.leaf) n._s = slot++;
+      else {
+        assign(n.left, depth + 1);
+        assign(n.right, depth + 1);
+        n._s = (n.left._s + n.right._s) / 2;
+      }
+    })(tree, 0);
+    const nLeaves = slot;
+    const Wt = Math.max(300, PAD * 2 + nLeaves * NW + (nLeaves - 1) * HG);
+    const Ht = PAD * 2 + (maxD + 1) * NH + maxD * VG;
+    const px = n => PAD + n._s * (NW + HG);
+    const py = n => PAD + n._d * (NH + VG);
+    let out = "";
+    (function walk(n) {
+      const x = px(n), y = py(n);
+      if (!n.leaf) {
+        const kids = [[n.left, "≤ " + fmt(n.threshold)], [n.right, "> " + fmt(n.threshold)]];
+        for (const [ch, lab] of kids) {
+          const x1 = x + NW / 2, y1 = y + NH, x2 = px(ch) + NW / 2, y2 = py(ch);
+          out += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 +
+            '" stroke="' + t.line + '" stroke-width="1.5"/>';
+          if (n._d <= 1) {
+            out += '<text x="' + ((x1 + x2) / 2) + '" y="' + ((y1 + y2) / 2 - 3) +
+              '" text-anchor="middle" font-family=\'JetBrains Mono\',monospace\' font-size="9.5" fill="' +
+              t.muted + '">' + esc(lab) + "</text>";
+          }
+        }
+      }
+      const maj = majority(n._c);
+      const fill = rgba(classColor(t, maj), 0.16);
+      const stroke = rgba(classColor(t, maj), 0.9);
+      out += '<rect x="' + x + '" y="' + y + '" width="' + NW + '" height="' + NH +
+        '" rx="9" fill="' + fill + '" stroke="' + stroke + '" stroke-width="1.6"/>';
+      if (n.leaf) {
+        out += '<text x="' + (x + NW / 2) + '" y="' + (y + 22) +
+          '" text-anchor="middle" font-family=\'Space Grotesk\',sans-serif\' font-size="12.5" font-weight="700" fill="' +
+          classInk(t, n.pred) + '">' + esc(classes[n.pred]) + "</text>";
+        out += '<text x="' + (x + NW / 2) + '" y="' + (y + 40) +
+          '" text-anchor="middle" font-family=\'JetBrains Mono\',monospace\' font-size="10.5" fill="' +
+          t.muted + '">n=' + n.n_samples + " · [" + n._c.join(",") + "]</text>";
+      } else {
+        out += '<text x="' + (x + NW / 2) + '" y="' + (y + 22) +
+          '" text-anchor="middle" font-family=\'JetBrains Mono\',monospace\' font-size="11" font-weight="600" fill="' +
+          t.sv + '">' + esc(shortF(n.feature)) + " ≤ " + fmt(n.threshold) + "</text>";
+        out += '<text x="' + (x + NW / 2) + '" y="' + (y + 40) +
+          '" text-anchor="middle" font-family=\'JetBrains Mono\',monospace\' font-size="10.5" fill="' +
+          t.muted + '">' + esc(crit) + " " + fmt(n.impurity) + " · n=" + n.n_samples + "</text>";
+      }
+      if (!n.leaf) { walk(n.left); walk(n.right); }
+    })(tree);
+    treeSvg.setAttribute("viewBox", "0 0 " + Wt + " " + Ht);
+    treeSvg.setAttribute("width", Wt);
+    treeSvg.setAttribute("height", Ht);
+    treeSvg.innerHTML = out;
+  }
+
+  /* ── Bảng top-10 ── */
+  function renderTable(list) {
+    candBody.innerHTML = list.map((c, i) => {
+      const cls = (isBest(c) ? "best " : "") + (isSel(c) ? "sel" : "");
+      return '<tr class="' + cls.trim() + '" data-k="' + esc(c.feature) + "|" + c.threshold + '">' +
+        '<td class="num">' + (i + 1) + "</td>" +
+        '<td class="mono">' + esc(c.feature) + "</td>" +
+        '<td class="num">≤ ' + c.threshold + "</td>" +
+        '<td class="num">' + c.n_left + " / " + c.n_right + "</td>" +
+        '<td class="mono">[' + c.left_counts.join(", ") + "]</td>" +
+        '<td class="mono">[' + c.right_counts.join(", ") + "]</td>" +
+        '<td class="num">' + c.weighted_gini.toFixed(6) + "</td>" +
+        '<td class="num">' + c.impurity_decrease.toFixed(6) + "</td></tr>";
+    }).join("");
+  }
+
+  function renderDetail() {
+    const c = selected;
+    candDetail.textContent =
+      shortF(c.feature) + " ≤ " + c.threshold +
+      " · wg=" + c.weighted_gini.toFixed(6) +
+      " · Δ=" + c.impurity_decrease.toFixed(6) +
+      " · (" + c.n_left + "/" + c.n_right + ")" +
+      " · trái [" + c.left_counts.join(",") + "] phải [" + c.right_counts.join(",") + "]" +
+      (isBest(c) ? "  ← BEST trong 119 ứng viên" : "");
+  }
+
+  /* ── Render tổng ── */
+  function renderAll() {
+    const list = sortedList();
+    drawChart(list);
+    renderTable(list);
+    renderDetail();
+    const sortNames = { imp: "impurity_decrease ↓", thr: "threshold ↑", feat: "feature A→Z" };
+    sortLabel.textContent = sortNames[selSort.value] || "impurity_decrease ↓";
+
+    const c = selCrit.value, d = selDepth.value;
+    const model = data.trees[keyOf(c, d)];
+    if (!model) return;
+    renderTree(model.tree, c);
+    const cfg = c + " · depth=" + d;
+    configLabel.textContent = cfg;
+    treeCfgLabel.textContent = cfg;
+    roCfg.textContent = cfg;
+    roTrain.textContent = model.train_acc.toFixed(4);
+    roTest.textContent = model.test_acc.toFixed(4);
+    roDepth.textContent = String(model.tree_depth);
+    roLeaves.textContent = String(model.n_leaves);
+    roNodes.textContent = String(model.n_nodes);
+    roImp0.textContent = (model.feature_importances[0] * 100).toFixed(1) + "%";
+    roImp1.textContent = (model.feature_importances[1] * 100).toFixed(1) + "%";
+    expText.textContent = model.export_text;
+  }
+
+  /* ── Chọn ứng viên: nhấp canvas ── */
+  canvas.addEventListener("click", ev => {
+    const list = sortedList();
+    const rect = canvas.getBoundingClientRect();
+    const my = (ev.clientY - rect.top) * (canvas.height / rect.height);
+    const ph = canvas.height - MARG.t - MARG.b;
+    const rowH = ph / list.length;
+    const idx = Math.floor((my - MARG.t) / rowH);
+    if (idx >= 0 && idx < list.length) {
+      selected = list[idx];
+      renderAll();
+    }
+  });
+
+  /* ── Chọn ứng viên: nhấp dòng bảng ── */
+  candBody.addEventListener("click", ev => {
+    const tr = ev.target.closest ? ev.target.closest("tr") : null;
+    if (!tr || !tr.dataset.k) return;
+    const sep = tr.dataset.k.lastIndexOf("|");
+    const f = tr.dataset.k.slice(0, sep);
+    const th = Number(tr.dataset.k.slice(sep + 1));
+    const c = data.root_candidates.find(x => x.feature === f && x.threshold === th);
+    if (c) { selected = c; renderAll(); }
+  });
+
+  /* ── Đổi cấu hình / thứ tự ── */
+  for (const s of [selCrit, selDepth, selSort]) s.addEventListener("change", renderAll);
+
+  /* ── Dark mode: vẽ lại khi hệ thống đổi giao diện ── */
+  const mq = window.matchMedia("(prefers-color-scheme: dark)");
+  const onTheme = () => renderAll();
+  if (mq.addEventListener) mq.addEventListener("change", onTheme);
+  else if (mq.addListener) mq.addListener(onTheme);
+
+  renderAll();
+})();
+
+/* ── Nút Copy cho code / output ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ lesson (lưu trong trình duyệt) ── */
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function $(id) { return document.getElementById(id); }
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l62-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l62-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+
+/* ── Hiện/ẩn đáp án ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+</script>

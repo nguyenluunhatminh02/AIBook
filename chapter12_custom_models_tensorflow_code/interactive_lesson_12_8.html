@@ -1,0 +1,1628 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Two Optimizers Wide-Deep Training</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='1' y='3' width='6' height='10' rx='1.5' fill='%231f77b4'/><rect x='9' y='3' width='6' height='10' rx='1.5' fill='%23ff7f0e'/><path d='M4 8h8' stroke='%2324734d' stroke-width='1.6'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 12.08 Two Optimizers Wide-Deep Training: custom training loop với hai optimizer riêng SGD cho wide path và Adam cho deep path, GradientTape persistent, wide and deep model, partition trainable_variables, apply_gradients riêng, regression n=1800, bài custom training loop chương 12 TensorFlow. Hay còn gọi là bài wide deep hai optimizer, bài two optimizers, lesson 12.8.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 9.3/12.2 + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Optimizer routing": select chế độ
+   {two_optimizers, single_adam, single_sgd, swapped} + focus
+   path {wide, deep, both} → canvas sơ đồ Wide & Deep highlight
+   optimizer nào cập nhật nhánh nào; readout optimizer/lr/param;
+   bảng so sánh 4 cấu hình. Frame First Principles + Socratic 9
+   tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+</head>
+<body>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 12.08</span>
+    <span class="name">Two Optimizers Wide-Deep Training</span>
+    <span class="file mono">08_two_optimizers_wide_deep_training.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 12 · Custom Models and Training with TensorFlow phần 8</span>
+    <h1>Two Optimizers Wide-Deep Training</h1>
+    <p class="lead">
+      Một model, hai optimizer: <strong>SGD(0.02)</strong> cho nhánh
+      wide (linear, 4 features) và <strong>Adam(0.005)</strong> cho nhánh
+      deep (MLP 24→24→1). Custom loop tự tách
+      <code>trainable_variables</code> rồi <code>apply_gradients</code>
+      riêng — kỹ năng nền cho GAN, multi-task, fine-tune từng phần.
+    </p>
+    <ul class="chips">
+      <li>Wide &amp; Deep regressor</li>
+      <li>GradientTape persistent</li>
+      <li>SGD + Adam song song</li>
+      <li>n=1800 · batch 32 · 8 epochs</li>
+      <li>Params: wide 5 · deep 841</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao cần hai optimizer cho một model?</h2>
+    <p class="intro prose">
+      Học theo Chapter 12 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần Custom Training Loops — trường hợp
+      Wide &amp; Deep với optimizer riêng từng nhánh.
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> đội marketing (wide — nhớ quy tắc linear) và đội R&amp;D (deep — khám phá phi tuyến) cùng sửa một sản phẩm, nhưng mỗi đội có nhịp làm việc riêng — một nhịp nhanh (SGD), một nhịp cẩn thận (Adam).</p>
+<p><strong>Bài này học gì:</strong> Viết custom loop tách biến wide/deep, dùng persistent GradientTape lấy 2 batch gradient, và áp 2 optimizer riêng trong cùng một bước train.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được vì sao tách optimizer, tự chạy được script, và biết khi nào cần kỹ năng này (GAN, multi-task, partial fine-tune).</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+optimizer = bộ tối ưu (cách cập nhật trọng số) ·
+gradient = đạo hàm (hướng &amp; độ dốc giảm loss) ·
+wide path = nhánh tuyến tính (học pattern linear) ·
+deep path = nhánh MLP (học pattern phi tuyến).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Wide (linear, ít tham số) hội tụ nhanh nhưng plateau sớm; deep (MLP nhiều lớp) cần Adam để ổn định. Dùng chung 1 optimizer → một nhánh bị over-update, nhánh kia under-update.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Hiểu partition + 2 optimizer → viết được GAN (generator/discriminator), multi-task learning, hoặc freeze một phần model. Giải thích được cho team tại sao "cùng loss, 2 optimizer cho kết quả khác".</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v"><code>model.compile(optimizer=...)</code> + <code>fit()</code> — chỉ 1 optimizer cho toàn bộ model. Không tách được lr/algorithm theo nhánh. Hoặc tự viết loop nhưng quên partition variables → optimizer cập nhật nhầm tham số.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Single optimizer</em> không linh hoạt cho multi-branch; <em>compile+fit</em> ẩn custom logic, không control được gradient flow. Cần custom loop: partition variables → tape.gradient ×2 → apply_gradients ×2.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Wide &amp; Deep architecture</h3>
+    <div class="fx">
+      <span class="lbl">Wide (linear) + Deep (MLP) → sum</span>
+      x_wide (4 feat) → Dense(1) ─────────────┐<br>
+      x_deep (8 feat) → Dense(24,ReLU) → Dense(24,ReLU) → Dense(1) ──┤→ ŷ = wide + deep
+    </div>
+    <ul class="vars">
+      <li><strong>Wide path</strong>: 4 features → Dense(1) = <strong>5 params</strong> (kernel 4×1 + bias 1) — nhớ linear trend</li>
+      <li><strong>Deep path</strong>: 8 features → 24 → 24 → 1 = <strong>841 params</strong> (216 + 600 + 25) — học phi tuyến</li>
+      <li>Tổng: <strong>846 params</strong>; output = wide_prediction + deep_prediction (linear sum)</li>
+      <li>Data: n=1800, split 1400 train / 400 valid; y = 1.5·x₀ − 0.8·x₁ + sin(x₂) + 0.25·x₃ + noise(0.15)</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Persistent GradientTape — 2 gradient từ 1 tape</h3>
+    <div class="fx">
+      <span class="lbl">1 forward → tape → 2 backward → 2 apply</span>
+      with GradientTape(persistent=True) as tape:<br>
+      &nbsp;&nbsp;loss = MSE(y, model(...))<br>
+      wide_grads = tape.gradient(loss, wide_variables)<br>
+      deep_grads = tape.gradient(loss, deep_variables)<br>
+      del tape &nbsp;<span class="dim"># tape mặc định dùng 1 lần — persistent cho ≥2 gradient</span>
+    </div>
+    <ul class="vars">
+      <li><strong>Persistent tape</strong>: cho phép gọi <code>tape.gradient()</code> nhiều lần (mặc định <code>persistent=False</code> chỉ 1 lần)</li>
+      <li><strong>Del tape</strong>: giải phóng buffer — quên <code>del</code> → memory leak (TF cảnh báo)</li>
+      <li>Gradient cùng loss, nhưng <em>subset variables khác nhau</em> — tape tự chỉ tính những gì cần</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Hai optimizer, hai algorithm</h3>
+    <div class="fx">
+      <span class="lbl">Wide: SGD(lr=0.02) · Deep: Adam(lr=0.005)</span>
+      wide: θ ← θ − 0.02·∇_wide &nbsp;·&nbsp; deep: Adam moments với lr=0.005
+    </div>
+    <ul class="vars">
+      <li><strong>SGD cho wide</strong>: 5 params, linear — cần lr lớn hơn (0.02), đơn giản, không state</li>
+      <li><strong>Adam cho deep</strong>: 841 params, nhiều lớp — lr nhỏ hơn (0.005), adaptive moments ổn định hơn</li>
+      <li>Bài này: <code>steps = 1400 // 32 = 43</code> batch/epoch × 8 epochs, MSE loss, val MAE mỗi epoch</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> Kỹ năng partition + multi-optimizer xuất hiện ở
+      <strong>GAN</strong> (optimizer riêng cho generator/discriminator),
+      <strong>multi-task</strong> (head riêng mỗi task), và
+      <strong>fine-tune</strong> (head lr cao, backbone lr thấp).
+      Lab 12.11 (<code>tf.function</code>) đóng gói training epoch thành graph — đọc sau bài này.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — output bên dưới
+      là <strong>expected output (from script docs)</strong> theo định dạng
+      <code>print</code> của <code>08_two_optimizers_wide_deep_training.py</code>.
+      Số cụ thể phụ thuộc môi trường TF — chạy script để lấy số thật.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter12_custom_models_tensorflow_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 08_two_optimizers_wide_deep_training.py</pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_12_8.html</code><span>Trang bạn đang đọc — lab optimizer routing</span></li>
+      <li><code>08_two_optimizers_wide_deep_training.py</code><span>Script chính — WideAndDeep + 2 optimizer</span></li>
+      <li><code>outputs/wide_deep_two_optimizers.weights.h5</code><span>Weights lưu sau 8 epochs (script tự tạo)</span></li>
+      <li><code>requirements.txt</code><span>tensorflow&gt;=2.15, numpy&gt;=1.24</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Model — WideAndDeepRegressor</h3>
+    <div class="snippet">
+      <header>08_two_optimizers_wide_deep_training.py · WideAndDeepRegressor (trích)</header>
+<pre><span class="tok-k">class</span> <span class="tok-n">WideAndDeepRegressor</span>(tf.keras.Model):
+    <span class="tok-k">def</span> <span class="tok-n">__init__</span>(self, hidden_units=<span class="tok-n">24</span>, **kwargs):
+        <span class="tok-k">super</span>().__init__(**kwargs)
+        self.wide_layer = tf.keras.layers.Dense(<span class="tok-n">1</span>, name=<span class="tok-s">"wide_output"</span>)
+        self.deep_hidden1 = tf.keras.layers.Dense(hidden_units, activation=<span class="tok-s">"relu"</span>, name=<span class="tok-s">"deep_hidden1"</span>)
+        self.deep_hidden2 = tf.keras.layers.Dense(hidden_units, activation=<span class="tok-s">"relu"</span>, name=<span class="tok-s">"deep_hidden2"</span>)
+        self.deep_output = tf.keras.layers.Dense(<span class="tok-n">1</span>, name=<span class="tok-s">"deep_output"</span>)
+
+    <span class="tok-k">def</span> <span class="tok-n">call</span>(self, inputs, training=<span class="tok-k">False</span>):
+        x_wide, x_deep = inputs
+        wide_prediction = self.wide_layer(x_wide)
+        hidden = self.deep_hidden1(x_deep)
+        hidden = self.deep_hidden2(hidden)
+        deep_prediction = self.deep_output(hidden)
+        <span class="tok-k">return</span> wide_prediction + deep_prediction</pre>
+    </div>
+
+    <h3 style="margin-top:26px">Partition variables + 2 optimizer</h3>
+    <div class="snippet">
+      <header>08_two_optimizers_wide_deep_training.py · main() (trích)</header>
+<pre>_ = model((xw_train[:<span class="tok-n">1</span>], xd_train[:<span class="tok-n">1</span>]))  <span class="tok-c"># Build variables trước khi collect</span>
+wide_optimizer = tf.keras.optimizers.SGD(learning_rate=<span class="tok-n">0.02</span>)
+deep_optimizer = tf.keras.optimizers.Adam(learning_rate=<span class="tok-n">0.005</span>)
+loss_fn = tf.keras.losses.MeanSquaredError()
+
+wide_variables = model.wide_layer.trainable_variables
+deep_variables = (
+    model.deep_hidden1.trainable_variables
+    + model.deep_hidden2.trainable_variables
+    + model.deep_output.trainable_variables
+)</pre>
+    </div>
+
+    <h3 style="margin-top:26px">Training step — persistent tape, 2 apply</h3>
+    <div class="snippet">
+      <header>08_two_optimizers_wide_deep_training.py · epoch loop (trích)</header>
+<pre><span class="tok-k">with</span> tf.GradientTape(persistent=<span class="tok-k">True</span>) <span class="tok-k">as</span> tape:
+    prediction = model((xb_wide, xb_deep), training=<span class="tok-k">True</span>)
+    loss = loss_fn(yb, prediction)
+wide_grads = tape.gradient(loss, wide_variables)
+deep_grads = tape.gradient(loss, deep_variables)
+<span class="tok-k">del</span> tape
+wide_optimizer.apply_gradients(zip(wide_grads, wide_variables))
+deep_optimizer.apply_gradients(zip(deep_grads, deep_variables))</pre>
+      <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+        Lưu ý: <code>build</code> bằng forward 1 sample trước khi collect variables —
+        subclassed model chưa có weight cho đến khi <code>call()</code> lần đầu.
+      </p>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 08_two_optimizers_wide_deep_training.py · expected output (from script docs)</header>
+<pre>Epoch 1/8 - train_mse=<span class="dim">…</span> - val_mae=<span class="dim">…</span>
+Epoch 2/8 - train_mse=<span class="dim">…</span> - val_mae=<span class="dim">…</span>
+Epoch 3/8 - train_mse=<span class="dim">…</span> - val_mae=<span class="dim">…</span>
+Epoch 4/8 - train_mse=<span class="dim">…</span> - val_mae=<span class="dim">…</span>
+Epoch 5/8 - train_mse=<span class="dim">…</span> - val_mae=<span class="dim">…</span>
+Epoch 6/8 - train_mse=<span class="dim">…</span> - val_mae=<span class="dim">…</span>
+Epoch 7/8 - train_mse=<span class="dim">…</span> - val_mae=<span class="dim">…</span>
+Epoch 8/8 - train_mse=<span class="dim">…</span> - val_mae=<span class="dim">…</span>
+Saved weights: outputs/wide_deep_two_optimizers.weights.h5</pre>
+    </div>
+    <p class="muted" style="font-size:0.82rem;margin-top:8px">
+      <strong>Expected output (from script docs)</strong> — định dạng theo
+      <code>print(f"Epoch {epoch}/{epochs} - train_mse={np.mean(losses):.4f} - val_mae={val_mae.numpy():.4f}")</code>.
+      Số cụ thể không có trong docstring; không bịa số — chạy script để lấy log thật.
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Optimizer routing — 4 cấu hình, 2 nhánh</h2>
+    <p class="intro prose">
+      Lab vẽ sơ đồ Wide &amp; Deep từ tham số script (n=1800, 4+8 features,
+      24 hidden, 846 params). Chọn <strong>optimizer mode</strong> và
+      <strong>path focus</strong> để xem optimizer nào cập nhật nhánh nào,
+      lr từng bên, và bảng so sánh 4 cấu hình.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="archCanvas" width="800" height="460" aria-label="Sơ đồ Wide and Deep với optimizer routing"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Wide path (SGD)</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Deep path (Adam)</span>
+        <span><i class="sw-dot" style="background:var(--success)"></i>Sum node</span>
+        <span class="mono" id="canvasNote">Mode = two_optimizers · focus = both</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="modeSelect">Optimizer mode</label>
+            <span class="c-value" id="modeLabel">Two optimizers (as in script)</span>
+          </div>
+          <select id="modeSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="two_optimizers" selected>Two optimizers (SGD wide + Adam deep)</option>
+            <option value="single_adam">Single Adam(0.005) cho cả model</option>
+            <option value="single_sgd">Single SGD(0.02) cho cả model</option>
+            <option value="swapped">Swapped (Adam wide + SGD deep)</option>
+          </select>
+          <div class="ctrl-head" style="margin-top:14px">
+            <label for="pathSelect">Path focus</label>
+            <span class="c-value" id="pathLabel">Both paths</span>
+          </div>
+          <select id="pathSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="both" selected>Both paths</option>
+            <option value="wide">Wide only (5 params)</option>
+            <option value="deep">Deep only (841 params)</option>
+          </select>
+          <p class="ctrl-note">
+            <strong>two_optimizers</strong> = cấu hình trong script (SGD 0.02 / Adam 0.005).
+            3 mode còn lại là <em>đối chứng</em> để so routing — không phải output của script.
+            Focus wide/deep làm mờ nhánh còn lại để thấy subset variables.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Routing hiện tại</h3>
+          <dl>
+            <dt>Wide optimizer</dt><dd id="valWideOpt">SGD</dd>
+            <dt>Wide lr</dt><dd id="valWideLr">0.02</dd>
+            <dt>Deep optimizer</dt><dd id="valDeepOpt">Adam</dd>
+            <dt>Deep lr</dt><dd id="valDeepLr">0.005</dd>
+            <dt>Wide params</dt><dd id="valWideParams">5</dd>
+            <dt>Deep params</dt><dd id="valDeepParams">841</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng · So sánh 4 cấu hình optimizer</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Mode</th><th>Wide optimizer</th><th>Deep optimizer</th><th>Wide lr</th><th>Deep lr</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody id="compare-tbody">
+          <tr><td colspan="6" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>two_optimizers (script)</strong>: SGD 0.02 cho wide 5 params — nhanh, không state; Adam 0.005 cho deep 841 params — adaptive, ổn định. Hai nhánh tiến với nhịp riêng.</li>
+      <li><strong>single_adam / single_sgd</strong>: compile+fit mặc định — tiện nhưng không tách được lr theo nhánh; wide linear thường muốn lr cao hơn deep.</li>
+      <li><strong>swapped</strong>: đối chứng — Adam(0.005) cho wide có thể quá chậm, SGD(0.02) cho deep dễ instability. Không có trong script, chỉ để thấy tại sao chọn cấu hình gốc.</li>
+      <li><strong>Bài học</strong>: partition variables đúng (wide_layer vs deep_*), <code>del tape</code> sau 2 gradient, build model trước khi collect.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Multi-optimizer trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Custom loop với nhiều optimizer là kỹ năng hiếm nhưng bắt buộc khi
+      <code>fit()</code> không đủ — GAN, multi-task, partial fine-tune.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng 2 optimizer</div>
+        <p>GAN (generator vs discriminator — thậm chí khác loss). Multi-task với head riêng. Fine-tune: backbone Adam lr thấp, classifier head SGD lr cao. Wide &amp; Deep như bài này — linear nhớ nhanh, MLP cần ổn định.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG cần</div>
+        <p>Model 1 nhánh, cùng lr hợp lý → <code>compile + fit()</code> đủ. Cần reproduccibility cao + debug nhanh → fit() có callback. Chỉ tách optimizer khi có lý do đo được (convergence khác nhau giữa nhánh).</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Build forward 1 sample trước khi collect variables; (2) Partition bằng layer reference, không hard-code index; (3) <code>persistent=True</code> + <code>del tape</code>; (4) Log lr/optimizer mỗi nhánh; (5) So với baseline single-optimizer trước khi ship.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên build</strong> → collect được list rỗng, apply_gradients không làm gì;
+          (2) <strong>Quên persistent</strong> → <code>tape.gradient</code> lần 2 raise;
+          (3) <strong>Quên del tape</strong> → TF warning memory leak;
+          (4) <strong>Partition overlap</strong> → một biến bị 2 optimizer cập nhật (race);
+          (5) <strong>Quên zip</strong> — <code>apply_gradients(list)</code> cần pair (grad, var).
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>12.07</strong> custom loop 1 optimizer — nền tảng, đọc trước.
+          <strong>12.09</strong> <code>tf.function</code> — graph rules, AutoGraph, tracing — nền tảng cho graph epoch.
+          <strong>12.10–12.11</strong> Fashion-MNIST loop + graph epoch — ứng dụng full.
+          <strong>GAN trong sách</strong>: 2 optimizer bắt buộc, khác loss mỗi bên.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường (venv + pip install requirements.txt)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy 08_two_optimizers_wide_deep_training.py — xem 8 dòng Epoch + Saved weights</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Đọc code partition — chỉ ra wide_variables và deep_variables</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Mở Interactive HTML — đổi mode + path focus, đọc readout 4 cấu hình</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Trace persistent tape — giải thích vì sao cần del tape</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao bài dùng SGD(0.02) cho wide nhưng Adam(0.005) cho deep?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>Wide</strong> chỉ 5 params, linear — cần lr lớn hơn (0.02) để tiến nhanh, không có momentum/adaptive state. <strong>Deep</strong> 841 params, 2 layer ReLU — Adam(0.005) dùng adaptive moments, lr nhỏ hơn để ổn định training. Hai nhánh có đặc tính khác nhau → optimizer khác nhau. Trong bài: steps=43/epoch, 8 epochs, MSE.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Vì sao phải dùng <code>GradientTape(persistent=True)</code>?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        Tape mặc định <code>persistent=False</code> — chỉ gọi <code>gradient()</code> 1 lần, lần 2 raise. Bài cần <strong>2 gradient</strong> (wide + deep) từ cùng 1 forward/loss → <code>persistent=True</code> cho phép nhiều lần. Sau khi lấy đủ → <code>del tape</code> giải phóng buffer (quên → memory leak, TF warning).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Quy trình đúng của custom step với 2 optimizer là gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>(1)</strong> Build model (forward 1 sample) trước khi collect variables. <strong>(2)</strong> Partition: <code>wide_layer.trainable_variables</code> vs <code>deep_hidden1+deep_hidden2+deep_output</code>. <strong>(3)</strong> Forward trong <code>persistent</code> tape → loss. <strong>(4)</strong> <code>tape.gradient(loss, wide_vars)</code> và <code>(loss, deep_vars)</code>. <strong>(5)</strong> <code>del tape</code>. <strong>(6)</strong> <code>wide_optimizer.apply_gradients(zip(...))</code> và <code>deep_optimizer.apply_gradients(zip(...))</code>.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Nếu quên <code>_ = model((xw_train[:1], xd_train[:1]))</code> thì sao?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Subclassed <code>tf.keras.Model</code> chưa có weight cho đến khi <code>call()</code> lần đầu (lazy build). Quên forward sample → <code>model.wide_layer.trainable_variables</code> là <strong>list rỗng</strong> → <code>apply_gradients</code> không cập nhật gì, model không học. Fix: forward 1 sample (build) trước khi collect, như dòng <code>_ = model((xw_train[:1], xd_train[:1]))</code> trong script.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Wide path nhận input nào, deep path nhận input nào trong bài?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        X có 10 features (n=1800). <strong>X_wide = X[:, :4]</strong> (4 features đầu) → Dense(1). <strong>X_deep = X[:, 2:]</strong> (8 features, overlap 2 features với wide: index 2,3) → MLP 24→24→1. Output = wide_prediction + deep_prediction. Wide nhớ linear trend (1.5·x₀ − 0.8·x₁), deep học phần phi tuyến (sin(x₂) + 0.25·x₃ + interactions).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Kỹ năng này áp dụng ở đâu ngoài Wide &amp; Deep?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>GAN</strong>: optimizer riêng cho generator và discriminator (khác loss, khác lr). <strong>Multi-task</strong>: head riêng mỗi task, optimizer chung hoặc riêng. <strong>Partial fine-tune</strong>: backbone Adam lr thấp, head SGD/Adam lr cao. <strong>Research</strong>: so sánh optimizer per-component. Tất cả dùng cùng pattern: partition → persistent tape → 2× apply_gradients.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao một model lại cần nhiều optimizer?</summary>
+      <div class="soc-a">Vì các nhánh có <strong>đặc tính optimization khác nhau</strong> — wide (linear, ít params) muốn lr cao, tiến nhanh; deep (MLP, nhiều params) muốn lr thấp, adaptive. Một optimizer = một cặp (algorithm, lr) cho tất cả — không đủ linh hoạt. <strong>Tự kiểm chứng:</strong> train bài này với single Adam(0.005) và so val_mae với cấu hình 2 optimizer.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của GradientTape persistent là gì?</summary>
+      <div class="soc-a">Tape ghi lại forward graph để backward. Mặc định tape <strong>single-use</strong> — gradient() lần đầu consume graph. <code>persistent=True</code> giữ graph cho nhiều gradient() call — cùng loss, nhiều subset variables. Trade-off: memory cao hơn → bắt buộc <code>del tape</code> khi xong. Đây là pattern chuẩn cho multi-loss (GAN, multi-task).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao partition variables đúng cách?</summary>
+      <div class="soc-a">Dùng <strong>layer reference</strong>, không hard-code index: <code>model.wide_layer.trainable_variables</code> cho wide; <code>deep_hidden1 + deep_hidden2 + deep_output</code> (list concat) cho deep. Kiểm tra: tổng số params = 5 + 841 = 846; không overlap; mỗi biến đúng 1 optimizer. Sai cách: collect toàn bộ rồi slice theo index — fragile khi đổi kiến trúc.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu quên del tape thì sao?</summary>
+      <div class="soc-a">TF in <strong>ResourceWarning</strong>: tape giữ gradient buffer đến khi garbage collected — memory leak, đặc biệt với training loop dài. Không crash ngay nhưng OOM dần với model lớn. <strong>Fix:</strong> <code>del tape</code> ngay sau 2 gradient call, trước apply_gradients. Pattern: với-block + persistent + del là chuẩn.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Custom loop 2 optimizer vs compile+fit?</summary>
+      <div class="soc-a"><strong>fit()</strong>: nhanh development, có callback, nhưng chỉ 1 optimizer. <strong>Custom loop</strong>: linh hoạt (2 optimizer, gradient surgery, custom flow), nhưng dài, dễ bug (quên build, partition, del tape). Chọn custom khi <em>fit() không biểu diễn được</em> (GAN, multi-optimizer). Bài này fit() không làm được → custom loop là đúng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Multi-optimizer có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) <strong>Partition overlap</strong> → 2 optimizer update cùng biến, race; (2) <strong>Quên build</strong> → empty variables, không học; (3) <strong>Quên persistent</strong> → crash ở gradient thứ 2; (4) <strong>Quên del</strong> → leak; (5) <strong>lr không match</strong> nhánh → một nhánh diverge; (6) <strong>Zip sai</strong> — apply_gradients cần pair (grad, var) đúng thứ tự.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao verify 2 optimizer hoạt động đúng?</summary>
+      <div class="soc-a">(1) Đếm params: wide=5, deep=841, tổng=846; (2) Print <code>len(wide_variables)</code>, <code>len(deep_variables)</code> — wide có 2 tensor (kernel+bias), deep có 6; (3) Sau 1 step, assert weight wide_layer thay đổi và deep_hidden1 thay đổi; (4) So val_mae với single-optimizer baseline; (5) Trace gradient: <code>wide_grads</code> và <code>deep_grads</code> đều không None.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ với các bài khác của chương 12?</summary>
+      <div class="soc-a"><strong>12.07</strong> (custom loop 1 optimizer) — nền tảng, cùng GradientTape nhưng 1 apply. <strong>12.08</strong> (bài này) — thêm partition + 2 apply. <strong>12.09</strong> (tf.function) — graph rules, AutoGraph, tracing — nền tảng. <strong>12.11</strong> đóng gói epoch thành graph, tăng tốc. <strong>12.10–12.11</strong> — Fashion-MNIST + graph epoch, ứng dụng full pattern. <strong>12.05–12.06</strong> (custom layers/models) — kiến trúc WideAndDeep là subclassed Model.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng multi-optimizer vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>GAN training</strong>: G và D optimizer riêng, thậm chí khác loss; (2) <strong>Multi-task learning</strong>: head riêng mỗi task, shared backbone; (3) <strong>Transfer learning</strong>: backbone lr thấp (Adam), head lr cao; (4) <strong>Wide &amp; Deep ranking</strong> (Google production): linear + deep path, lr khác nhau. <strong>Trong production:</strong> log metric mỗi nhánh, alert nếu một nhánh diverge.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng <code>08_two_optimizers_wide_deep_training.py</code>
+        — trong Notebook: (1) in <code>len(wide_variables)</code>, <code>len(deep_variables)</code> và tổng params;
+        (2) chạy baseline single Adam(0.005) — so val_mae cuối với cấu hình 2 optimizer;
+        (3) đổi lr wide thành 0.005 (như deep) — quan sát convergence;
+        (4) (khám phá) thêm Dropout(0.2) vào deep path, giữ 2 optimizer — val_mae đổi bao nhiêu?
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>2 optimizer, 1 model</strong> — SGD(0.02) wide 5 params, Adam(0.005) deep 841 params; partition bằng layer reference.</li>
+      <li><strong>Persistent GradientTape</strong> — 1 forward, 2 gradient (wide + deep), <code>del tape</code> sau khi xong.</li>
+      <li><strong>Build trước collect</strong> — forward 1 sample, subclassed model mới có weight để partition.</li>
+      <li><strong>Wide + Deep sum</strong> — x_wide(4) → Dense(1), x_deep(8) → 24→24→1, output = wide + deep; n=1800, split 1400/400.</li>
+      <li><strong>Pattern đa dụng</strong> — GAN, multi-task, partial fine-tune đều dùng partition + multi-apply; 12.11 đóng gói epoch bằng tf.function.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>wide path</dt><dd>Nhánh linear: 4 features → Dense(1) = 5 params. Nhớ linear trend (1.5·x₀ − 0.8·x₁).</dd></div>
+      <div><dt>deep path</dt><dd>Nhánh MLP: 8 features → Dense(24,ReLU) → Dense(24,ReLU) → Dense(1) = 841 params. Học phi tuyến.</dd></div>
+      <div><dt>persistent tape</dt><dd><code>GradientTape(persistent=True)</code> — cho phép gradient() nhiều lần; phải <code>del</code> sau khi xong để tránh leak.</dd></div>
+      <div><dt>partition variables</dt><dd>Tách <code>trainable_variables</code> theo nhánh (wide vs deep) để mỗi optimizer cập nhật đúng subset.</dd></div>
+      <div><dt>apply_gradients</dt><dd><code>optimizer.apply_gradients(zip(grads, vars))</code> — cập nhật trọng số; cần pair (grad, var) đúng thứ tự.</dd></div>
+      <div><dt>SGD</dt><dd>Stochastic Gradient Descent: θ ← θ − lr·∇. Không state, đơn giản; wide dùng lr=0.02.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 12 · Lesson 12.08 — Two Optimizers Wide-Deep Training</span>
+    <span class="mono">n=1800 · 4+8 feat · 24 hidden · SGD 0.02 + Adam 0.005 · 846 params</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab optimizer routing: canvas architecture + mode/focus ══ */
+(() => {
+  const DATA = {
+    wide_params: 5,
+    deep_params: 841,
+    modes: {
+      two_optimizers: { wide_opt: "SGD", wide_lr: "0.02", deep_opt: "Adam", deep_lr: "0.005",
+        label: "Two optimizers (as in script)",
+        note: "Cấu hình script: SGD nhanh cho wide linear, Adam ổn định cho deep MLP." },
+      single_adam: { wide_opt: "Adam", wide_lr: "0.005", deep_opt: "Adam", deep_lr: "0.005",
+        label: "Single Adam(0.005)",
+        note: "Như compile+fit — tiện nhưng wide linear bị lr thấp, có thể hội tụ chậm." },
+      single_sgd: { wide_opt: "SGD", wide_lr: "0.02", deep_opt: "SGD", deep_lr: "0.02",
+        label: "Single SGD(0.02)",
+        note: "lr=0.02 cho deep 841 params — dễ unstable, không adaptive moments." },
+      swapped: { wide_opt: "Adam", wide_lr: "0.005", deep_opt: "SGD", deep_lr: "0.02",
+        label: "Swapped (Adam wide + SGD deep)",
+        note: "Đối chứng: wide bị chậm, deep bị nhanh — đảo ngược logic của script." }
+    }
+  };
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  function draw() {
+    const c = $("archCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height;
+    ctx.clearRect(0, 0, W, H);
+
+    const modeKey = $("modeSelect").value;
+    const pathFocus = $("pathSelect").value;
+    const m = DATA.modes[modeKey];
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const wideCol = cssVar("--c0") || "#1f77b4";
+    const deepCol = cssVar("--c1") || "#ff7f0e";
+    const sumCol = cssVar("--success") || "#24734d";
+    const fgCol = cssVar("--fg") || "#151922";
+    const surfCol = cssVar("--surface") || "#fff";
+
+    const dimW = pathFocus === "deep";
+    const dimD = pathFocus === "wide";
+
+    ctx.font = "12px system-ui";
+    ctx.textAlign = "center";
+
+    // Title
+    ctx.fillStyle = mutedCol;
+    ctx.textAlign = "left";
+    ctx.font = "bold 13px system-ui";
+    ctx.fillText(`Mode: ${modeKey} · wide=${m.wide_opt}(${m.wide_lr}) · deep=${m.deep_opt}(${m.deep_lr})`, 24, 24);
+
+    function box(x, y, w, h, label, sub, color, dim) {
+      ctx.globalAlpha = dim ? 0.28 : 1;
+      ctx.fillStyle = surfCol;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, 10);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = fgCol;
+      ctx.font = "bold 13px system-ui";
+      ctx.textAlign = "center";
+      ctx.fillText(label, x + w / 2, y + h / 2 - 4);
+      ctx.fillStyle = mutedCol;
+      ctx.font = "11px system-ui";
+      ctx.fillText(sub, x + w / 2, y + h / 2 + 14);
+      ctx.globalAlpha = 1;
+    }
+
+    function arrow(x1, y1, x2, y2, color, dim) {
+      ctx.globalAlpha = dim ? 0.25 : 1;
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      const a = Math.atan2(y2 - y1, x2 - x1);
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - 10 * Math.cos(a - 0.4), y2 - 10 * Math.sin(a - 0.4));
+      ctx.lineTo(x2 - 10 * Math.cos(a + 0.4), y2 - 10 * Math.sin(a + 0.4));
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    // Inputs
+    box(40, 70, 120, 56, "x_wide", "4 features", wideCol, dimW);
+    box(40, 300, 120, 56, "x_deep", "8 features", deepCol, dimD);
+
+    // Wide path
+    box(230, 70, 150, 56, "Dense(1)", "5 params · wide", wideCol, dimW);
+    arrow(160, 98, 230, 98, wideCol, dimW);
+
+    // Deep path
+    box(230, 260, 150, 56, "Dense(24,ReLU)", "216 params", deepCol, dimD);
+    arrow(160, 328, 230, 328, deepCol, dimD);
+    box(430, 260, 150, 56, "Dense(24,ReLU)", "600 params", deepCol, dimD);
+    arrow(380, 288, 430, 288, deepCol, dimD);
+    box(630, 260, 130, 56, "Dense(1)", "25 params", deepCol, dimD);
+    arrow(580, 288, 630, 288, deepCol, dimD);
+
+    // Sum node
+    box(400, 150, 120, 60, "ŷ = wide + deep", "linear sum", sumCol, false);
+    arrow(380, 98, 440, 150, wideCol, dimW);
+    arrow(695, 260, 490, 210, deepCol, dimD);
+
+    // Optimizer badges
+    ctx.globalAlpha = dimW ? 0.3 : 1;
+    ctx.fillStyle = wideCol;
+    ctx.font = "bold 12px system-ui";
+    ctx.textAlign = "center";
+    ctx.fillText(`${m.wide_opt} lr=${m.wide_lr}`, 305, 55);
+    ctx.globalAlpha = dimD ? 0.3 : 1;
+    ctx.fillStyle = deepCol;
+    ctx.fillText(`${m.deep_opt} lr=${m.deep_lr}`, 455, 245);
+    ctx.globalAlpha = 1;
+
+    // Param footer
+    ctx.fillStyle = mutedCol;
+    ctx.font = "12px system-ui";
+    ctx.textAlign = "left";
+    ctx.fillText(`Wide: ${DATA.wide_params} params · Deep: ${DATA.deep_params} params · Total: ${DATA.wide_params + DATA.deep_params} params`, 24, H - 16);
+  }
+
+  function renderTable() {
+    const tb = $("compare-tbody");
+    tb.innerHTML = "";
+    const order = ["two_optimizers", "single_adam", "single_sgd", "swapped"];
+    order.forEach(key => {
+      const m = DATA.modes[key];
+      const tr = document.createElement("tr");
+      const isScript = key === "two_optimizers";
+      const note = isScript ? "<span class='good'>Script config</span>" : "đối chứng";
+      tr.innerHTML =
+        `<td class="mono">${key}</td>` +
+        `<td>${m.wide_opt}</td>` +
+        `<td>${m.deep_opt}</td>` +
+        `<td class="num">${m.wide_lr}</td>` +
+        `<td class="num">${m.deep_lr}</td>` +
+        `<td class="muted">${note}</td>`;
+      tb.appendChild(tr);
+    });
+  }
+
+  function update() {
+    const modeKey = $("modeSelect").value;
+    const pathFocus = $("pathSelect").value;
+    const m = DATA.modes[modeKey];
+    $("modeLabel").textContent = m.label;
+    $("pathLabel").textContent = pathFocus === "both" ? "Both paths"
+      : pathFocus === "wide" ? "Wide only (5 params)" : "Deep only (841 params)";
+    $("valWideOpt").textContent = m.wide_opt;
+    $("valWideLr").textContent = m.wide_lr;
+    $("valDeepOpt").textContent = m.deep_opt;
+    $("valDeepLr").textContent = m.deep_lr;
+    $("valWideParams").textContent = String(DATA.wide_params);
+    $("valDeepParams").textContent = String(DATA.deep_params);
+
+    let msg = m.note;
+    if (pathFocus === "wide") msg += " Focus: chỉ nhánh wide (5 params) được cập nhật — deep bị mờ.";
+    else if (pathFocus === "deep") msg += " Focus: chỉ nhánh deep (841 params) — wide bị mờ.";
+    else msg += " Focus: cả 2 nhánh — mỗi optimizer nhận subset riêng.";
+    $("interpret").textContent = msg;
+    $("canvasNote").textContent = `Mode = ${modeKey} · focus = ${pathFocus}`;
+    draw();
+  }
+
+  $("modeSelect").addEventListener("change", update);
+  $("pathSelect").addEventListener("change", update);
+  renderTable();
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l128-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l128-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+</body>
+</html>

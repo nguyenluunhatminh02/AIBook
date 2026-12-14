@@ -1,0 +1,1679 @@
+<meta charset="utf-8">
+<title>Object Detection Grid Head</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='1' y='1' width='6' height='6' fill='%231f77b4'/><rect x='9' y='1' width='6' height='6' fill='%23ff7f0e'/><rect x='1' y='9' width='6' height='6' fill='%23ff7f0e'/><rect x='9' y='9' width='6' height='6' fill='%232ca02c'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 14.14 về Object Detection Grid Head: hình dạng output head dạng lưới S×S, class scores, objectness, box channels (cx, cy, w, h), công thức channels = n_classes + boxes_per_cell × 5, tensor (2, 16, 16, 13), grid-based detector output-head shape, một forward pass cho toàn bộ ảnh, không phải YOLO đầy đủ. Hay còn gọi là bài lưới dự đoán detection, bài grid head, lesson 14.14.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 9.3 + Tutor Protocol CSS. Layout: 5 khối
+   Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Grid Head Shape": slider n_classes /
+   boxes_per_cell + select input {128..320} → canvas lưới S×S +
+   thanh channel C, readouts S/C/output shape/head+total params;
+   bảng layout channel + toggle bảng layer shapes (output thật);
+   frame First Principles + Socratic 9 tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+
+
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 14.14</span>
+    <span class="name">Object Detection Grid Head</span>
+    <span class="file mono">13_object_detection_grid_head.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 14 · Deep Computer Vision Using Convolutional Neural Networks</span>
+    <h1>Object Detection Grid Head</h1>
+    <p class="lead">
+      Detector một lượt (one-shot) không trượt cửa sổ qua từng vị trí — nó chia ảnh thành
+      <strong>lưới S×S ô</strong>, mỗi ô trả về <strong>class scores</strong>,
+      <strong>objectness</strong> và <strong>box values</strong> trong cùng một forward pass.
+      Bài này đi vào <strong>hình dạng output head</strong>: vì sao script in ra
+      <strong>(2, 16, 16, 13)</strong> với <strong>C = n_classes + boxes_per_cell × 5 = 3 + 2×5</strong>
+      — đây là lab shape, <em>không phải YOLO đầy đủ</em>.
+    </p>
+    <ul class="chips">
+      <li>Grid-based detector</li>
+      <li>Output head shape</li>
+      <li>Objectness score</li>
+      <li>Class scores</li>
+      <li>Box channels (cx, cy, w, h)</li>
+      <li>One-shot detection</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao detection head phải ra lưới?</h2>
+    <p class="intro prose">
+      Học theo Chapter 14 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần object detection — output-head shape của grid-based detector.
+    </p>
+
+    <div class="easybox">
+      <div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+      <p><strong>Ví dụ đời thường:</strong> tưởng tượng ảnh 256×256 được cắt thành bảng cờ 16×16 ô.
+      Mỗi ô "nhìn" một phần ảnh rồi trả lời 3 câu: <strong>ô này có vật thể không</strong> (objectness),
+      <strong>đó là gì</strong> (class scores), <strong>vật thể nằm đâu trong ô</strong> (box values
+      cx, cy, w, h). Cả bảng cờ được tính bằng <strong>một lần</strong> chạy mạng.</p>
+      <p><strong>Bài này học gì:</strong> hình dạng tensor output của grid head — cách tính số ô S,
+      số kênh C, và ý nghĩa từng channel trong (S, S, C).</p>
+      <p><strong>Sau bài này bạn sẽ:</strong> giải thích được shape (2, 16, 16, 13), tính tay S và C
+      cho config khác, và phân biệt "head shape lab" với một detector YOLO hoàn chỉnh.</p>
+      <div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+      grid cell = ô lưới · objectness = xác suất "ô này có vật thể" ·
+      class scores = điểm các lớp · box channels = các kênh tọa độ hộp ·
+      output head = tầng cuối cùng sinh predictions.</div>
+    </div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Xây detector một lượt mà không biết head phải output bao nhiêu channels → không thiết kế được loss, không chia được class/box khi decode, không nối được sang NMS. Shape sai một chỗ là cả pipeline sai.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Hiểu (S, S, C) → đặt loss đúng từng channel, ước lượng kích thước head, debug shape mismatch giữa backbone và head, và đổi số classes/box mà không đoán bừa.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Sliding window / classification + localization kiểu 14.10: mỗi vị trí, mỗi kích thước hộp là một forward pass hoặc một output riêng — chi phí tăng theo số vị trí × số kích thước.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v">O(vị trí × kích thước) forward passes, không chia sẻ tính toán, khó đào tạo end-to-end. Grid head: một backbone + một Conv2D 1×1 trả về tensor (S, S, C) cho toàn bộ ảnh trong một lượt.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Output shape — hai công thức cốt lõi</h3>
+    <div class="fx">
+      <span class="lbl">out = (batch, S, S, C)</span>
+      S = input_size / 2^L &nbsp;·&nbsp; L = số Conv2D stride=2 (4 lớp trong bài) &nbsp;·&nbsp;
+      256 → 128 → 64 → 32 → 16 ⇒ <b>S = 16</b>
+    </div>
+    <div class="fx">
+      <span class="lbl">C = n_classes + boxes_per_cell × 5</span>
+      n_classes = 3, boxes_per_cell = 2 ⇒ C = 3 + 2 × 5 = <b>13</b> &nbsp;·&nbsp;
+      output = (2, 16, 16, 13)
+    </div>
+    <ul class="vars">
+      <li><strong>Grid size S</strong>: 4 Conv2D <code>strides=2, padding='same'</code> giảm 256 → 16, nên S = 256 / 16 = 16. Đổi input size thì S đổi theo tỉ lệ.</li>
+      <li><strong>Channels per cell C</strong>: <code>n_classes</code> kênh class scores + mỗi box đóng góp 5 kênh (objectness, cx, cy, w, h). Bài: 3 + 2×5 = 13.</li>
+      <li><strong>Batch dimension</strong>: script chạy <code>dummy = tf.random.uniform((2, 256, 256, 3))</code> → batch = 2.</li>
+      <li><strong>Head 1×1</strong>: <code>Conv2D(channels, 1, padding='same', name='grid_predictions')</code> — mỗi ô là một linear combination 256 → C, giữ nguyên (S, S).</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Layout 13 channels của một ô lưới</h3>
+    <div class="fx">
+      <span class="lbl">channel index: 0 … 12</span>
+      [ class_0 class_1 class_2 | obj_1 cx_1 cy_1 w_1 h_1 | obj_2 cx_2 cy_2 w_2 h_2 ]
+      &nbsp;·&nbsp; <b>3</b> class + <b>2 × 5</b> box = <b>13</b>
+    </div>
+    <ul class="vars">
+      <li><strong>Class scores (0–2)</strong>: phân phối điểm các lớp, dùng chung cho ô (trong layout của lab này).</li>
+      <li><strong>Per-box 5 values</strong>: mỗi box có objectness + 4 giá trị hộp (cx, cy, w, h) — thường chuẩn hóa về [0, 1] trước khi decode.</li>
+      <li><strong>Không phải "13 classes"</strong>: chỉ 3 channel là class scores; 10 channel còn lại thuộc 2 box.</li>
+      <li><strong>Đếm tham số verify</strong>: head 1×1 có (1×1×256 + 1) × 13 = <strong>3,341</strong> params — khớp đúng <code>model.summary()</code> thật.</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Giới hạn của lab:</strong> theo README của chương, script "demonstrates the tensor layout of a
+      grid-based detection head. It is <strong>not a complete, trained YOLO implementation</strong>, and it
+      does not decode predictions into production detections." Không có anchor/decode/loss/NMS trong bài này —
+      phần IoU + NMS nằm ở <strong>14.11</strong>.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — output bên dưới là
+      <strong>output thật</strong> của <code>13_object_detection_grid_head.py</code>
+      (TensorFlow 2.22.0, CPU, exit 0). Browser chỉ render kết quả đã chạy.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter14_deep_computer_vision_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 13_object_detection_grid_head.py   <span class="dim"># in model.summary() + grid shape</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_14_14.html</code><span>Trang bạn đang đọc — lab grid head shape</span></li>
+      <li><code>13_object_detection_grid_head.py</code><span>Script xây head lưới + in shape</span></li>
+      <li><code>10_iou_and_non_max_suppression.py</code><span>Bài liên quan: IoU + NMS (post-processing)</span></li>
+      <li><code>11_fully_convolutional_dense_conversion.py</code><span>Dense ≡ conv — sliding output grid</span></li>
+      <li><code>09_classification_and_localization_toy.py</code><span>Localization multi-output (đối chiếu)</span></li>
+      <li><code>12_semantic_segmentation_mini_fcn.py</code><span>Per-pixel head (cùng ý tưởng lưới)</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Xây head: backbone stride-2 + Conv2D 1×1</h3>
+    <div class="snippet">
+      <header>13_object_detection_grid_head.py · build_grid_head() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">build_grid_head</span>(input_shape=(<span class="tok-n">256</span>, <span class="tok-n">256</span>, <span class="tok-n">3</span>), n_classes=<span class="tok-n">3</span>, boxes_per_cell=<span class="tok-n">2</span>):
+    inputs = tf.keras.Input(input_shape)
+    x = inputs
+    <span class="tok-k">for</span> filters <span class="tok-k">in</span> (<span class="tok-n">32</span>, <span class="tok-n">64</span>, <span class="tok-n">128</span>, <span class="tok-n">256</span>):
+        x = tf.keras.layers.Conv2D(filters, <span class="tok-n">3</span>, strides=<span class="tok-n">2</span>, padding=<span class="tok-s">'same'</span>, activation=<span class="tok-s">'relu'</span>)(x)
+        x = tf.keras.layers.BatchNormalization()(x)
+    <span class="tok-c"># Each cell: class distribution + per-box (objectness, cx, cy, w, h).</span>
+    channels = n_classes + boxes_per_cell * <span class="tok-n">5</span>
+    outputs = tf.keras.layers.Conv2D(channels, <span class="tok-n">1</span>, padding=<span class="tok-s">'same'</span>, name=<span class="tok-s">'grid_predictions'</span>)(x)
+    <span class="tok-k">return</span> tf.keras.Model(inputs, outputs)</pre>
+      <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+        4 Conv2D stride=2 đưa 256×256 → 16×16; Conv2D 1×1 cuối cùng (name='grid_predictions')
+        sinh C = 3 + 2×5 = 13 kênh cho từng ô.
+      </p>
+    </div>
+
+    <h3 style="margin-top:26px">In shape — verify bằng forward pass</h3>
+    <div class="snippet">
+      <header>13_object_detection_grid_head.py · main() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">main</span>():
+    model = build_grid_head()
+    model.summary()
+    dummy = tf.random.uniform((<span class="tok-n">2</span>, <span class="tok-n">256</span>, <span class="tok-n">256</span>, <span class="tok-n">3</span>))
+    predictions = model(dummy)
+    print(<span class="tok-s">'Grid predictions:'</span>, predictions.shape)
+    print(<span class="tok-s">'Channels per cell = n_classes + boxes_per_cell * 5'</span>)</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 13_object_detection_grid_head.py · output (real, TensorFlow 2.22.0 CPU)</header>
+<pre>Model: "functional"
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┓
+┃ Layer (type)                    ┃ Output Shape           ┃       Param # ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━┩
+│ input_layer (InputLayer)        │ (None, 256, 256, 3)    │             0 │
+├─────────────────────────────────┼────────────────────────┼───────────────┤
+│ conv2d (Conv2D)                 │ (None, 128, 128, 32)   │           896 │
+├─────────────────────────────────┼────────────────────────┼───────────────┤
+│ batch_normalization             │ (None, 128, 128, 32)   │           128 │
+│ (BatchNormalization)            │                        │               │
+├─────────────────────────────────┼────────────────────────┼───────────────┤
+│ conv2d_1 (Conv2D)               │ (None, 64, 64, 64)     │        18,496 │
+├─────────────────────────────────┼────────────────────────┼───────────────┤
+│ batch_normalization_1           │ (None, 64, 64, 64)     │           256 │
+│ (BatchNormalization)            │                        │               │
+├─────────────────────────────────┼────────────────────────┼───────────────┤
+│ conv2d_2 (Conv2D)               │ (None, 32, 32, 128)    │        73,856 │
+├─────────────────────────────────┼────────────────────────┼───────────────┤
+│ batch_normalization_2           │ (None, 32, 32, 128)    │           512 │
+│ (BatchNormalization)            │                        │               │
+├─────────────────────────────────┼────────────────────────┼───────────────┤
+│ conv2d_3 (Conv2D)               │ (None, 16, 16, 256)    │       295,168 │
+├─────────────────────────────────┼────────────────────────┼───────────────┤
+│ batch_normalization_3           │ (None, 16, 16, 256)    │         1,024 │
+│ (BatchNormalization)            │                        │               │
+├─────────────────────────────────┼────────────────────────┼───────────────┤
+│ grid_predictions (Conv2D)       │ (None, 16, 16, 13)     │         3,341 │
+└─────────────────────────────────┴────────────────────────┴───────────────┘
+ Total params: 393,677 (1.50 MB)
+ Trainable params: 392,717 (1.50 MB)
+ Non-trainable params: 960 (3.75 KB)
+Grid predictions: (2, 16, 16, 13)
+Channels per cell = n_classes + boxes_per_cell * 5</pre>
+    </div>
+
+    <div class="defn" style="border-left-color:var(--success);margin-top:20px">
+      <strong>Chú ý:</strong> output trên được chạy thật (TF 2.22.0 CPU, không cần GPU — lab chỉ forward
+      một tensor random, không train). Các con số khớp nhau từng đường: head (1×1×256+1)×13 = 3,341 params;
+      non-trainable 960 = moving mean/var của 4 lớp BatchNormalization (2×(32+64+128+256)).
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Grid Head Lab — chỉnh n_classes / boxes_per_cell / input size</h2>
+    <p class="intro prose">
+      Kéo slider để đổi số lớp, số box mỗi ô và kích thước input — xem lưới S×S và thanh channel
+      (C = n_classes + boxes_per_cell × 5) thay đổi theo. Mọi số đọc được tính bằng đúng công thức
+      của script; mặc định (256 / 3 / 2) cho ra <strong>(2, 16, 16, 13)</strong> như output thật.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để tính toán — hãy bật JavaScript.</p></noscript>
+        <canvas id="gridCanvas" width="800" height="460" aria-label="Lưới S×S và thanh channel C của grid head"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot b"></i>Class scores (c0)</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Box channels (c1)</span>
+        <span><i class="sw-dot" style="background:var(--success)"></i>Ô lưới đang chọn</span>
+        <span class="mono" id="canvasNote">Mặc định script: S=16, C=13</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="nClsSlider">n_classes</label>
+            <span class="c-value" id="nClsValue">3</span>
+          </div>
+          <input type="range" id="nClsSlider" min="1" max="8" value="3" step="1" style="width:100%">
+
+          <div class="ctrl-head" style="margin-top:14px">
+            <label for="boxSlider">boxes_per_cell</label>
+            <span class="c-value" id="boxValue">2</span>
+          </div>
+          <input type="range" id="boxSlider" min="1" max="4" value="2" step="1" style="width:100%">
+
+          <div class="ctrl-head" style="margin-top:14px">
+            <label for="inputSelect">Input size</label>
+            <span class="c-value" id="inputValue">256</span>
+          </div>
+          <select id="inputSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="128">128 × 128</option>
+            <option value="160">160 × 160</option>
+            <option value="192">192 × 192</option>
+            <option value="256" selected>256 × 256 (mặc định script)</option>
+            <option value="320">320 × 320</option>
+          </select>
+
+          <p class="ctrl-note">
+            S = input / 16 (4 lớp Conv2D stride=2). C = n_classes + boxes_per_cell × 5.
+            Head params = (1×1×256 + 1) × C — không phụ thuộc input size, chỉ phụ thuộc C.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Kết quả</h3>
+          <dl>
+            <dt>Grid size S×S</dt><dd id="valGrid">—</dd>
+            <dt>Channels C</dt><dd class="good" id="valChannels">—</dd>
+            <dt>Output shape</dt><dd id="valShape">—</dd>
+            <dt>Head params</dt><dd id="valHeadParams">—</dd>
+            <dt>Total params</dt><dd id="valTotal">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng layout channel — mỗi ô có những gì?</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Segment</th><th>Channel index</th><th>Nghĩa</th></tr>
+        </thead>
+        <tbody id="chan-tbody">
+          <tr><td colspan="3" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="grid2" style="margin-top:18px">
+      <div>
+        <h3 style="margin-top:0">Bảng layer shapes (output thật)</h3>
+        <button class="reveal-btn" type="button" id="layerToggle" aria-expanded="true" style="margin-bottom:10px">Ẩn bảng layer</button>
+        <div class="tbl-wrap" id="layerTable">
+          <table class="preds">
+            <thead>
+              <tr><th>Layer</th><th>Output shape</th><th>Params</th></tr>
+            </thead>
+            <tbody>
+              <tr><td class="mono">input_layer</td><td class="mono num">(None, 256, 256, 3)</td><td class="num">0</td></tr>
+              <tr><td class="mono">conv2d</td><td class="mono num">(None, 128, 128, 32)</td><td class="num">896</td></tr>
+              <tr><td class="mono">batch_normalization</td><td class="mono num">(None, 128, 128, 32)</td><td class="num">128</td></tr>
+              <tr><td class="mono">conv2d_1</td><td class="mono num">(None, 64, 64, 64)</td><td class="num">18,496</td></tr>
+              <tr><td class="mono">batch_normalization_1</td><td class="mono num">(None, 64, 64, 64)</td><td class="num">256</td></tr>
+              <tr><td class="mono">conv2d_2</td><td class="mono num">(None, 32, 32, 128)</td><td class="num">73,856</td></tr>
+              <tr><td class="mono">batch_normalization_2</td><td class="mono num">(None, 32, 32, 128)</td><td class="num">512</td></tr>
+              <tr><td class="mono">conv2d_3</td><td class="mono num">(None, 16, 16, 256)</td><td class="num">295,168</td></tr>
+              <tr><td class="mono">batch_normalization_3</td><td class="mono num">(None, 16, 16, 256)</td><td class="num">1,024</td></tr>
+              <tr><td class="mono">grid_predictions</td><td class="mono num">(None, 16, 16, 13)</td><td class="num">3,341</td></tr>
+              <tr><td><strong>Total</strong></td><td class="mono num">1.50 MB</td><td class="num"><strong>393,677</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div>
+        <h3 style="margin-top:0">Đọc lab thế nào</h3>
+        <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:6px">
+          <li><strong>Lưới S×S</strong>: đổi input 256 → 128 thì S đổi 16 → 8 (chia cho 16, không phải trừ). Mỗi ô "phủ" vùng receptive field tương ứng trên ảnh gốc.</li>
+          <li><strong>Thanh channel</strong>: dải xanh (c0) là class scores — luôn <code>n_classes</code> kênh; dải cam (c1) là box channels — luôn <code>boxes_per_cell × 5</code> kênh, chia thành từng nhóm 5 cho mỗi box.</li>
+          <li><strong>Head params</strong>: (256+1)×C. Mặc định C=13 → 3,341; tăng boxes_per_cell lên 4 → C=23 → 5,911. Backbone giữ nguyên 390,336 params vì chỉ đổi head.</li>
+          <li><strong>Toggle bảng layer</strong>: ẩn/hiện bảng model.summary() thật để so shape từng lớp với thanh readout.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Grid head trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Shape của head quyết định cách viết loss, cách decode box và cách nối sang post-processing.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>One-shot pipeline</div>
+        <p>Ảnh → backbone (features 16×16×256) → Conv2D 1×1 head → tensor (S, S, C) → decode từng ô → lọc theo objectness → NMS (14.11). Một forward pass cho mọi vị trí, mọi box.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Thiết kế channels theo dataset</div>
+        <p>Đổi số lớp hay số box chỉ đụng một dòng: <code>channels = n_classes + boxes_per_cell × 5</code>. Head params = 257 × C — thêm 1 class tốn 257 params, rất rẻ so với backbone 390,336.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Từ ô lưới đến box thật</div>
+        <p>Decode: vị trí ô (i, j) trên lưới → tọa độ absolute (i + cx)/S, (j + cy)/S, kích thước w, h theo tỉ lệ ảnh; nhân objectness để loại ô trống; rồi IoU + NMS (14.11) để ra detections.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Nhầm 13 = 13 classes</strong>: chỉ 3 kênh là class scores, 10 kênh còn lại là 2×5 box values;
+          (2) <strong>Quên objectness</strong> khi decode → mọi ô đều thành detection;
+          (3) <strong>Giữ S cũ khi đổi input</strong>: 256→16 nhưng 128→8, decode index sai vị trí;
+          (4) <strong>Normalize box theo ô thay vì theo ảnh</strong> (hoặc ngược lại) → hộp lệch;
+          (5) <strong>Đọc lab này như "đã có YOLO"</strong>: thiếu decode, anchor/assignment, loss weighting, NMS và training — README nói rõ không phải implementation đầy đủ.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Liên hệ bài khác trong chương 14</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>14.1</strong> (tensor shapes): nền tảng đọc mọi output shape.
+          <strong>14.10</strong> (classification + localization): multi-output cho một bounding box — đối chiếu với grid many-box.
+          <strong>14.11</strong> (IoU + NMS): post-processing bắt buộc sau khi decode grid head.
+          <strong>14.12</strong> (Dense ≡ conv): cùng ý tưởng "sliding output grid" — Dense convert sang conv để giữ vị trí.
+          <strong>14.13</strong> (segmentation mini-FCN): head per-pixel (mỗi pixel một vector) thay vì per-cell.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường (venv + pip install -r requirements.txt)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy 13_object_detection_grid_head.py — verify "Grid predictions: (2, 16, 16, 13)"</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở Interactive HTML — kéo 3 control, xem S và C thay đổi</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Xem bảng channel layout + toggle bảng layer shapes</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Tính tay C cho n_classes=5, boxes_per_cell=3 (C=20) — so với calculator</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao script in ra "Grid predictions: (2, 16, 16, 13)" từ input (2, 256, 256, 3)?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>Batch 2</strong> từ <code>dummy = tf.random.uniform((2, 256, 256, 3))</code>.
+        <strong>S = 16</strong>: 4 Conv2D <code>strides=2, padding='same'</code> cắt đôi mỗi lớp:
+        256 → 128 → 64 → 32 → 16, tức 256 / 2^4 = 16.
+        <strong>C = 13</strong>: <code>n_classes + boxes_per_cell × 5 = 3 + 2 × 5 = 13</code>.
+        Ba con số đều in thật trong model.summary() và dòng print cuối script.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> 13 channels gồm những gì? Vì sao không được đọc là "13 classes"?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        Layout: kênh 0–2 là <strong>class scores</strong> (3 lớp); kênh 3–7 là box 1
+        (objectness, cx, cy, w, h); kênh 8–12 là box 2 (cùng 5 giá trị).
+        Công thức <code>channels = n_classes + boxes_per_cell * 5</code> cho thấy 13 = 3 + 10 —
+        chỉ 3 kênh phân phối lớp, 10 kênh còn lại là tọa độ/điểm tin cậy của 2 box.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Vì sao head dùng Conv2D 1×1 thay vì một lớp Dense?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>Dense</strong> cần flatten → mất chiều (S, S), số tham số phụ thuộc kích thước input,
+        và không giữ "vị trí" của từng ô. <strong>Conv2D 1×1</strong> áp dụng cùng phép chiếu
+        256 → C trên <em>mỗi ô</em>, giữ nguyên (S, S), share tham số giữa mọi vị trí.
+        Verify: params = (1×1×256 + 1) × 13 = <strong>3,341</strong> — khớp đúng dòng
+        <code>grid_predictions (Conv2D) … 3,341</code> trong model.summary(). Ý tưởng
+        "Dense ≡ conv" được chứng minh chi tiết ở bài 14.12.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Objectness khác class scores như thế nào, và vai trò của nó khi decode?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <strong>Objectness</strong> (1 kênh/box): xác suất "box này chứa object thật" — câu hỏi có/không.
+        <strong>Class scores</strong> (n_classes kênh): "nếu có object thì đó là lớp nào" — phân phối các lớp.
+        Khi decode: lọc các box có objectness dưới ngưỡng → giữ lại ô có vật thể, tránh mọi ô trên lưới
+        thành false positive; rồi mới argmax class scores để gán nhãn.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Nếu đổi input từ 256×256 xuống 128×128 thì output shape thành gì? Head params thay đổi không?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <strong>S</strong>: 128 / 16 = 8 (vẫn 4 lớp stride-2) → output (2, 8, 8, 13).
+        <strong>Head params không đổi</strong>: Conv2D 1×1 đếm tham số theo channels
+        ((1×1×256 + 1) × 13 = 3,341), không theo kích thước spatial — backbone cũng vậy
+        (390,336). Chỉ số ô trên lưới nhỏ lại, còn tensor layout (S, S, C) thì y nguyên.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Vì sao bài này "không phải YOLO đầy đủ"? Những gì còn thiếu?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        Lab chỉ dựng <strong>shape của head</strong>: tensor (S, S, C) và cách tính C.
+        Theo README: "not a complete, trained YOLO implementation, and it does not decode
+        predictions into production detections." Thiếu: (1) <strong>decode</strong> (sigmoid/offset → tọa độ absolute);
+        (2) <strong>anchor / label assignment</strong> (ô nào "phải" trách nhiệm object nào);
+        (3) <strong>loss</strong> (classification + objectness + box regression, weighting positives/negatives);
+        (4) <strong>NMS</strong> — nằm ở bài 14.11 (IoU + Non-Maximum Suppression);
+        (5) <strong>training trên dataset thật</strong>. Bài này stop ở model.summary().
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao detection head phải output một lưới thay vì một vector duy nhất?</summary>
+      <div class="soc-a">Bài toán detection có <em>nhiều</em> object ở <em>nhiều</em> vị trí cùng lúc — một vector không gán được "vật thể nào ở đâu". Lưới S×S chia trách nhiệm theo không gian: mỗi ô phụ trách vùng tương ứng, nên output mang thông tin vị trí theo cấu trúc (S, S, C). <strong>Tự kiểm chứng:</strong> thử biểu diễn 2 box ở 2 góc ảnh bằng một vector duy nhất — bạn sẽ phải tự thêm tọa độ vào vector, tức là tự tái tạo lại lưới.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của "channels = n_classes + boxes_per_cell × 5" là gì?</summary>
+      <div class="soc-a">Mỗi ô là một "hộp dự đoán" gồm hai phần: (1) <strong>class distribution</strong> — n_classes số chung cho ô; (2) <strong>B bản ghi box</strong>, mỗi bản 5 số: objectness + (cx, cy, w, h). Hệ số 5 là hằng số cố định của format (1 + 4), không phải hyperparameter. <strong>Verify:</strong> script in "Channels per cell = n_classes + boxes_per_cell * 5", và với mặc định 3 + 2×5 = 13 khớp shape (None, 16, 16, 13).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao tính nhanh S và C trong đầu cho config bất kỳ?</summary>
+      <div class="soc-a"><strong>S</strong>: đếm số Conv2D stride=2 (bài này L=4) rồi S = input / 2^L. Mẹo: mỗi stride-2 cắt đôi → 256→128→64→32→16. <strong>C</strong>: C = n_classes + 5 × boxes_per_cell. <strong>Ví dụ</strong> n_classes=5, boxes_per_cell=3: C = 5 + 15 = 20; input 192: S = 192/16 = 12 → output (2, 12, 12, 20). Head params = 257 × 20 = 5,140.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu tăng boxes_per_cell từ 2 lên 4 thì thay đổi gì?</summary>
+      <div class="soc-a">C: 13 → 3 + 4×5 = <strong>23</strong>; head params: 257×13 = 3,341 → 257×23 = <strong>5,911</strong> (vẫn rất nhỏ so với backbone 390,336). Mỗi ô giờ có 4 box thay vì 2 → tiềm năng bắt nhiều object hơn trong cùng ô, nhưng: nhiều channel hơn, nhiều positive/negative để cân bằng loss hơn, và các box trong cùng ô phải cạnh tranh (thường giải quyết bằng cách mỗi ô giữ box "tốt nhất" khi assign label).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>S lớn (ảnh lớn) vs S nhỏ — đánh đổi gì?</summary>
+      <div class="soc-a"><strong>S lớn</strong> (input 320 → S=20): resolution cao hơn, ô nhỏ hơn → object nhỏ dễ trúng ô hơn, nhưng tensor (S, S, C) to hơn → nhiều ô phải phân loại (negatives đông), tốn compute hơn. <strong>S nhỏ</strong> (input 128 → S=8): nhanh, rẻ, nhưng ô lớn — object nhỏ hơn ô thì một ô phải chứa nhiều object cùng loại, và grid cell capacity có hạn (bài này không có anchor nhiều hơn B box). Chọn input size là chọn độ chính xác vị trí vs chi phí.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Grid head có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) <strong>Nhầm layout channel</strong> khi viết loss/decode (đọc 13 kênh thành 13 class); (2) <strong>Quên objectness</strong> → mọi ô thành detection; (3) <strong>Grid mismatch</strong>: index ô (i, j) tính trên S cũ nhưng tensor có S mới → hộp lệch vị trí; (4) <strong>Hai object cùng loại trong một ô</strong> vượt capacity B box; (5) <strong>Class imbalance</strong>: background áp đảo → objectness học lệch; (6) Lab shape đúng nhưng <strong>chưa train</strong> → output chỉ là số random, không phải detection thật.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao tự verify shape head là đúng?</summary>
+      <div class="soc-a">(1) <strong>Chạy script</strong>: <code>python 13_object_detection_grid_head.py</code> → đọc <code>Grid predictions: (2, 16, 16, 13)</code>; (2) <strong>Tính tay</strong>: 256/2^4 = 16 và 3 + 2×5 = 13 — không dùng máy; (3) <strong>Đếm params head</strong>: (1×1×256+1)×13 = 3,341 khớp summary; (4) <strong>Đổi config</strong> trong lab HTML (ví dụ 5 class, 3 box → C=20) rồi sửa code tương ứng và chạy lại — hai nơi phải khớp nhau.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ grid head với các bài còn lại của chương 14?</summary>
+      <div class="soc-a"><strong>14.1</strong> shapes là nền tảng đọc (S, S, C). <strong>14.10</strong> localization: 1 box, output riêng — grid head là "nhiều box, một tensor". <strong>14.11</strong> IoU + NMS: post-processing bắt buộc sau decode grid. <strong>14.12</strong> Dense ≡ conv: chứng minh sliding grid — cùng lý thuyết "mỗi vị trí một prediction vector". <strong>14.13</strong> segmentation: nâng per-cell lên per-pixel (S → H×W), head cùng họ fully-convolutional. <strong>14.7</strong> separable conv: nếu muốn giảm backbone trước khi nối head.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng grid head vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Custom detector</strong>: set n_classes = số lớp của bạn, boxes_per_cell theo mật độ object → C đổi một dòng; (2) <strong>Deployment</strong>: head chỉ thêm 257×C params — profile tổng 393,677 (1.50 MB) xem có vừa budget không; (3) <strong>Debug pipeline</strong>: in predictions.shape trước decode — shape sai thì lỗi nằm ở backbone/head chứ không phải NMS; (4) <strong>Nối tiếp</strong>: decode + IoU/NMS (14.11) để ra detections; nếu cần instance-level chi tiết hơn thì so với segmentation head (14.13).</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng <code>build_grid_head()</code> từ
+        <code>13_object_detection_grid_head.py</code> — trong notebook:
+        (1) chạy với (n_classes, boxes_per_cell) ∈ {(2,1), (5,3), (10,2)} — in predictions.shape, so với tính tay C;
+        (2) vẽ bar chart head params = 257 × C so với C (đoán tuyến tính rồi verify);
+        (3) chứng minh Dense ≡ Conv2D 1×1 trên feature map 16×16×256 (liên hệ 14.12) rồi giải thích vì sao grid head chọn conv;
+        (4) viết hàm <code>decode_cell(i, j, cell_vector, S, n_classes)</code> trả về (class_id, objectness, cx, cy, w, h) absolute — dùng vector minh họa trong bảng layout, rồi nối khung với IoU/NMS ở 14.11.
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Output head dạng lưới</strong>: tensor (batch, S, S, C) — mỗi ô một vector dự đoán; script in (2, 16, 16, 13).</li>
+      <li><strong>S = input / 2^L</strong>: 4 Conv2D stride=2 → 256 / 16 = 16. Đổi input thì S đổi theo tỉ lệ (128 → 8).</li>
+      <li><strong>C = n_classes + boxes_per_cell × 5</strong>: 3 + 2×5 = 13 — chỉ 3 kênh class scores, 10 kênh còn lại là 2 box × (objectness, cx, cy, w, h).</li>
+      <li><strong>Head là Conv2D 1×1</strong>: giữ (S, S), chiếu 256 → C, params = 257 × C = 3,341 (mặc định); tổng model 393,677 params (1.50 MB).</li>
+      <li><strong>Không phải YOLO đầy đủ</strong>: lab chỉ là shape — decode, loss, NMS (14.11) và training nằm ngoài phạm vi bài.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>grid cell</dt><dd>Một ô trong lưới S×S; mỗi ô đại diện một vùng trên ảnh gốc và chứa vector dự đoán (S, S, C).</dd></div>
+      <div><dt>objectness</dt><dd>Kênh 1 của mỗi box: xác suất "ô/box này chứa object thật" — dùng để lọc ô trống trước khi decode.</dd></div>
+      <div><dt>class scores</dt><dd>n_classes kênh điểm các lớp trong ô; mặc định bài này 3 kênh (0–2) dùng chung cho mọi box.</dd></div>
+      <div><dt>box channels</dt><dd>Nhóm 5 kênh mỗi box: objectness + cx, cy, w, h (thường chuẩn hóa về [0, 1]); boxes_per_cell nhóm trong C.</dd></div>
+      <div><dt>output head</dt><dd>Tầng cuối cùng sinh predictions — ở đây Conv2D(C, 1, name='grid_predictions') trên feature 16×16×256.</dd></div>
+      <div><dt>one-shot detection</dt><dd>Phát hiện mọi object trong một forward pass qua grid head, thay vì trượt cửa sổ/ROI từng vùng như pipeline hai giai đoạn.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 14 · Lesson 14.14 — Object Detection Grid Head</span>
+    <span class="mono">output (2, 16, 16, 13) · C = 3 + 2×5 · params 393,677 (1.50 MB)</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab grid head: sliders → lưới S×S + thanh channel + readouts ══ */
+(() => {
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const BACKBONE_PARAMS = 390336; /* tổng params backbone + BN, không phụ thuộc input size */
+
+  /* ── Canvas: lưới S×S (trái) + thanh channel C (phải) ── */
+  function draw(S, C, nCls, B, input) {
+    const c = $("gridCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height;
+    ctx.clearRect(0, 0, W, H);
+
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const c1 = cssVar("--c1") || "#ff7f0e";
+    const ok = cssVar("--success") || "#24734d";
+
+    /* ── Lưới S×S ── */
+    const cell = Math.max(6, Math.min(28, Math.floor(240 / S)));
+    const gw = cell * S, gh = cell * S;
+    const gx = 70, gy = (H - gh) / 2 + 10;
+
+    ctx.fillStyle = c0;
+    ctx.globalAlpha = 0.06;
+    ctx.fillRect(gx, gy, gw, gh);
+    ctx.globalAlpha = 1.0;
+    ctx.strokeStyle = lineCol;
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= S; i++) {
+      ctx.beginPath(); ctx.moveTo(gx + i * cell, gy); ctx.lineTo(gx + i * cell, gy + gh); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(gx, gy + i * cell); ctx.lineTo(gx + gw, gy + i * cell); ctx.stroke();
+    }
+    /* ô đang chọn */
+    const ri = Math.floor(S / 2), ci = Math.floor(S / 2);
+    ctx.fillStyle = ok;
+    ctx.globalAlpha = 0.25;
+    ctx.fillRect(gx + ci * cell, gy + ri * cell, cell, cell);
+    ctx.globalAlpha = 1.0;
+    ctx.strokeStyle = ok;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(gx + ci * cell, gy + ri * cell, cell, cell);
+
+    ctx.fillStyle = mutedCol;
+    ctx.font = "bold 13px system-ui";
+    ctx.textAlign = "left";
+    ctx.fillText(`Output grid S×S = ${S}×${S}  (input ${input} / 16)`, gx, gy - 14);
+    ctx.font = "11px system-ui";
+    ctx.fillText(`ô chọn (${ri}, ${ci}) → mỗi ô 1 vector C`, gx, gy + gh + 18);
+    ctx.fillText(`shape: (2, ${S}, ${S}, ${C})`, gx, gy + gh + 36);
+
+    /* ── Thanh channel C ── */
+    const barX = 470, barW = 90, barTop = 70, barH = 320;
+    const segH = barH / C;
+    let y = barTop;
+    /* class channels */
+    for (let k = 0; k < nCls; k++) {
+      ctx.fillStyle = c0;
+      ctx.globalAlpha = 0.85;
+      ctx.fillRect(barX, y, barW, segH);
+      ctx.globalAlpha = 1.0;
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(barX, y, barW, segH);
+      y += segH;
+    }
+    /* box channels: mỗi box 5 kênh, viền trắng giữa các box */
+    for (let b = 0; b < B; b++) {
+      for (let k = 0; k < 5; k++) {
+        ctx.fillStyle = c1;
+        ctx.globalAlpha = k === 0 ? 0.95 : 0.7;
+        ctx.fillRect(barX, y, barW, segH);
+        ctx.globalAlpha = 1.0;
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(barX, y, barW, segH);
+        y += segH;
+      }
+      ctx.strokeStyle = mutedCol;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(barX, y - segH * 5, barW, segH * 5);
+    }
+
+    ctx.fillStyle = mutedCol;
+    ctx.font = "bold 13px system-ui";
+    ctx.fillText(`Channels C = ${nCls} + ${B}×5 = ${C}`, barX, barTop - 14);
+    ctx.font = "11px " + "system-ui";
+    ctx.textAlign = "right";
+    ctx.fillText("0", barX - 8, barTop + 8);
+    ctx.fillText(String(C - 1), barX - 8, barTop + barH);
+    ctx.textAlign = "left";
+    ctx.fillText(`class ×${nCls}`, barX + barW + 10, barTop + Math.max(10, nCls * segH / 2));
+    ctx.fillText(`box ×${B} (5 kênh mỗi box)`, barX + barW + 10, barTop + Math.max(26, nCls * segH + 14));
+    ctx.fillText(`head 1×1: 256 → ${C}`, barX, barTop + barH + 20);
+    ctx.fillText(`params = 257 × ${C} = ${(257 * C).toLocaleString()}`, barX, barTop + barH + 38);
+  }
+
+  /* ── Bảng layout channel ── */
+  function renderChanTable(nCls, B, C) {
+    const tb = $("chan-tbody");
+    tb.innerHTML = "";
+    const rows = [];
+    rows.push({
+      seg: "Class scores",
+      idx: nCls > 1 ? `0 – ${nCls - 1}` : "0",
+      mean: `Phân phối ${nCls} lớp — dùng chung cho ô`
+    });
+    for (let b = 1; b <= B; b++) {
+      const s = nCls + (b - 1) * 5;
+      rows.push({
+        seg: `Box ${b}`,
+        idx: `${s} – ${s + 4}`,
+        mean: "objectness, cx, cy, w, h"
+      });
+    }
+    rows.forEach(r => {
+      const tr = document.createElement("tr");
+      tr.innerHTML =
+        `<td class="mono">${r.seg}</td>` +
+        `<td class="mono num">${r.idx}</td>` +
+        `<td class="muted">${r.mean}</td>`;
+      tb.appendChild(tr);
+    });
+    const tr = document.createElement("tr");
+    tr.innerHTML =
+      `<td><strong>Tổng C</strong></td>` +
+      `<td class="mono num"><strong>0 – ${C - 1}</strong></td>` +
+      `<td class="mono">${nCls} + ${B}×5 = ${C}</td>`;
+    tb.appendChild(tr);
+  }
+
+  /* ── Update theo control ── */
+  function update() {
+    const nCls = parseInt($("nClsSlider").value, 10);
+    const B = parseInt($("boxSlider").value, 10);
+    const input = parseInt($("inputSelect").value, 10);
+    const S = input / 16;
+    const C = nCls + B * 5;
+    const headParams = 257 * C;
+    const total = BACKBONE_PARAMS + headParams;
+
+    $("nClsValue").textContent = nCls;
+    $("boxValue").textContent = B;
+    $("inputValue").textContent = input;
+
+    $("valGrid").textContent = `${S}×${S}`;
+    $("valChannels").textContent = String(C);
+    $("valShape").textContent = `(2, ${S}, ${S}, ${C})`;
+    $("valHeadParams").textContent = headParams.toLocaleString();
+    $("valTotal").textContent = total.toLocaleString();
+
+    const isDefault = nCls === 3 && B === 2 && input === 256;
+    $("canvasNote").textContent = isDefault
+      ? "Mặc định script: S=16, C=13"
+      : `Đang xem: S=${S}, C=${C}`;
+    $("interpret").textContent = isDefault
+      ? `Mặc định script: input 256 → S=16, C = 3 + 2×5 = 13 → output (2, 16, 16, 13), head 3,341 params, tổng 393,677 — khớp đúng output thật của 13_object_detection_grid_head.py.`
+      : `Input ${input} → S = ${input}/16 = ${S}. C = ${nCls} + ${B}×5 = ${C}. Head 1×1 (256→${C}): ${headParams.toLocaleString()} params; tổng ${total.toLocaleString()} (backbone cố định 390,336). Cùng công thức với script — chỉ khác tham số. ${nCls === 3 && B === 2 && input !== 256 ? "Chỉ đổi input: C giữ 13, S đổi theo." : ""}`;
+
+    draw(S, C, nCls, B, input);
+    renderChanTable(nCls, B, C);
+  }
+
+  ["nClsSlider", "boxSlider", "inputSelect"].forEach(id => {
+    $(id).addEventListener("input", update);
+    $(id).addEventListener("change", update);
+  });
+
+  /* ── Toggle bảng layer shapes ── */
+  const layerBtn = $("layerToggle"), layerTbl = $("layerTable");
+  layerBtn.addEventListener("click", () => {
+    const hidden = layerTbl.hasAttribute("hidden");
+    if (hidden) layerTbl.removeAttribute("hidden");
+    else layerTbl.setAttribute("hidden", "");
+    layerBtn.setAttribute("aria-expanded", String(hidden));
+    layerBtn.textContent = hidden ? "Ẩn bảng layer" : "Hiện bảng layer";
+  });
+
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn[data-answer]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ (localStorage "l1414-progress") ── */
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  document.getElementById("pCount").textContent = `${n}/${boxes.length}`;
+  document.getElementById("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l1414-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l1414-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>

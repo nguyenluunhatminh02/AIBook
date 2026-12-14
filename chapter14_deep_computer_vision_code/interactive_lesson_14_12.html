@@ -1,0 +1,1699 @@
+<meta charset="utf-8">
+<title>Fully Convolutional Dense Conversion</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='2' width='5' height='5' fill='%231f77b4'/><rect x='9' y='2' width='5' height='5' fill='%23ff7f0e'/><rect x='2' y='9' width='5' height='5' fill='%232ca02c'/><rect x='9' y='9' width='5' height='5' fill='%23d62728'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 14.12 về Fully Convolutional Dense Conversion: chứng minh Dense ≡ Conv2D bằng kernel reshape (H,W,C,U), lưới đầu ra trượt sliding output grid, padding valid, output14×14 → 8×8, fully convolutional network FCN, chuyển dense layer sang conv2d, bài deep computer vision chương 14. Hay còn gọi là bài Dense-to-Conv equivalence, bài FCN conversion, lesson 14.12.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/9.3 + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Sliding grid explorer": mode select {dense,
+   conv} + 6 sliders (kernel h/w, input L, channels C, units U,
+   vị trí cửa sổ) → canvas input grid + kernel window + output
+   grid; readout shapes/params (Δparams=0); bảng so sánh Dense
+   vs Conv cập nhật theo slider + bảng snapshot từ script;
+   frame First Principles 4 hàng + Socratic 9 tầng (protocol)
+   từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+</style>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 14.12</span>
+    <span class="name">Fully Convolutional Dense Conversion</span>
+    <span class="file mono">11_fully_convolutional_dense_conversion.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 14 · Deep Computer Vision phần 12</span>
+    <h1>Fully Convolutional Dense Conversion</h1>
+    <p class="lead">
+      Một layer <code>Dense(10)</code> trên flatten <code>7×7×4</code> và một
+      <code>Conv2D(10, kernel 7×7)</code> cho <strong>output giống hệt nhau</strong>
+      (max|diff| ≈ 0) với <strong>cùng đúng 1970 parameters</strong>. Khi input
+      tăng lên <code>14×14</code>, kernel không chết một chỗ nữa — nó
+      <em>trượt</em> và sinh ra <strong>lưới đầu ra 8×8×10</strong>.
+      Đây là chứng minh nền tảng của Fully Convolutional Networks (FCN).
+    </p>
+    <ul class="chips">
+      <li>Dense ≡ Conv2D</li>
+      <li>kernel reshape (H,W,C,U)</li>
+      <li>padding='valid'</li>
+      <li>sliding output grid</li>
+      <li>1970 params = 1970 params</li>
+      <li>FCN foundation</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao Dense và Conv2D lại giống nhau?</h2>
+    <p class="intro prose">
+      Học theo Chapter 14 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần Fully Convolutional Networks — chuyển đổi
+      dense layer sang convolution.
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> một nhân viên soát sổ (Dense) chỉ làm việc trên đúng tập giấy cố định; một thợ dập tem (Conv) mang cùng con dấu đi dập khắp trang — cùng con dấu, dập nhiều vị trí.</p>
+<p><strong>Bài này học gì:</strong> Chứng minh Dense ≡ Conv2D (cùng weights → cùng output), rồi thấy conv trượt trên input lớn hơn tạo thành lưới kết quả — nền tảng của FCN.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> tự chuyển bất kỳ dense layer nào sang conv, tính được shape lưới đầu ra, và giải thích vì sao segmentation/detection head cần cách này.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+dense layer = tầng kết nối dày đặc (mỗi nơ-ron nối mọi nơ-ron trước) ·
+convolution = phép tích chập (quét kernel trên input) ·
+kernel = nhân (ma trận trọng số nhỏ quét qua input) ·
+fully convolutional = toàn bộ mạng dùng conv, không có tầng dense cố định.</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">CNN classifier cuối mạng luôn có <code>Flatten → Dense</code> — ép input phải cùng một kích thước. Muốn chạy segmentation (14.13) hay detection grid (14.14) trên ảnh mọi cỡ thì đầu ra phải trượt theo từng vị trí, không thể "phẳng hóa" một chỗ.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Chứng minh Dense ≡ Conv2D (cùng weights → cùng output, max|diff| ≈ 0) cho thấy hai "thế giới" chỉ là hai cách viết cùng một phép toán — nhờ đó chuyển được classifier đã huấn luyện sang fully-convolutional mà không huấn luyện lại.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v"><code>Flatten</code> feature map rồi <code>Dense</code>: đúng với đúng 7×7×4 một chỗ, nhưng input đổi cỡ là hỏng, và mỗi vị trí ảnh đều phải chạy lại mạng từ đầu.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Dense</em> cố định input size, bỏ qua cấu trúc không gian (spatial structure), không trượt được. <em>Conv equivalent</em> chỉ đúng khi kernel phủ trọn input và <code>padding='valid'</code> — input nhỏ hơn kernel thì không có output.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Chứng minh: Dense ≡ Conv2D</h3>
+    <div class="fx">
+      <span class="lbl">Dense trên flatten ↔ Conv2D kernel phủ trọn input (padding='valid')</span>
+      Dense: y = W·flatten(x) + b &nbsp;·&nbsp;
+      Conv: y[0,0] = Σ<sub>i,j,c</sub> W<sub>(i,j,c),u</sub>·x<sub>i,j,c</sub> + b<sub>u</sub>
+    </div>
+    <ul class="vars">
+      <li><code>flatten(x)</code> xếp tensor <code>(H, W, C)</code> thành vector <code>H·W·C</code> theo đúng thứ tự NHWC → chỉ cần <strong>reshape</strong> weight về <code>(H, W, C, U)</code> là hai phép toán trùng nhau từng chữ số</li>
+      <li>Bài dùng <code>padding='valid'</code> + <code>kernel=(7,7)</code> trên input 7×7 → output <code>1×1</code>: mỗi neuron Dense = một vị trí duy nhất của conv</li>
+      <li>Số tham số <strong>cùng bằng nhau</strong>: <code>H·W·C·U + U = 7·7·4·10 + 10 = 1970</code> cho cả Dense lẫn Conv2D — chuyển đổi không đổi chi phí</li>
+      <li>Kiểm chứng: <code>max|dense_output − conv_output[:,0,0,:]| ≈ 0</code> — sai số chỉ ở mức làm tròn float32</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Lưới đầu ra trượt (sliding output grid)</h3>
+    <div class="fx">
+      <span class="lbl">Valid convolution: output size = input − kernel + 1</span>
+      H<sub>out</sub> = H − h + 1 &nbsp;·&nbsp;
+      W<sub>out</sub> = W − w + 1 &nbsp;·&nbsp;
+      14×14, kernel 7×7 → <b>8×8</b> vị trí
+    </div>
+    <ul class="vars">
+      <li>Cùng một kernel (đã gán weights của Dense) trượt trên <code>14×14</code> → <code>grid = (1, 8, 8, 10)</code>: mỗi ô trong lưới là kết quả Dense tại một cửa sổ 7×7</li>
+      <li>Bản chất: <strong>sliding window inference</strong> — một phép tính dùng lại cho mọi vị trí, thay vì chạy Dense riêng từng chỗ</li>
+      <li>Đây chính là <strong>fully convolutional</strong>: bỏ Flatten/Dense, mọi tầng là conv → mạng nhận input bất kỳ cỡ nào ≥ kernel</li>
+      <li>Đầu ra per-position → trực tiếp dùng cho <strong>semantic segmentation</strong> (14.13: mỗi pixel một nhãn) và <strong>detection grid head</strong> (14.14: mỗi ô một prediction)</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> bất kỳ <code>Dense(U)</code> nào sau
+      <code>Flatten</code> đều chuyển được: <code>conv_kernel =
+      dense_kernel.reshape(H, W, C, U)</code>, giữ nguyên bias, rồi
+      <code>set_weights</code>. Luôn verify bằng
+      <code>max|diff| ≈ 0</code> trước khi tin vào phép chuyển đổi.
+    </div>
+  </div>
+</section>
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — script chỉ
+      dùng TensorFlow với random tensors (seed 42), không tải dataset,
+      không huấn luyện. Mọi số trong trang này suy từ tham số cố định
+      của script.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter14_deep_computer_vision_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 11_fully_convolutional_dense_conversion.py   <span class="dim"># ~2 giây, random tensors</span></pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_14_12.html</code><span>Trang bạn đang đọc — lab sliding grid explorer</span></li>
+      <li><code>11_fully_convolutional_dense_conversion.py</code><span>Script chính: Dense ≡ Conv + lưới trượt</span></li>
+      <li><code>README.md</code><span>Curriculum context — study order 10 → 11 → 13 → 12</span></li>
+      <li><code>requirements.txt</code><span>tensorflow&gt;=2.16, numpy&gt;=1.24, …</span></li>
+      <li><code>outputs/</code><span>Lab này không ghi file — chỉ in 4 dòng ra console</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Bước 1 — Dense trên flatten</h3>
+    <div class="snippet">
+      <header>11_fully_convolutional_dense_conversion.py · dense path (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">main</span>():
+    tf.keras.utils.set_random_seed(<span class="tok-n">42</span>)
+    batch_size, height, width, channels, units = <span class="tok-n">2</span>, <span class="tok-n">7</span>, <span class="tok-n">7</span>, <span class="tok-n">4</span>, <span class="tok-n">10</span>
+    features = tf.random.normal((batch_size, height, width, channels))
+    dense = tf.keras.layers.Dense(units)
+    flat = tf.keras.layers.Flatten()(features)          <span class="tok-c"># (2, 7*7*4) = (2, 196)</span>
+    dense_output = dense(flat)                          <span class="tok-c"># (2, 10)</span></pre>
+    </div>
+
+    <h3 style="margin-top:26px">Bước 2 — Conv2D equivalence: reshape kernel</h3>
+    <div class="snippet">
+      <header>11_fully_convolutional_dense_conversion.py · conversion + verify (trích)</header>
+<pre>    conv = tf.keras.layers.Conv2D(units, kernel_size=(height, width), padding=<span class="tok-s">'valid'</span>)
+    conv.build((<span class="tok-k">None</span>, height, width, channels))
+    dense_kernel, dense_bias = dense.get_weights()
+    conv_kernel = dense_kernel.reshape(height, width, channels, units)   <span class="tok-c"># (7,7,4,10)</span>
+    conv.set_weights([conv_kernel, dense_bias])          <span class="tok-c"># cùng weights + bias</span>
+    conv_output = conv(features)                         <span class="tok-c"># (2, 1, 1, 10)</span>
+    <span class="tok-n">print</span>(<span class="tok-s">'Max absolute difference:'</span>,
+          tf.reduce_max(tf.abs(dense_output - conv_output[:, <span class="tok-n">0</span>, <span class="tok-n">0</span>, :])).numpy())</pre>
+    </div>
+
+    <h3 style="margin-top:26px">Bước 3 — cùng kernel trượt trên input lớn hơn</h3>
+    <div class="snippet">
+      <header>11_fully_convolutional_dense_conversion.py · sliding grid (trích)</header>
+<pre>    <span class="tok-c"># For a larger feature map, the same convolution slides and produces a grid.</span>
+    larger = tf.random.normal((<span class="tok-n">1</span>, <span class="tok-n">14</span>, <span class="tok-n">14</span>, channels))
+    grid = conv(larger)
+    <span class="tok-n">print</span>(<span class="tok-s">'Larger feature map -&gt; FCN grid:'</span>, grid.shape)   <span class="tok-c"># (1, 8, 8, 10)</span></pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> expected output (from script docs) — TensorFlow chưa cài trong môi trường này</header>
+<pre>$ python 11_fully_convolutional_dense_conversion.py
+Dense output shape: (2, 10)
+Conv output shape:  (2, 1, 1, 10)
+Max absolute difference: <span class="dim">≈ 0 — cùng weights, sai số chỉ ở mức làm tròn float32</span>
+Larger feature map -&gt; FCN grid: (1, 8, 8, 10)
+
+<span class="dim"># Shapes suy thẳng từ tham số cố định của script (batch=2, 7×7×4, units=10,
+# input lớn 14×14 → 14−7+1=8). Chạy thật với TensorFlow để lấy giá trị in ra;
+# equivalence Dense ≡ Conv đã được kiểm chứng độc lập bằng numpy cùng construction
+# (sai số max|diff| ở mức 1e-6 — float32 rounding).</span></pre>
+    </div>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Đọc 4 dòng output:</strong> hai shape khác nhau
+      <code>(2,10)</code> vs <code>(2,1,1,10)</code> nhưng
+      <code>conv_output[:,0,0,:]</code> (ô lưới duy nhất) bằng
+      <code>dense_output</code> từng chữ số; dòng cuối cùng cho thấy cùng
+      kernel đó khi gặp input 14×14 sẽ nhân lên thành lưới
+      <code>8×8</code> — không phải chạy lại Dense 64 lần.
+    </div>
+  </div>
+</section>
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Sliding grid explorer — kernel trượt, lưới hiện ra</h2>
+    <p class="intro prose">
+      Lab tính shape trực tiếp từ công thức valid convolution (không cần
+      TensorFlow). Kéo sliders để đổi kernel <code>h×w</code>, input
+      <code>L×L</code>, channels, units và vị trí cửa sổ — đọc readout
+      Dense vs Conv, so sánh hai bảng, toggle chế độ
+      <strong>Dense</strong> / <strong>Conv2D</strong> để thấy khi nào
+      dense "không trượt được".
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ lưới — hãy bật JavaScript.</p></noscript>
+        <canvas id="gridCanvas" width="800" height="460" aria-label="Input feature map với kernel window trượt và output grid"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--surface-2);border:1px solid var(--line)"></i>Input cell</span>
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Kernel window (dense weights)</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Output cell hiện tại</span>
+        <span class="mono" id="canvasNote">—</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="modeSelect">Chế độ</label>
+            <span class="c-value" id="modeLabel">Conv2D valid — sliding grid</span>
+          </div>
+          <select id="modeSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="conv" selected>Conv2D valid — kernel trượt, lưới H_out×W_out</option>
+            <option value="dense">Dense — flatten, input cố định h×w</option>
+          </select>
+
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="kernelH">Kernel height h</label>
+            <span class="c-value" id="kernelHVal">7</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="kernelH" min="3" max="12" step="1" value="7">
+          </div>
+
+          <div class="ctrl-head" style="margin-top:12px">
+            <label for="kernelW">Kernel width w</label>
+            <span class="c-value" id="kernelWVal">7</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="kernelW" min="3" max="12" step="1" value="7">
+          </div>
+
+          <div class="ctrl-head" style="margin-top:12px">
+            <label for="inputL">Input size L (L×L×C)</label>
+            <span class="c-value" id="inputLVal">14</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="inputL" min="3" max="24" step="1" value="14">
+          </div>
+
+          <div class="ctrl-head" style="margin-top:12px">
+            <label for="channelsC">Channels C</label>
+            <span class="c-value" id="channelsCVal">4</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="channelsC" min="1" max="8" step="1" value="4">
+          </div>
+
+          <div class="ctrl-head" style="margin-top:12px">
+            <label for="unitsU">Units U</label>
+            <span class="c-value" id="unitsUVal">10</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="unitsU" min="1" max="32" step="1" value="10">
+          </div>
+
+          <div class="ctrl-head" style="margin-top:12px">
+            <label for="posSlider">Vị trí cửa sổ (index trên lưới output)</label>
+            <span class="c-value" id="posVal">0</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="posSlider" min="0" max="63" step="1" value="0">
+          </div>
+
+          <p class="ctrl-note">
+            Mặc định = tham số script: kernel <strong>7×7</strong>, input
+            <strong>14×14×4</strong>, units <strong>10</strong> → lưới
+            <strong>8×8</strong> (14−7+1). Về đúng kích thước script
+            (L=7): conv output <code>(1,1,1,10)</code> trùng
+            <code>Dense(10)</code> — max|diff| ≈ 0.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Shape &amp; params tại cấu hình hiện tại</h3>
+          <dl>
+            <dt>Dense output (2, U)</dt><dd id="valDense">—</dd>
+            <dt>Conv output (1, H<sub>out</sub>, W<sub>out</sub>, U)</dt><dd id="valConv">—</dd>
+            <dt>Lưới output (số ô)</dt><dd id="valCells">—</dd>
+            <dt>Params Dense = H·W·C·U+U</dt><dd id="valPDense">—</dd>
+            <dt>Params Conv2D</dt><dd id="valPConv">—</dd>
+            <dt>Δ params</dt><dd class="good" id="valDelta">—</dd>
+            <dt>Cửa sổ tại (row, col)</dt><dd id="valRC">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · So sánh Dense vs Conv2D (cập nhật theo sliders)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Khía cạnh</th><th>Dense (Flatten → FC)</th><th>Conv2D equivalent</th></tr>
+        </thead>
+        <tbody id="cmp-tbody">
+          <tr><td colspan="3" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 2 · Snapshot từ script (seed 42, tham số cố định)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Bước</th><th>Input</th><th>Output shape</th><th>Params</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="mono">Dense(10) trên flatten</td>
+            <td class="mono">2 × 7×7×4 → (2, 196)</td>
+            <td class="mono">(2, 10)</td>
+            <td class="num">1970</td>
+            <td class="muted">7·7·4·10 + 10</td>
+          </tr>
+          <tr>
+            <td class="mono">Conv2D(10, 7×7, valid)</td>
+            <td class="mono">2 × 7×7×4</td>
+            <td class="mono">(2, 1, 1, 10)</td>
+            <td class="num">1970</td>
+            <td class="muted"><span class="good">cùng weights → max|diff| ≈ 0</span></td>
+          </tr>
+          <tr>
+            <td class="mono">Cùng kernel trên input lớn</td>
+            <td class="mono">1 × 14×14×4</td>
+            <td class="mono">(1, 8, 8, 10)</td>
+            <td class="num">1970</td>
+            <td class="muted"><span class="good">sliding grid: 14−7+1 = 8</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Params luôn bằng nhau</strong> — reshape chỉ đổi cách sắp xếp, không thêm/bớt trọng số (Δ = 0 ở mọi cấu hình slider).</li>
+      <li><strong>Conv output = Dense output đúng tại ô (0,0)</strong> khi kernel phủ trọn input; các ô còn lại trên lưới là Dense "tại cửa sổ khác" — cùng bộ weights.</li>
+      <li><strong>Toggle Dense</strong>: chỉ hợp lệ khi L = h = w (input cố định). L ≠ kernel → dense path không tồn tại, trong khi conv vẫn trượt được — đó là lý do FCN (14.13) cần conv.</li>
+    </ul>
+  </div>
+</section>
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Dense → Conv trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Chuyển đổi này là chiếc cầu nối giữa classifier cố định kích thước
+      và các bài toán pixel-level (segmentation, detection, sliding-window).
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào chuyển Dense → Conv</div>
+        <p>Khi input đổi kích thước: FCN segmentation (14.13), detection grid head (14.14), sliding-window inference, chuyển pretrained classifier sang fully-convolutional mà <em>không huấn luyện lại</em> (chỉ reshape weights). Hồi quy/cls head trên feature map bất kỳ cỡ.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào giữ Dense</div>
+        <p>Input cố định (224×224 classification), khi đã có GlobalAveragePooling → Dense (không còn spatial axis để trượt), hoặc head rất nhỏ mà mobility không quan trọng. Dense code ngắn, dễ đọc; conv linh hoạt hơn nhưng shape logic nhiều hơn.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) <code>build()</code> layer trước khi <code>get_weights()</code>; (2) reshape đúng thứ tự <code>(H, W, C, U)</code> khớp NHWC của flatten; (3) giữ nguyên bias; (4) <code>padding='valid'</code> cho equivalence 1×1; (5) luôn verify <code>max|diff| ≈ 0</code> trước khi tin.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Reshape sai thứ tự</strong> — (C,H,W,U) thay vì (H,W,C,U) → output lệch lặng lẽ;
+          (2) <strong>padding='same'</strong> → không còn 1×1, không còn equivalence;
+          (3) <strong>get_weights trước build</strong> → lỗi/weights rỗng;
+          (4) <strong>input &lt; kernel với valid</strong> → không có output;
+          (5) <strong>so sai trục</strong> — phải so <code>dense</code> với <code>conv[:,0,0,:]</code>, không phải cả tensor;
+          (6) <strong>để Dense/softmax "nửa chừng"</strong> → mất tính fully-convolutional (thay bằng 1×1 conv).
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>14.11 (IoU &amp; NMS)</strong>: post-processing trên boxes — Conv equivalence cho output grid là đầu vào của bước này.
+          <strong>14.13 (mini FCN segmentation)</strong>: dùng chính ideas này — transpose conv + skip connections để upsample về mask size.
+          <strong>14.14 (grid detection head)</strong>: head dạng lưới, mỗi ô một prediction — cũng là output grid.
+          <strong>14.1 (shapes)</strong>: công thức <code>H−h+1</code> xuất phát từ đó.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và chạy <code>python 11_fully_convolutional_dense_conversion.py</code></label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Đọc 4 dòng output — đối chiếu (2,10), (2,1,1,10), (1,8,8,10)</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Giải thích reshape <code>(H·W·C, U) → (H, W, C, U)</code> từng chiều</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Mở Interactive HTML — kéo sliders, verify Δparams = 0 và công thức L−h+1</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Toggle Dense/Conv — giải thích khi nào dense không hợp lệ</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao Dense(10) trên flatten 7×7×4 và Conv2D(10, kernel 7×7, valid) cho output "giống hệt nhau"?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>Vì cùng một phép toán với cùng weights.</strong> Flatten xếp (7,7,4) thành vector 196 theo đúng thứ tự NHWC; Dense nhân vector đó với W (196×10). Conv với kernel 7×7 trên input 7×7 (valid) cũng tính tổng tích từng vị trí — chỉ khác cách biểu diễn. Reshape <code>W → (7,7,4,10)</code> + giữ bias → hai kết quả trùng tới sai số float32 (max|diff| ≈ 0), params cả hai = 1970.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Output <code>(2,10)</code> và <code>(2,1,1,10)</code> khác shape — làm sao nói chúng "bằng nhau"?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        So đúng trục: <code>conv_output[:,0,0,:]</code> (lấy ô lưới duy nhất, shape (2,10)) với <code>dense_output</code> (2,10). Bài làm đúng việc này trước khi reduce_max. Hai tensor full shape khác nhau vì conv giữ chiều không gian 1×1 — nhưng giá trị tại ô (0,0) chính là kết quả Dense; ô còn lại chỉ xuất hiện khi input &gt; kernel.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Input 14×14×4 qua cùng kernel 7×7 (valid) cho lưới 8×8×10 — công thức từ đâu, vì sao 8?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        Valid convolution: <code>H_out = H − h + 1 = 14 − 7 + 1 = 8</code> (tương tự W). Kernel xuất phát từ góc trên-trái, trượt từng ô tới khi còn phủ đủ 7×7 → 8 vị trí theo mỗi chiều, 64 ô lưới. Mỗi ô = Dense tại cửa sổ 7×7 tương ứng — cùng weights, không tính lại gì mới.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Vì sao reshape là <code>(height, width, channels, units)</code> mà không phải thứ tự khác?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Dense kernel có shape <code>(H·W·C, U)</code>, các hàng được đánh theo thứ tự flatten của <code>Flatten()</code> trong Keras = row-major (NHWC): index = ((i·W) + j)·C + c. Reshape numpy/python cũng row-major → <code>(H, W, C, U)</code> khớp đúng một-một. Đổi sang (C,H,W,U) hay (W,H,C,U) là sai — output vẫn chạy được nhưng giá trị sai, max|diff| lớn.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Vì sao phải <code>padding='valid'</code> và <code>conv.build()</code> trước khi <code>get_weights()</code>?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <strong>valid</strong>: kernel phủ tròn input → output 1×1, mỗi neuron Dense ứng một vị trí; 'same' thêm padding → output &gt; 1×1 và thêm vị trí "giả" tràn viền → không còn equivalence. <strong>build()</strong>: layer Keras chưa có weights cho tới khi biết input shape — get_weights trước build trả về rỗng/lỗi; build((None,H,W,C)) tạo kernel (h,w,C,U) để set_weights vào.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Bài 14.13 (segmentation) và 14.14 (detection grid) lợi ích gì từ conversion này?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        Cả hai cần <strong>mỗi vị trí một prediction</strong>: segmentation = mỗi pixel một logits vector; detection = mỗi ô lưới một box/class score. Dense "phẳng hóa" một chỗ không trượt được; conv equivalent cho output grid (1, H_out, W_out, U) trực tiếp — nhận input mọi cỡ (≥ kernel), huấn luyện một nơi, suy luận mọi nơi. Thêm 1×1 conv thay Dense cuối mạng giữ tính fully-convolutional.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao hai phép toán khác hình thức lại cho kết quả y hệt?</summary>
+      <div class="soc-a">Vì chúng là <strong>hình thức biểu diễn khác của cùng một bilinear form</strong>: flatten + matmul = tích chập với kernel bằng toàn bộ input. Không có "bí ẩn" — chỉ là reshape weight cho khớp layout memory. <strong>Tự kiểm chứng:</strong> đổi random seed, chạy lại — max|diff| vẫn ≈ 0 (equivalence không phụ thuộc giá trị weights).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của "sliding output grid" là gì?</summary>
+      <div class="soc-a">Một phép tính <strong>dùng lại (weight sharing)</strong> ở mọi vị trí: kernel cố định, trượt H_out×W_out bước, mỗi bước một dot-product. Lưới output = bản đồ "độ khớp" kernel tại từng cửa sổ. Dense thì mỗi vị trí cần bộ weights riêng — conv gom lại một bộ duy nhất (1970 params cho mọi 64 ô).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao tự chứng minh Dense ≡ Conv cho một layer bất kỳ?</summary>
+      <div class="soc-a">Bước 1: xài cùng weights (<code>reshape(H,W,C,U)</code> + copy bias). Bước 2: input có kernel phủ trọn, <code>padding='valid'</code>. Bước 3: so <code>dense(flatten(x))</code> với <code>conv(x)[:,0,0,:]</code> — <code>max|diff|</code> phải ở mức epsilon float32. Bước 4: test thêm input lớn hơn → kiểm tra grid shape = (L−h+1)×(L−w+1).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu input nhỏ hơn kernel thì sao?</summary>
+      <div class="soc-a">Valid convolution không có vị trí nào đủ 7×7 → output shape âm/lỗi (TF sẽ báo lỗi shape). Dense vẫn chạy được (flatten cỡ khác) nhưng không còn equivalence vì conv không sinh ra output. Thực tế: chặn input ≥ kernel, hoặc chuyển sang <code>padding='same'</code> — nhưng khi đó đã mất equivalence 1×1.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Dense hay Conv equivalent — chọn gì?</summary>
+      <div class="soc-a"><strong>Dense</strong>: ngắn, quen thuộc, tối ưu cho input cố định; nhưng cỡ cứng, không trượt. <strong>Conv equivalent</strong>: linh hoạt mọi cỡ ≥ kernel, một weights dùng mọi vị trí, đầu ra per-position cho segmentation/detection; đổi lại phải tự theo dõi shape (L−h+1) và cẩn thận layout. Chọn theo bài toán: classification cố định → dense ok; pixel-level / multi-size → conv.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Conversion có thể hỏng thế nào?</summary>
+      <div class="soc-a">(1) <strong>Reshape sai layout</strong> — sai thứ tự HWC → sai âm thầm; (2) <strong>padding='same'</strong> → output không còn 1×1; (3) <strong>get_weights trước build</strong> → weights rỗng; (4) <strong>so sai trục</strong> (so cả tensor thay vì [:,0,0,:]); (5) <strong>giữ Flatten somewhere else</strong> trong mạng → input size cứng lại; (6) <strong>scale khác nhau</strong> (BN/ dropout khác nhau giữa hai path) → diff không về 0.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao tin phép chuyển đổi này trong production?</summary>
+      <div class="soc-a">(1) Unit test max|diff| &lt; 1e-5 trên nhiều seed và nhiều input size; (2) so shape đầu ra theo công thức L−h+1; (3) end-to-end: cùng ảnh, dense head vs conv head → cùng prediction (argmax); (4) kiểm tra số params không đổi (Δ = 0); (5) khi upgrade TF/Keras — chạy lại test (API build/get_weights có thể đổi).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ với các bài còn lại của chương 14?</summary>
+      <div class="soc-a"><strong>14.1</strong> (shapes): công thức H−h+1 là nền; <strong>14.2</strong> (feature maps): conv quét kernel — giờ kernel = dense weights; <strong>14.11</strong> (IoU/NMS): hậu xử lý trên grid predictions; <strong>14.13</strong> (mini FCN): transpose conv + skip để upsample — dùng output grid này; <strong>14.14</strong> (detection grid head): mỗi ô một prediction. Study order README: 10 → 11 → <strong>11 (bài này)</strong> → 13 → 12.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng conversion này vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Chuyển classifier pretrained</strong> sang FCN để Dense-prediction trên mọi cỡ ảnh; (2) <strong>sliding-window detection</strong> cổ điển (trước khi có YOLO-grid); (3) <strong>receptive-field analysis</strong>: mỗi ô output "nhìn" đúng cửa sổ h×w; (4) <strong>tăng cường input size</strong> lúc inference không cần huấn luyện lại; (5) hiểu codebase cũ khi gặp <code>Conv2D(filters=units, kernel_size=input_hw)</code> — đó là dense layer ngụy trang.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> viết <code>dense_to_conv(dense_layer, h, w, c)</code>
+        nhận một <code>Dense</code> đã huấn luyện và trả về <code>Conv2D</code>
+        tương đương, rồi: (1) test trên model bất kỳ — verify max|diff| ≈ 0;
+        (2) chạy head đã convert trên input 7×7, 14×14, 21×21 — vẽ bảng
+        output shape theo công thức; (3) so sánh prediction dense vs conv
+        trên cùng batch ảnh thật; (4) (khám phá) đổi
+        <code>padding='same'</code> — shape và max|diff| thay đổi thế nào?
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Dense ≡ Conv2D</strong> — reshape kernel <code>(H,W,C,U)</code> + giữ bias → max|diff| ≈ 0, params 1970 = 1970.</li>
+      <li><strong>padding='valid', kernel phủ input</strong> → output 1×1 trùng Dense; đổi trục so sánh <code>[:,0,0,:]</code>.</li>
+      <li><strong>Input lớn hơn → lưới trượt</strong> — <code>14×14</code> → <code>(1,8,8,10)</code>, công thức <code>L − h + 1</code>.</li>
+      <li><strong>Một weights, mọi vị trí</strong> — 64 ô lưới dùng chung 1970 params, không tính lại Dense từng chỗ.</li>
+      <li><strong>Nền tảng FCN</strong> — 14.13 (segmentation) và 14.14 (detection grid) đều cần output per-position.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>Dense layer</dt><dd>Tầng fully-connected: mỗi nơ-ron nối mọi nơ-ron input — <code>Y = XW + b</code>, input size cố định sau flatten.</dd></div>
+      <div><dt>Flatten</dt><dd>Xếp tensor (H, W, C) thành vector H·W·C theo row-major (NHWC) — cầu nối giữa conv feature map và dense.</dd></div>
+      <div><dt>kernel reshape</dt><dd>Đổi dense weight (H·W·C, U) → conv kernel (H, W, C, U) đúng layout flatten — cốt lõi của equivalence.</dd></div>
+      <div><dt>valid padding</dt><dd>Không pad zero; output = input − kernel + 1. Kernel phủ tròn input → 1×1, đạt equivalence Dense.</dd></div>
+      <div><dt>sliding output grid</dt><dd>Lưới H_out×W_out khi kernel trượt trên input lớn hơn — mỗi ô là "Dense tại cửa sổ đó", cùng weights.</dd></div>
+      <div><dt>fully convolutional (FCN)</dt><dd>Mạng chỉ dùng conv (không dense cố định size) → nhận input bất kỳ cỡ nào ≥ kernel, đầu ra per-position.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 14 · Lesson 14.12 — Fully Convolutional Dense Conversion</span>
+    <span class="mono">2×7×7×4 · units=10 · 1970 params · grid 8×8×10</span>
+  </div>
+</footer>
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab sliding grid explorer: input grid + kernel window + output grid ══ */
+(() => {
+  const $ = id => document.getElementById(id);
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+  function state() {
+    let h = parseInt($("kernelH").value, 10);
+    let w = parseInt($("kernelW").value, 10);
+    let L = parseInt($("inputL").value, 10);
+    let C = parseInt($("channelsC").value, 10);
+    let U = parseInt($("unitsU").value, 10);
+    /* input phải >= kernel (valid conv) */
+    if (L < h) { L = h; $("inputL").value = String(L); }
+    if (L < w) { L = w; $("inputL").value = String(L); }
+    const mode = $("modeSelect").value;
+    const hOut = L - h + 1;
+    const wOut = L - w + 1;
+    const cells = hOut * wOut;
+    let pos = parseInt($("posSlider").value, 10);
+    pos = clamp(pos, 0, cells - 1);
+    $("posSlider").max = String(cells - 1);
+    $("posSlider").value = String(pos);
+    const r = Math.floor(pos / wOut);
+    const c = pos % wOut;
+    return { h, w, L, C, U, mode, hOut, wOut, cells, pos, r, c };
+  }
+
+  function draw(s) {
+    const cv = $("gridCanvas"), ctx = cv.getContext("2d");
+    const W = cv.width, H = cv.height;
+    ctx.clearRect(0, 0, W, H);
+    const lineCol = cssVar("--line") || "#dfe4ec";
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const fgCol = cssVar("--fg") || "#151922";
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const c1 = cssVar("--c1") || "#ff7f0e";
+    const surf2 = cssVar("--surface-2") || "#eef1f6";
+    const surf = cssVar("--surface") || "#ffffff";
+    const danger = cssVar("--danger") || "#d62728";
+
+    const padL = 40, padT = 56, gap = 70;
+    const panelW = 300;
+    const inSize = Math.min(panelW, 280);
+    const cellIn = inSize / s.L;
+    const outSize = Math.min(panelW, 260);
+    const cellOut = outSize / Math.max(s.hOut, s.wOut, 1);
+
+    /* ---- Panel 1: input feature map L×L + kernel window ---- */
+    const x0 = padL, y0 = padT;
+    ctx.fillStyle = mutedCol; ctx.font = "bold 13px system-ui"; ctx.textAlign = "left";
+    ctx.fillText(`Input feature map ${s.L}×${s.L}×${s.C}`, x0, y0 - 12);
+
+    for (let i = 0; i < s.L; i++) {
+      for (let j = 0; j < s.L; j++) {
+        const inWin = (i >= s.r && i < s.r + s.h && j >= s.c && j < s.c + s.w);
+        ctx.fillStyle = inWin ? c0 : surf2;
+        ctx.globalAlpha = inWin ? 0.85 : 1;
+        ctx.fillRect(x0 + j * cellIn, y0 + i * cellIn, cellIn - 1, cellIn - 1);
+      }
+    }
+    ctx.globalAlpha = 1;
+    /* window border */
+    ctx.strokeStyle = fgCol; ctx.lineWidth = 2;
+    ctx.strokeRect(x0 + s.c * cellIn - 1, y0 + s.r * cellIn - 1, s.w * cellIn + 1, s.h * cellIn + 1);
+
+    const inBottom = y0 + inSize;
+
+    /* dense mode note on input */
+    if (s.mode === "dense") {
+      const valid = (s.L === s.h && s.L === s.w);
+      ctx.fillStyle = valid ? c1 : danger;
+      ctx.font = "bold 12px system-ui";
+      ctx.fillText(valid
+        ? "Dense hợp lệ: input đúng h×w"
+        : `Dense KHÔNG hợp lệ: cần input = ${s.h}×${s.w}, đang ${s.L}×${s.L}`,
+        x0, inBottom + 22);
+    }
+
+    /* ---- Arrow ---- */
+    const ax = x0 + inSize + 16, ay = y0 + inSize / 2;
+    ctx.strokeStyle = mutedCol; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(ax + gap - 32, ay); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(ax + gap - 32, ay); ctx.lineTo(ax + gap - 40, ay - 5); ctx.lineTo(ax + gap - 40, ay + 5); ctx.closePath();
+    ctx.fillStyle = mutedCol; ctx.fill();
+    ctx.font = "11px system-ui"; ctx.textAlign = "center";
+    ctx.fillText(s.mode === "conv" ? "kernel trượt" : "flatten", ax + (gap - 32) / 2, ay - 10);
+
+    /* ---- Panel 2: output ---- */
+    const x1 = ax + gap, y1 = y0;
+    if (s.mode === "conv") {
+      ctx.textAlign = "left";
+      ctx.fillStyle = mutedCol; ctx.font = "bold 13px system-ui";
+      ctx.fillText(`Output grid ${s.hOut}×${s.wOut}×${s.U}`, x1, y1 - 12);
+      for (let i = 0; i < s.hOut; i++) {
+        for (let j = 0; j < s.wOut; j++) {
+          const idx = i * s.wOut + j;
+          const isCur = idx === s.pos;
+          const done = idx <= s.pos;
+          ctx.fillStyle = isCur ? c1 : (done ? c0 : surf2);
+          ctx.globalAlpha = isCur ? 1 : (done ? 0.45 : 1);
+          ctx.fillRect(x1 + j * cellOut, y1 + i * cellOut, cellOut - 1, cellOut - 1);
+        }
+      }
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = fgCol; ctx.lineWidth = 2;
+      ctx.strokeRect(x1 + s.c * cellOut - 1, y1 + s.r * cellOut - 1, cellOut + 1, cellOut + 1);
+      ctx.fillStyle = mutedCol; ctx.font = "12px system-ui";
+      ctx.fillText(`ô (${s.r}, ${s.c}) = Dense tại cửa sổ input [${s.r}..${s.r + s.h - 1}, ${s.c}..${s.c + s.w - 1}]`, x1, y1 + s.hOut * cellOut + 22);
+      ctx.fillText(`công thức: ${s.L} − ${s.h} + 1 = ${s.hOut}`, x1, y1 + s.hOut * cellOut + 42);
+    } else {
+      /* dense: single output vector of U values */
+      ctx.textAlign = "left";
+      ctx.fillStyle = mutedCol; ctx.font = "bold 13px system-ui";
+      ctx.fillText(`Dense output (2, ${s.U}) — 1 vị trí cố định`, x1, y1 - 12);
+      const barW = Math.max(8, Math.min(26, 240 / s.U));
+      const valid = (s.L === s.h && s.L === s.w);
+      for (let u = 0; u < s.U; u++) {
+        const bh = 18;
+        ctx.fillStyle = valid ? c0 : surf2;
+        ctx.globalAlpha = valid ? 0.85 : 1;
+        ctx.fillRect(x1 + u * (barW + 4), y1 + 60, barW, bh);
+      }
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = mutedCol; ctx.font = "12px system-ui";
+      ctx.fillText(valid
+        ? "Mỗi chiều = 1 neuron Dense trên toàn bộ input (không trượt)"
+        : "Input ≠ kernel — dense path không tồn tại với cỡ này",
+        x1, y1 + 110);
+      ctx.fillText("Muốn mọi vị trí → chuyển sang Conv2D (toggle)", x1, y1 + 132);
+    }
+
+    /* ---- readout text ---- */
+    $("canvasNote").textContent = s.mode === "conv"
+      ? `grid ${s.hOut}×${s.wOut} · ô (${s.r},${s.c}) · params ${s.h * s.w * s.C * s.U + s.U}`
+      : `dense · input ${s.L}×${s.L} · params ${s.h * s.w * s.C * s.U + s.U}`;
+  }
+
+  function renderTable(s) {
+    const tb = $("cmp-tbody");
+    const params = s.h * s.w * s.C * s.U + s.U;
+    const denseShape = `(2, ${s.U})`;
+    const convShape = `(1, ${s.hOut}, ${s.wOut}, ${s.U})`;
+    const rows = [
+      ["Input accepted", `${s.L}×${s.L}×${s.C} (chỉ đúng khi L = h = w = ${s.h}×${s.w})`, `bất kỳ L ≥ max(h,w) = ${Math.max(s.h, s.w)}`],
+      ["Operation", "Flatten → matmul (W: " + (s.L * s.L * s.C) + "×" + s.U + ")", "kernel " + s.h + "×" + s.w + " trượt, mỗi ô một dot-product"],
+      ["Output shape", denseShape, convShape],
+      ["Số vị trí output", "1 (cố định)", `${s.cells} ô (=${s.hOut}×${s.wOut})`],
+      ["Params", String(params), String(params) + ' <span class="good">— Δ = 0</span>'],
+      ["Tương đương?", s.mode === "dense" && (s.L !== s.h || s.L !== s.w)
+        ? '<span style="color:var(--danger)">không — input sai cỡ</span>'
+        : 'yes — tại ô (0,0), max|diff| ≈ 0',
+        "yes — Dense là trường hợp lưới 1×1"]
+    ];
+    tb.innerHTML = rows.map(r =>
+      `<tr><td class="mono">${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`
+    ).join("");
+  }
+
+  function update() {
+    const s = state();
+    $("kernelHVal").textContent = String(s.h);
+    $("kernelWVal").textContent = String(s.w);
+    $("inputLVal").textContent = String(s.L);
+    $("channelsCVal").textContent = String(s.C);
+    $("unitsUVal").textContent = String(s.U);
+    $("posVal").textContent = `${s.pos} → (${s.r},${s.c})`;
+    $("modeLabel").textContent = s.mode === "conv"
+      ? "Conv2D valid — sliding grid"
+      : "Dense — flatten, input cố định";
+
+    const params = s.h * s.w * s.C * s.U + s.U;
+    $("valDense").textContent = `(2, ${s.U})`;
+    $("valConv").textContent = s.mode === "dense" && (s.L !== s.h || s.L !== s.w)
+      ? "— (dense không hợp lệ)"
+      : `(1, ${s.hOut}, ${s.wOut}, ${s.U})`;
+    $("valCells").textContent = `${s.cells} (=${s.hOut}×${s.wOut})`;
+    $("valPDense").textContent = String(params);
+    $("valPConv").textContent = String(params);
+    $("valDelta").textContent = "0";
+    $("valRC").textContent = `(${s.r}, ${s.c})`;
+
+    let msg;
+    if (s.mode === "dense") {
+      msg = (s.L === s.h && s.L === s.w)
+        ? `Dense hợp lệ (input = kernel = ${s.h}×${s.w}) — output (2, ${s.U}) trùng conv[:,0,0,:]. Nhưng dense KHÔNG trượt: đổi L là mất equivalence.`
+        : `Dense cần input cố định ${s.h}×${s.w}, input đang ${s.L}×${s.L} — không tồn tại dense path. Chuyển sang Conv2D để trượt.`;
+    } else {
+      msg = `Kernel ${s.h}×${s.w} trượt trên ${s.L}×${s.L} → lưới ${s.hOut}×${s.wOut} (${s.cells} ô), mỗi ô = Dense tại cửa sổ đó. Params không đổi (${params}).`;
+    }
+    $("interpret").textContent = msg;
+
+    draw(s);
+    renderTable(s);
+  }
+
+  ["kernelH", "kernelW", "inputL", "channelsC", "unitsU", "posSlider"].forEach(id => {
+    $(id).addEventListener("input", update);
+  });
+  $("modeSelect").addEventListener("change", update);
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l1412-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l1412-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>

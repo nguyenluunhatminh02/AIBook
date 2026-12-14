@@ -1,0 +1,68 @@
+"""DQN with a separate, periodically synchronized target network."""
+import argparse
+import numpy as np
+from common import make_env, reset_env, step_env, ReplayBuffer, require_tensorflow, set_seed
+from importlib.util import spec_from_file_location, module_from_spec
+from pathlib import Path
+
+
+def build_q_network(tf, obs_dim, n_actions):
+    return tf.keras.Sequential([
+        tf.keras.layers.Input(shape=(obs_dim,)),
+        tf.keras.layers.Dense(32, activation='elu'),
+        tf.keras.layers.Dense(32, activation='elu'),
+        tf.keras.layers.Dense(n_actions),
+    ])
+
+
+def train_step(tf, online, target, optimizer, replay, batch_size, gamma):
+    states, actions, rewards, next_states, terminals = replay.sample(batch_size)
+    max_next_q = target(next_states, training=False).numpy().max(axis=1)
+    y = rewards + (1.0 - terminals) * gamma * max_next_q
+    mask = tf.one_hot(actions, online.output_shape[-1])
+    with tf.GradientTape() as tape:
+        q = tf.reduce_sum(online(states, training=True) * mask, axis=1)
+        loss = tf.reduce_mean(tf.keras.losses.huber(y, q))
+    grads = tape.gradient(loss, online.trainable_variables)
+    optimizer.apply_gradients(zip(grads, online.trainable_variables))
+    return float(loss.numpy())
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--episodes', type=int, default=350)
+    parser.add_argument('--target-sync', type=int, default=20)
+    parser.add_argument('--seed', type=int, default=42)
+    args = parser.parse_args()
+    tf = require_tensorflow(); set_seed(args.seed)
+    env = make_env('CartPole-v1')
+    online = build_q_network(tf, env.observation_space.shape[0], env.action_space.n)
+    target = build_q_network(tf, env.observation_space.shape[0], env.action_space.n)
+    target.set_weights(online.get_weights())
+    optimizer = tf.keras.optimizers.Nadam(learning_rate=1e-3)
+    replay = ReplayBuffer(20_000); total_steps = 0; returns = []
+    try:
+        for episode in range(args.episodes):
+            state, _ = reset_env(env, seed=args.seed + episode); total = 0.0
+            for _ in range(500):
+                epsilon = max(0.02, 1 - total_steps / 10_000)
+                action = env.action_space.sample() if np.random.random() < epsilon else int(np.argmax(online(state[None], training=False).numpy()[0]))
+                next_state, reward, done, terminal, _ = step_env(env, action)
+                replay.add(state, action, reward, next_state, terminal)
+                state, total = next_state, total + reward; total_steps += 1
+                if len(replay) >= 512:
+                    loss = train_step(tf, online, target, optimizer, replay, 32, 0.95)
+                if done: break
+            if (episode + 1) % args.target_sync == 0:
+                target.set_weights(online.get_weights())
+            returns.append(total)
+            if (episode + 1) % 10 == 0:
+                print(f'episode={episode+1:4d} mean_return_10={np.mean(returns[-10:]):.1f} epsilon={epsilon:.3f}')
+    finally:
+        env.close()
+    online.save('outputs/dqn_fixed_target.keras')
+    print('Saved outputs/dqn_fixed_target.keras')
+
+
+if __name__ == '__main__':
+    main()

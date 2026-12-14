@@ -1,0 +1,1580 @@
+<meta charset="utf-8">
+<title>13.2 CSV Input Pipeline</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='3' width='12' height='3' fill='%231f77b4'/><rect x='2' y='7' width='12' height='3' fill='%23ff7f0e'/><rect x='2' y='11' width='12' height='3' fill='%232ca02c'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 13.2 về CSV Input Pipeline và sharded tf.data: list_files, interleave cycle_length, TextLineDataset, decode_csv record_defaults, chuẩn hóa z-score mean/std chỉ từ train, shuffle buffer, prefetch AUTOTUNE, train regression Keras MLP, bài loading preprocessing TensorFlow chapter 13. Hay còn gọi là bài pipeline CSV nhiều shard, bài đọc CSV song song, lesson 13.2.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/8.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Shard explorer": select split {train,
+   valid, test} + slider batch_size → canvas 4 shard CSV +
+   batch strip, readout rows/per-shard/batches/last-batch/
+   shuffle/deterministic; bảng so sánh 3 split + bảng 9 stage
+   pipeline; frame First Principles + Socratic 9 tầng (protocol)
+   từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+</style>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 13.2</span>
+    <span class="name">CSV Input Pipeline</span>
+    <span class="file mono">01_csv_input_pipeline.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 13 · Loading and Preprocessing Data with TensorFlow phần 2</span>
+    <h1>CSV Input Pipeline</h1>
+    <p class="lead">
+      12,000 dòng dữ liệu housing-like được chia thành
+      <strong>4 shard CSV cho mỗi split</strong> — rồi
+      <code>list_files</code> → <code>interleave</code> →
+      <code>TextLineDataset</code> → <code>decode_csv</code> đọc
+      <strong>song song từng dòng</strong>, chuẩn hóa z-score bằng
+      stats chỉ của <strong>9,000 dòng train</strong>, và feed thẳng
+      vào <code>model.fit</code> — không load toàn bộ CSV vào RAM.
+    </p>
+    <ul class="chips">
+      <li>list_files + interleave</li>
+      <li>TextLineDataset.skip(1)</li>
+      <li>decode_csv · record_defaults</li>
+      <li>z-score từ train</li>
+      <li>prefetch(AUTOTUNE)</li>
+      <li>MLP 8→64→32→1</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao pipeline CSV phải shard và streaming?</h2>
+    <p class="intro prose">
+      Học theo Chapter 13 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần Loading and Preprocessing Data —
+      tf.data cho dữ liệu CSV nhiều file.
+    </p>
+<div class="easybox">
+<div class="easybox-h">Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> giống kho hàng chia hàng ra nhiều hộp (shard) thay vì một thùng to — nhiều nhân viên (worker) đọc song song từng hộp, mỗi người lấy một phần, không phải lôi cả thùng ra giữa sàn.</p>
+<p><strong>Bài này học gì:</strong> xây pipeline CSV nhiều shard bằng tf.data — <code>list_files</code>, <code>interleave</code>, <code>TextLineDataset</code>, <code>decode_csv</code> — rồi train một regression model.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích từng stage của pipeline, tự chạy script, và biết khi nào nên chuyển sang TFRecord.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+shard = mảnh dữ liệu (một file con trong bộ dữ liệu) ·
+pipeline = đường ống xử lý dữ liệu (chuỗi phép biến đổi) ·
+streaming = xử lý từng phần, không load hết vào RAM ·
+normalization = chuẩn hóa (đưa feature về cùng thang số).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Dữ liệu CSV 12,000 dòng chia nhiều file — <code>pandas.read_csv</code> từng file rồi nối DataFrame tốn RAM, không đọc song song, không nối được với <code>model.fit</code> theo batch. Làm sao đọc 4 shard song song và stream thẳng vào training?</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Pipeline <code>list_files → interleave → decode_csv → batch → prefetch</code> là pattern nền của mọi input pipeline trong TensorFlow — tái sử dụng nguyên vẹn cho TFRecord (13.4–13.5), TFDS (13.11), và bài tổng hợp Fashion-MNIST (13.12). Hiểu 1 lần, dùng cả chương.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Đọc từng file bằng <code>pd.read_csv</code>, <code>pd.concat</code> vào một DataFrame lớn, shuffle trong RAM rồi chuyển numpy cho <code>fit</code>. Mean/std tính một lần trên toàn bộ dữ liệu.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Không parallel I/O</em> — đọc tuần tự 1 thread; <em>không prefetch</em> — GPU chờ CPU parse CSV; <em>leakage</em> — tính mean/std trên cả test thì thông tin test rò vào train. Pipeline bài này: chỉ đọc song song, chỉ shuffle khi training, stats chỉ từ 9,000 dòng train.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Thứ tự pipeline — 9 stage</h3>
+    <div class="fx">
+      <span class="lbl">Đọc → parse → chuẩn hóa → shuffle (chỉ train) → batch → prefetch</span>
+      list_files(pattern) → interleave(TextLineDataset.skip(1)) →
+      map(decode_csv) → map(z-score) → shuffle(2_000) → batch(32) → prefetch(AUTOTUNE)
+    </div>
+    <ul class="vars">
+      <li><strong>Thứ tự có ý nghĩa</strong>: <code>prefetch</code> luôn cuối (overlap chuẩn bị batch kế tiếp với step huấn luyện); <code>shuffle</code> trước <code>batch</code> (shuffle theo dòng, không theo batch)</li>
+      <li><strong>Chỉ train mới shuffle</strong>: <code>list_files(shuffle=training)</code>, <code>deterministic=not training</code> — eval/test mỗi epoch cùng thứ tự để metric so sánh được</li>
+      <li>Bài này: <code>cycle_length=4</code> đúng bằng số shard — mỗi lần đọc 4 file song song</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Chuẩn hóa z-score — stats chỉ của train</h3>
+    <div class="fx">
+      <span class="lbl">Standardization bằng tf.constant trong graph</span>
+      x_norm = (x − mean<sub>train</sub>) / std<sub>train</sub>
+      &nbsp;·&nbsp; std &lt; 1e-6 → std = 1.0 &nbsp;·&nbsp;
+      mean/std tính trên 9,000 dòng train
+    </div>
+    <ul class="vars">
+      <li><strong>Tại sao không tính trên toàn 12,000?</strong> — test/valid sẽ "báo trước" phân phối cho model → data leakage, metric đẹp giả tạo</li>
+      <li>Script: <code>mean = X[:n_train].mean(axis=0)</code>, <code>std = X[:n_train].std(axis=0)</code> với <code>n_train = 9_000</code></li>
+      <li>Guard <code>std[std &lt; 1e-6] = 1.0</code> tránh chia cho 0 với feature gần như hằng</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Dữ liệu và mô hình trong bài</h3>
+    <ul class="vars">
+      <li><strong>12,000 mẫu</strong>, 8 feature + 1 target; weights thật
+        <code>[1.8, −0.9, 0.5, 0.2, −0.4, 1.1, 0.7, −0.3]</code>,
+        noise σ = 0.25, seed = 42 (tái lập được hoàn toàn)</li>
+      <li><strong>Split</strong>: train 9,000 / valid 1,500 / test 1,500 —
+        mỗi split <strong>4 shard</strong> <code>part-00.csv … part-03.csv</code>,
+        mỗi dòng 9 cột (8 feature + target), 7 chữ số thập phân</li>
+      <li><strong>Model</strong>: MLP <code>8 → 64 (ReLU) → 32 (ReLU) → 1</code>,
+        Adam(1e-3), loss MSE, metric MAE — feed trực tiếp bằng
+        <code>model.fit(train_ds, validation_data=valid_ds)</code></li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> sau khi chạy script, mở
+      <code>data/csv_demo/train/part-00.csv</code> bằng text editor —
+      dòng đầu là header <code>feature_0,…,feature_7,target</code>,
+      đúng 2,250 dòng dữ liệu. Pipeline bỏ dòng này bằng
+      <code>.skip(1)</code> trước khi <code>decode_csv</code>.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script — số shard,
+      split và tham số dưới đây lấy từ <code>01_csv_input_pipeline.py</code>
+      (seed 42, dữ liệu synthetic, không tải gì từ mạng).
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter13_loading_preprocessing_tensorflow_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 01_csv_input_pipeline.py --epochs 5</pre>
+    </div>
+
+    <ul class="files">
+      <li><code>01_csv_input_pipeline.py</code><span>Script chính — sinh data, build pipeline, train regression</span></li>
+      <li><code>data/csv_demo/train/part-0{0..3}.csv</code><span>4 shard × 2,250 dòng (9,000 train)</span></li>
+      <li><code>data/csv_demo/valid/part-0{0..3}.csv</code><span>4 shard × 375 dòng (1,500 valid)</span></li>
+      <li><code>data/csv_demo/test/part-0{0..3}.csv</code><span>4 shard × 375 dòng (1,500 test)</span></li>
+      <li><code>models/csv_pipeline_regressor.keras</code><span>Model đã lưu sau khi fit (model.save)</span></li>
+      <li><code>requirements.txt</code><span>tensorflow&gt;=2.15, numpy&gt;=1.24</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Parse một dòng CSV — decode_csv</h3>
+    <div class="snippet">
+      <header>01_csv_input_pipeline.py · parse_csv_line() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">parse_csv_line</span>(line: tf.Tensor) -&gt; tuple[tf.Tensor, tf.Tensor]:
+    <span class="tok-c"># 9 record_defaults float32 = 8 feature + 1 target</span>
+    fields = tf.io.decode_csv(line, record_defaults=CSV_DEFAULTS)
+    <span class="tok-k">return</span> tf.stack(fields[:-<span class="tok-n">1</span>]), tf.stack(fields[-<span class="tok-n">1</span>:])</pre>
+    <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+      <code>CSV_DEFAULTS = [tf.constant(0.0, tf.float32)] * 9</code> —
+      mỗi cột parse thành float32; <code>tf.stack</code> gộp 8 cột thành
+      vector x và cột cuối thành target y (shape (8,) và (1,)).
+    </p>
+    </div>
+
+    <h3 style="margin-top:26px">Xây dataset — list_files + interleave + batch + prefetch</h3>
+    <div class="snippet">
+      <header>01_csv_input_pipeline.py · make_dataset() (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">make_dataset</span>(pattern, mean, std, training, batch_size=<span class="tok-n">32</span>):
+    files = tf.data.Dataset.list_files(pattern, shuffle=training, seed=<span class="tok-n">42</span>)
+    dataset = files.interleave(
+        <span class="tok-k">lambda</span> filename: tf.data.TextLineDataset(filename).skip(<span class="tok-n">1</span>), <span class="tok-c"># bỏ header</span>
+        cycle_length=<span class="tok-n">4</span>,                                  <span class="tok-c"># = số shard</span>
+        num_parallel_calls=tf.data.AUTOTUNE,
+        deterministic=<span class="tok-k">not</span> training,                    <span class="tok-c"># eval: cố định thứ tự</span>
+    )
+    dataset = dataset.map(parse_csv_line, num_parallel_calls=tf.data.AUTOTUNE)
+    dataset = dataset.map(
+        <span class="tok-k">lambda</span> x, y: ((x - tf.constant(mean)) / tf.constant(std), y),
+        num_parallel_calls=tf.data.AUTOTUNE,            <span class="tok-c"># z-score từ train</span>
+    )
+    <span class="tok-k">if</span> training:
+        dataset = dataset.shuffle(<span class="tok-n">2_000</span>, seed=<span class="tok-n">42</span>, reshuffle_each_iteration=<span class="tok-k">True</span>)
+    <span class="tok-k">return</span> dataset.batch(batch_size).prefetch(tf.data.AUTOTUNE)</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> expected output (from script docs)</header>
+<pre>$ python 01_csv_input_pipeline.py --epochs 5
+
+Epoch 1/5
+<span class="dim">... log của Keras: loss, mae, val_loss, val_mae — giá trị theo runtime</span>
+Epoch 2/5
+...
+Epoch 5/5
+...
+Test metrics: {'loss': (runtime), 'mae': (runtime)}
+Saved: models/csv_pipeline_regressor.keras</pre>
+    </div>
+    <p class="muted" style="font-size:0.85rem;margin-top:10px">
+      <strong>Lưu ý trung thực:</strong> docstring của script chỉ ghi
+      lệnh chạy (<code>python 01_csv_input_pipeline.py --epochs 5</code>);
+      các dòng <code>Test metrics:</code> và <code>Saved:</code> là
+      <code>print()</code> thật trong <code>main()</code>. README §6 xác nhận
+      môi trường đóng gói <em>không có TensorFlow</em> nên trang này
+      <strong>không bịa số loss/MAE</strong> — chạy trong venv để lấy số thật.
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Shard explorer — 3 split × batch size</h2>
+    <p class="intro prose">
+      Lab dùng đúng tham số của <code>01_csv_input_pipeline.py</code>
+      (9,000/1,500/1,500 rows, 4 shard mỗi split, batch mặc định 32).
+      Chọn split và trượt batch size để xem sơ đồ 4 shard CSV +
+      batch segmentation, đọc readout rows/shards/batches/shuffle.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ sơ đồ pipeline — hãy bật JavaScript.</p></noscript>
+        <canvas id="pipeCanvas" width="800" height="300" aria-label="Sơ đồ 4 shard CSV và batch segmentation theo split"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Shard CSV (part-00..03)</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Batch</span>
+        <span class="mono" id="canvasNote">list_files → interleave → decode_csv → z-score → batch → prefetch</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="splitSelect">Data split</label>
+            <span class="c-value" id="splitLabel">train (9,000 rows)</span>
+          </div>
+          <select id="splitSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="train" selected>train — 9,000 rows, shuffle</option>
+            <option value="valid">valid — 1,500 rows, deterministic</option>
+            <option value="test">test — 1,500 rows, deterministic</option>
+          </select>
+          <div class="ctrl-head" style="margin-top:16px">
+            <label for="batchSlider">Batch size</label>
+            <span class="c-value" id="batchLabel">32</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="batchSlider" min="8" max="128" step="8" value="32" aria-label="Batch size">
+          </div>
+          <p class="ctrl-note">
+            <strong>train</strong>: 4 shard × 2,250 rows, shuffle buffer 2,000,
+            <code>deterministic=false</code>.
+            <strong>valid/test</strong>: 4 shard × 375 rows, không shuffle,
+            <code>deterministic=true</code>.
+            Trượt batch size để xem batches/epoch (mặc định script: 32).
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Pipeline tại cấu hình hiện tại</h3>
+          <dl>
+            <dt>Rows / shards</dt><dd id="valRows">—</dd>
+            <dt>Rows per shard</dt><dd id="valPer">—</dd>
+            <dt>Batches / epoch</dt><dd id="valBatches">—</dd>
+            <dt>Batch cuối</dt><dd id="valLast">—</dd>
+            <dt>Shuffle buffer</dt><dd id="valShuffle">—</dd>
+            <dt>deterministic</dt><dd id="valDet">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng 1 · So sánh 3 split (batch_size = 32)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Split</th><th>Rows</th><th>Shards</th><th>Rows/shard</th><th>Shuffle</th><th>deterministic</th><th>Batches/epoch</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="mono">train</td><td class="num">9,000</td><td class="num">4</td><td class="num">2,250</td><td class="num">2,000 (reshuffle/epoch)</td><td class="mono">false</td><td class="num">282</td></tr>
+          <tr><td class="mono">valid</td><td class="num">1,500</td><td class="num">4</td><td class="num">375</td><td class="num">—</td><td class="mono">true</td><td class="num">47</td></tr>
+          <tr><td class="mono">test</td><td class="num">1,500</td><td class="num">4</td><td class="num">375</td><td class="num">—</td><td class="mono">true</td><td class="num">47</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted" style="font-size:0.85rem;margin-top:8px">
+      Batches = ceil(rows / 32): 9,000/32 → 282 (batch cuối 8 rows),
+      1,500/32 → 47 (batch cuối 28 rows). Rows/shard = rows/4 (chia hết).
+    </p>
+
+    <h3 style="margin-top:26px">Bảng 2 · 9 stage của pipeline (theo thứ tự chạy)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>#</th><th>Stage</th><th>API trong script</th><th>Parallel?</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="num">1</td><td>Liệt kê file</td><td class="mono">list_files(pattern, shuffle=training, seed=42)</td><td>—</td></tr>
+          <tr><td class="num">2</td><td>Đọc đa file song song</td><td class="mono">files.interleave(..., cycle_length=4, AUTOTUNE)</td><td class="good">yes</td></tr>
+          <tr><td class="num">3</td><td>Bỏ header</td><td class="mono">TextLineDataset(filename).skip(1)</td><td>—</td></tr>
+          <tr><td class="num">4</td><td>Parse từng dòng CSV</td><td class="mono">tf.io.decode_csv(line, record_defaults=9×float32)</td><td class="good">yes</td></tr>
+          <tr><td class="num">5</td><td>Gộp tensor</td><td class="mono">tf.stack(fields[:-1]) → x · tf.stack(fields[-1:]) → y</td><td>—</td></tr>
+          <tr><td class="num">6</td><td>Chuẩn hóa z-score</td><td class="mono">(x − mean) / std · stats từ train</td><td class="good">yes</td></tr>
+          <tr><td class="num">7</td><td>Shuffle (chỉ train)</td><td class="mono">shuffle(2_000, seed=42, reshuffle_each_iteration=True)</td><td>—</td></tr>
+          <tr><td class="num">8</td><td>Batch</td><td class="mono">batch(batch_size=32)</td><td>—</td></tr>
+          <tr><td class="num">9</td><td>Prefetch</td><td class="mono">prefetch(tf.data.AUTOTUNE)</td><td class="good">yes (overlap)</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Bảng 1</strong>: chỉ train có shuffle — buffer 2,000 nhỏ hơn 9,000 rows nên mỗi epoch vẫn thấy gần hết data với thứ tự khác nhau
+        (<code>reshuffle_each_iteration=True</code>); valid/test cố định thứ tự để <code>val_loss</code> so sánh được giữa các epoch.</li>
+      <li><strong>Bảng 2</strong>: stage 2 (interleave), 4 (parse), 6 (normalize) và 9 (prefetch) là bốn chỗ song song thật sự —
+        <code>cycle_length=4</code> khớp 4 shard, <code>num_parallel_calls=AUTOTUNE</code> tự cân tải theo CPU cho cả parse và normalize.</li>
+      <li><strong>Đúng thứ tự</strong>: shuffle (7) phải sau decode/normalize (4–6) và trước batch (8); prefetch (9) luôn cuối cùng — sai thứ tự là bug âm thầm.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>CSV pipeline trong production</h2>
+    <p class="intro prose">
+      CSV là format phổ biến nhất cho dữ liệu tabular — nhưng đọc đúng cách
+      (streaming + song song) hay sai cách (load hết RAM) quyết định pipeline có scale không.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng CSV sharded</div>
+        <p>Data tabular vừa (vài GB), cần inspect bằng text editor/pandas, team quen CSV. Shard 4+ file để <code>interleave</code> đọc song song; mỗi split một pattern (<code>train/*.csv</code>) — code pipeline dùng chung, chỉ đổi pattern + cờ <code>training</code>.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào chuyển TFRecord</div>
+        <p>Profiling cho thấy parse CSV là bottleneck; cần compression (GZIP) hoặc schema cố định với <code>tf.train.Example</code> (13.4). README nhấn mạnh: <em>không cần chuyển mọi dataset CSV sang TFRecord theo mặc định</em> — đo trước, đổi sau.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) Seed cố định 42 để tái lập; (2) mean/std chỉ từ train; (3) shuffle chỉ train, <code>deterministic=true</code> cho eval; (4) <code>prefetch(AUTOTUNE)</code> luôn cuối; (5) <code>cycle_length</code> = số shard; (6) kiểm tra <code>list_files</code> khớp file trước khi <code>fit</code>.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên <code>.skip(1)</code></strong> → <code>decode_csv</code> lỗi vì dòng header "feature_0,…";
+          (2) <strong><code>record_defaults</code> sai số cột</strong> → shape không khớp 9 cột;
+          (3) <strong>Shuffle buffer quá bé</strong> (ví dụ 100 với 9,000 rows) → batch mất tính ngẫu nhiên;
+          (4) <strong>Tính stats trên toàn data</strong> → leakage;
+          (5) <strong>Shuffle sau batch</strong> → shuffle theo batch chứ không theo dòng;
+          (6) <strong>Pattern sai hoa/thường</strong> (<code>*.CSV</code>) → <code>list_files</code> rỗng, <code>fit</code> lỗi ngay.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Liên hệ anh em cùng chương</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>13.1 (00)</strong>: fundamentals <code>map/shuffle/batch/prefetch</code> — bài này ghép thành pipeline thật.
+          <strong>13.3 (02)</strong>: đo hiệu năng parallel map/cache/prefetch — chạy sau khi pipeline hoạt động.
+          <strong>13.4–13.5 (03–04)</strong>: TFRecord/Example — binary thay CSV khi cần.
+          <strong>13.7 (06)</strong>: <code>Normalization</code> layer đóng trong model — thay mean/std hardcode (phù hợp serving).
+          <strong>13.11–13.12 (10–11)</strong>: TFDS + bài tổng hợp Fashion-MNIST → TFRecord.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường (venv + pip install -r requirements.txt, tensorflow&gt;=2.15)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy python 01_csv_input_pipeline.py --epochs 5 — thấy data/csv_demo sinh ra 12 file CSV</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Mở Interactive HTML — đổi split, trượt batch size, đọc readout 6 chỉ số</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Xem Bảng 1 (3 split) + Bảng 2 (9 stage pipeline)</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Đọc output "Test metrics:" và "Saved: models/csv_pipeline_regressor.keras"</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao pipeline chỉ shuffle khi <code>training=True</code>, còn valid/test thì không?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>Shuffle phục vụ việc học</strong>: mỗi epoch train nên thấy thứ tự dữ liệu khác nhau để model không ghi nhớ thứ tự (<code>reshuffle_each_iteration=True</code>). <strong>Eval cần cố định</strong>: nếu mỗi epoch valid/test xáo trộn khác nhau, <code>val_loss</code> dao động vì thứ tự, khó so sánh epoch với epoch. Script thể hiện điều này bằng <code>deterministic=not training</code> — train (False, được xáo trộn), eval (True, cố định).
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> <code>decode_csv</code> nhận <code>record_defaults=CSV_DEFAULTS</code> với 9 phần tử float32 — tại sao cần đúng 9?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        Mỗi dòng CSV trong bài có <strong>9 cột</strong> (8 feature + 1 target). <code>record_defaults</code> khai báo: (a) số cột mong đợi, (b) dtype parse cho từng cột (float32, và cũng là giá trị mặc định nếu cột trống). Sai số cột → <code>decode_csv</code> báo lỗi hoặc shape sai → <code>tf.stack(fields[:-1])</code> không còn là vector 8 chiều. Đúng 9 cột nên <code>fields[:-1]</code> = 8 feature, <code>fields[-1:]</code> = target.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Vì sao mean/std chỉ tính trên 9,000 dòng train thay vì toàn bộ 12,000?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>Tránh data leakage</strong>: nếu tính stats trên cả test/valid, mô hình "biết trước" phân phối của dữ liệu chưa từng thấy → metric đẹp nhưng không phản ánh khả năng generalize. Script: <code>mean = X[:n_train].mean(axis=0)</code>, <code>std = X[:n_train].std(axis=0)</code> với <code>n_train = 9_000</code>. Sau đó <code>mean_tensor/std_tensor</code> là <code>tf.constant</code> cố định trong graph — mọi split đều dùng cùng một bộ stats của train.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> <code>interleave(cycle_length=4, num_parallel_calls=AUTOTUNE)</code> — mỗi tham số làm gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <strong>cycle_length=4</strong>: tối đa 4 file được mở/đọc luân phiên cùng lúc — đúng bằng số shard trong bài, nên cả 4 shard train được đọc song song, dữ liệu trộn đều giữa các shard. <strong>num_parallel_calls=AUTOTUNE</strong>: TensorFlow tự chọn số worker thread theo CPU (không hardcode). Nếu <code>cycle_length=1</code> thì đọc tuần dần từng file — dữ liệu thành từng cụm theo shard, kém trộn và chậm hơn.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Xảy ra gì nếu quên <code>.skip(1)</code> trước <code>TextLineDataset</code>?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        Dòng đầu mỗi shard là header <code>feature_0,...,feature_7,target</code>. Không skip → <code>decode_csv</code> nhận chuỗi "feature_0" không parse được thành float32 (hoặc parse sai theo fallback của <code>record_defaults</code>) → lỗi runtime ngay epoch đầu, hoặc tệ hơn: một "mẫu ma" lỗi âm thầm lọt vào batch. Fix: <code>TextLineDataset(filename).skip(1)</code> — đúng như script.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> <code>prefetch(tf.data.AUTOTUNE)</code> ở cuối pipeline giúp được gì?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>Overlap</strong>: trong khi model xử lý batch <em>n</em> (GPU), pipeline chuẩn bị batch <em>n+1</em> (CPU đọc file, parse, normalize) — thời gian chờ I/O bị ẩn đi. <code>AUTOTUNE</code> để TF tự điều chỉnh số batch prefetch theo tốc độ thực. Đây là stage 9 trong Bảng 2 và luôn phải là stage <strong>cuối cùng</strong> — đặt <code>prefetch</code> trước <code>shuffle/batch</code> là sai cấu trúc.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao phải shard CSV thành nhiều file thay vì một file lớn?</summary>
+      <div class="soc-a"><strong>Đọc song song</strong>: <code>interleave</code> chỉ parallel được <em>theo file</em> — một file lớn thì chỉ 1 luồng đọc. 4 shard → 4 luồng, <code>cycle_length=4</code> khai thác hết. <strong>Kháng vỡ</strong>: append/ghi increment theo shard dễ hơn sửa file trung tâm; lỗi 1 file chỉ mất 1 shard. <strong>Kháng phân bổ</strong>: nhiều file nhỏ di chuyển/backup linh hoạt hơn. <strong>Tự kiểm chứng:</strong> chạy với <code>cycle_length=1</code> và so thời gian 1 epoch với <code>cycle_length=4</code> (lab 13.3 đo chính xác điều này).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của list_files + interleave là gì?</summary>
+      <div class="soc-a"><code>list_files(pattern)</code> trả về <strong>Dataset of filename strings</strong> (không đọc nội dung), shuffle theo <code>training</code> với seed 42. <code>interleave</code> nhận dataset filename → mỗi filename biến thành dataset con (<code>TextLineDataset</code>) rồi <strong>trộn vòng</strong> các dataset con theo <code>cycle_length</code>. Nói ngắn: list_files quyết định <em>đọc file nào, thứ tự nào</em>; interleave quyết định <em>đọc chéo thế nào</em> để dòng từ 4 shard xen kẽ thay vì đọc hết shard 0 rồi shard 1.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify pipeline đọc đúng dữ liệu?</summary>
+      <div class="soc-a">(1) <strong>Đếm batch</strong>: train 9,000 rows / 32 = 282 batch/epoch — in <code>len(train_ds)</code> phải ra 282; (2) <strong>So target</strong>: với feature bất kỳ, <code>y ≈ x·w + noise</code> với w = [1.8, −0.9, 0.5, 0.2, −0.4, 1.1, 0.7, −0.3], noise σ=0.25 — nếu pipeline đọc lệch cột, tương quan vỡ ngay; (3) <strong>Đếm dòng file</strong>: mỗi shard 2,250 (train) / 375 (valid, test) + 1 dòng header; (4) <strong>Test metrics</strong> phải ra loss cùng đẳng độ với variance của y.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu tính mean/std trên toàn 12,000 dòng thì sao?</summary>
+      <div class="soc-a">Train vẫn hội tụ, <code>val_loss</code> vẫn giảm — <strong>bug âm thầm</strong>, không ai báo lỗi. Nhưng stats của test đã rò vào preprocessing → metric eval bị optimistic, không phản ánh deployment thật. Đây là lý thuyết "fit trên train, transform bằng stats train" — bài 13.7 (06) giải quyết triệt để bằng <code>Normalization</code> layer <code>adapt()</code> chỉ trên train, và layer nằm <strong>trong model</strong> nên serving tự động dùng đúng stats.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Shuffle buffer 2,000 với 9,000 rows — đánh đổi gì?</summary>
+      <div class="soc-a"><strong>Buffer to hơn</strong> = trộn tốt hơn nhưng tốn RAM và thời gian fill; <strong>buffer bé hơn</strong> = nhanh, nhẹ, nhưng batch gần như theo thứ tự file → model thấy bias theo shard. 2,000 ≈ 22% data là mức trung dung: mỗi epoch vẫn thấy đa dạng, RAM cố định (buffer không tăng theo epoch nhờ <code>reshuffle_each_iteration</code>). Nếu data 100M rows, chọn buffer theo RAM cho phép — không thể buffer cả dataset.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Pipeline CSV có thể hỏng thế nào?</summary>
+      <div class="soc-a">(1) <strong>Pattern không match</strong> — <code>list_files</code> trả rỗng, <code>fit</code> lỗi "Input dataset ran out of elements"; (2) <strong>Quên skip header</strong> → decode lỗi dòng đầu; (3) <strong>record_defaults sai</strong> (thiếu cột target) → shape sai khi <code>tf.stack</code>; (4) <strong>Dòng hỏng</strong> (thiếu giá trị) trong production CSV — cần strategy: drop, fill mặc định (record_defaults hỗ trợ), hoặc validate trước; (5) <strong>Đặt cache/shuffle sai thứ tự</strong> — shuffle trước cache thì cache giữ nguyên thứ tự cố định, epoch sau không đổi.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết pipeline "đủ nhanh"?</summary>
+      <div class="soc-a">Đo <strong>steps/sec</strong> của <code>model.fit</code> (Keras in-log) rồi so với lý thuyết GPU xử lý được: nếu steps/sec thấp bất thường, CPU parse CSV là bottleneck. Kiểm tra bằng (1) tắt <code>prefetch</code> → steps/sec giảm là prefetch đang phát huy; (2) <code>cache()</code> sau normalize (nếu data vừa RAM) → epoch 2 nhanh hơn rõ; (3) lab 13.3 (<code>02_tf_data_performance_patterns.py</code>) minh họa đúng bài đo này với các pattern parallel map/cache/prefetch.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ pipeline CSV này với các bài còn lại của chương 13?</summary>
+      <div class="soc-a"><strong>13.1 (00)</strong> dạy từng phép (<code>map/filter/shuffle/batch/prefetch</code>) — bài này ghép thành pipeline thật với file I/O. <strong>13.3 (02)</strong> đo hiệu năng các pattern đã dùng ở đây. <strong>13.4–13.5 (03–04)</strong> thay CSV bằng TFRecord binary (<code>tf.train.Example</code>) khi parse là bottleneck. <strong>13.7 (06)</strong> đóng preprocessing vào model (<code>Normalization</code>) thay mean/std hardcode. <strong>13.11 (10)</strong> TFDS tải dataset có sẵn; <strong>13.12 (11)</strong> bài tổng hợp Fashion-MNIST → TFRecord → pipeline hiệu năng cao.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng pattern này vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>ETL hàng ngày</strong>: mỗi ngày thêm <code>part-YYYYMMDD.csv</code> → <code>list_files</code> tự nhận file mới, không sửa code; (2) <strong>Train lại định kỳ</strong>: pipeline + <code>model.save</code> (như <code>csv_pipeline_regressor.keras</code>) thành bước trong pipeline CI/CD; (3) <strong>Phân tầng storage</strong>: train CSV (linh hoạt) → khi scale chuyển TFRecord/GZIP (nhanh) giữ nguyên tầng <code>tf.data</code> phía sau; (4) <strong>Serving</strong>: mean/std từ train phải đi cùng model — lý do 13.7 đưa preprocessing vào trong <code>keras.Model</code>.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng <code>data/csv_demo</code> thật —
+        (1) viết hàm Python đếm dòng mỗi shard, đối chiếu 2,250/375;
+        (2) đổi pattern <code>train/*.csv</code> → <code>train/**/*.csv</code> và
+        <code>cycle_length</code> 1 → 4, so <code>steps/sec</code> của 1 epoch;
+        (3) sửa <code>make_dataset</code> để quên <code>.skip(1)</code> — quan sát lỗi, rồi sửa lại;
+        (4) (khám phá) thêm <code>.cache()</code> sau bước z-score — epoch 2 có nhanh hơn không, RAM tăng bao nhiêu?
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Shard + interleave</strong> — 4 shard/split, <code>cycle_length=4</code> khớp số file, <code>list_files(shuffle=training, seed=42)</code> tái lập được.</li>
+      <li><strong>decode_csv + skip(1)</strong> — <code>record_defaults</code> 9 float32 = 8 feature + 1 target; bỏ header trước khi parse.</li>
+      <li><strong>Z-score chỉ từ train</strong> — mean/std trên 9,000 dòng train, <code>std &lt; 1e-6 → 1.0</code>, dùng <code>tf.constant</code> cho mọi split — tránh leakage.</li>
+      <li><strong>Thứ tự 9 stage</strong> — list_files → interleave → decode → normalize → shuffle (chỉ train) → batch → prefetch; sai thứ tự = bug âm thầm.</li>
+      <li><strong>Feed thẳng model.fit</strong> — MLP 8→64→32→1, Adam(1e-3), MSE; <code>Test metrics:</code> trên 1,500 dòng test, lưu <code>models/csv_pipeline_regressor.keras</code>.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>shard</dt><dd>Một file CSV con trong bộ dữ liệu (bài này: 4 shard × split, part-00..03) — cho phép <code>interleave</code> đọc song song.</dd></div>
+      <div><dt>interleave</dt><dd>Trộn luân phiên nhiều dataset con theo <code>cycle_length</code>; với <code>num_parallel_calls</code> thì đọc song song. Ở đây cycle_length=4 = số shard.</dd></div>
+      <div><dt>TextLineDataset</dt><dd>Dataset streaming từng dòng text của một file — mỗi phần tử là 1 string (1 dòng CSV), kết hợp <code>.skip(1)</code> để bỏ header.</dd></div>
+      <div><dt>decode_csv</dt><dd>Parse 1 dòng CSV thành list tensor theo <code>record_defaults</code> (số cột + dtype + giá trị mặc định nếu ô trống).</dd></div>
+      <div><dt>record_defaults</dt><dd>Danh sách dtype/mặc định cho từng cột — bài này 9 × float32, vừa là schema vừa là fallback khi thiếu giá trị.</dd></div>
+      <div><dt>prefetch(AUTOTUNE)</dt><dd>Chuẩn bị batch kế tiếp song song với step huấn luyện hiện tại (overlap I/O và compute); <code>AUTOTUNE</code> để TF tự cân số batch prefetch.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 13 · Lesson 13.2 — CSV Input Pipeline</span>
+    <span class="mono">12,000 rows · 4 shards/split · 8 features · batch 32 · epochs 5</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab shard explorer: 4 shard CSV + batch strip, split + batch size ══ */
+(() => {
+  const $ = id => document.getElementById(id);
+  const SPLITS = {
+    train: { rows: 9000, shuffle: 2000, det: "false" },
+    valid: { rows: 1500, shuffle: 0, det: "true" },
+    test:  { rows: 1500, shuffle: 0, det: "true" }
+  };
+  const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const fmt = n => n.toLocaleString("en-US");
+
+  function rrect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function draw(splitKey, bs) {
+    const c = $("pipeCanvas"), ctx = c.getContext("2d");
+    const W = c.width, H = c.height;
+    ctx.clearRect(0, 0, W, H);
+    const s = SPLITS[splitKey];
+    const per = s.rows / 4;
+    const batches = Math.ceil(s.rows / bs);
+    const last = (s.rows % bs) || bs;
+    const mutedCol = cssVar("--muted") || "#5d6675";
+    const c0 = cssVar("--c0") || "#1f77b4";
+    const c1 = cssVar("--c1") || "#ff7f0e";
+    const surface = cssVar("--surface") || "#ffffff";
+
+    ctx.fillStyle = mutedCol;
+    ctx.font = "bold 13px system-ui";
+    ctx.textAlign = "left";
+    ctx.fillText("split=" + splitKey + " · " + fmt(s.rows) + " rows · 4 shards · batch=" + bs + " · " + batches + " batches", 20, 26);
+
+    const padX = 24, gap = 12;
+    const boxW = (W - 2 * padX - gap * 3) / 4;
+    const y1 = 44, h1 = 76;
+    for (let i = 0; i < 4; i++) {
+      const x = padX + i * (boxW + gap);
+      ctx.fillStyle = surface;
+      ctx.strokeStyle = c0;
+      ctx.lineWidth = 2;
+      rrect(ctx, x, y1, boxW, h1, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = c0;
+      ctx.font = "bold 12px 'JetBrains Mono', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("part-" + String(i).padStart(2, "0") + ".csv", x + boxW / 2, y1 + 30);
+      ctx.fillStyle = mutedCol;
+      ctx.font = "12px 'JetBrains Mono', monospace";
+      ctx.fillText(fmt(per) + " rows", x + boxW / 2, y1 + 54);
+    }
+
+    ctx.fillStyle = mutedCol;
+    ctx.textAlign = "left";
+    ctx.font = "12px system-ui";
+    ctx.fillText(
+      "interleave(cycle_length=4) → skip(1) → decode_csv → z-score →" +
+      (splitKey === "train" ? " shuffle(2000) →" : "") +
+      " batch → prefetch",
+      padX, y1 + h1 + 26
+    );
+
+    const y2 = y1 + h1 + 44, h2 = 54;
+    const segs = Math.min(batches, 56);
+    const totalW = W - 2 * padX;
+    const segW = totalW / segs;
+    for (let i = 0; i < segs; i++) {
+      ctx.fillStyle = i % 2 ? c1 : c0;
+      ctx.globalAlpha = 0.8;
+      ctx.fillRect(padX + i * segW, y2, Math.max(segW - 2, 1), h2);
+    }
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = mutedCol;
+    ctx.font = "12px 'JetBrains Mono', monospace";
+    ctx.textAlign = "left";
+    ctx.fillText(batches + " batches × " + bs + " rows (batch cuối: " + last + " rows)", padX, y2 + h2 + 22);
+    ctx.fillText("mean/std tính trên train 9,000 rows → áp dụng cho mọi split", padX, y2 + h2 + 44);
+  }
+
+  function update() {
+    const splitKey = $("splitSelect").value;
+    const bs = +$("batchSlider").value;
+    const s = SPLITS[splitKey];
+    const per = s.rows / 4;
+    const batches = Math.ceil(s.rows / bs);
+    const last = (s.rows % bs) || bs;
+    $("splitLabel").textContent = splitKey + " (" + fmt(s.rows) + " rows)";
+    $("batchLabel").textContent = String(bs);
+    $("valRows").textContent = fmt(s.rows) + " / 4";
+    $("valPer").textContent = fmt(per);
+    $("valBatches").textContent = String(batches);
+    $("valLast").textContent = String(last) + " rows";
+    $("valShuffle").textContent = s.shuffle ? fmt(s.shuffle) + " (reshuffle mỗi epoch)" : "— (không shuffle)";
+    $("valDet").textContent = s.det;
+    let msg;
+    if (splitKey === "train") {
+      msg = "Train: 9,000 rows / 4 shard (2,250 mỗi shard), shuffle buffer 2,000 với reshuffle_each_iteration=True, deterministic=False — mỗi epoch thấy thứ tự khác nhau.";
+    } else if (splitKey === "valid") {
+      msg = "Valid: 1,500 rows / 4 shard (375 mỗi shard), không shuffle, deterministic=True — mỗi epoch cùng thứ tự để val_loss so sánh được giữa các epoch.";
+    } else {
+      msg = "Test: 1,500 rows / 4 shard (375 mỗi shard), dùng để in 'Test metrics:' sau khi fit — không shuffle, deterministic=True.";
+    }
+    $("interpret").textContent = msg;
+    draw(splitKey, bs);
+  }
+
+  $("splitSelect").addEventListener("change", update);
+  $("batchSlider").addEventListener("input", update);
+  update();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l132-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l132-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>

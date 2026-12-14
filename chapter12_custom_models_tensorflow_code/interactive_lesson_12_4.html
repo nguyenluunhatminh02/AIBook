@@ -1,0 +1,1657 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>12.04 · Custom Streaming Metrics</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='4' cy='8' r='2' fill='%231f77b4'/><circle cx='8' cy='4' r='2' fill='%23ff7f0e'/><circle cx='12' cy='10' r='2' fill='%232ca02c'/><path d='M3 12 L13 12' stroke='%231f77b4' stroke-width='1.5'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 12.04 về Custom Streaming Metrics: metric trạng thái (stateful), HuberMetric (Huber mean, threshold=1.0), StreamingPrecision (tp/fp tích luỹ, threshold=0.5), update_state/result/reset_state protocol, add_weight accumulator, divide_no_nan, register_keras_serializable, get_config, sample_weight, custom metric Keras TensorFlow, precision streaming 0.8 → 0.5 → 0.0. Hay còn gọi là bài metric tùy biến, bài stateful metric, lesson 12.4.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/9.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab "Streaming precision": select batch mode
+   {b1, b12, reset} → readout tp/fp/precision + viz 8 dự đoán;
+   slider Huber (e, δ) → metric + MSE + regime; bảng trạng thái
+   tp/fp qua các update_state; frame First Principles + Socratic
+   9 tầng (protocol) từ lúc tạo. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+</style>
+</head>
+<body>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 12.04</span>
+    <span class="name">Custom Streaming Metrics</span>
+    <span class="file mono">04_custom_streaming_metrics.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 12 · Custom Models and Training with TensorFlow phần 4</span>
+    <h1>Custom Streaming Metrics</h1>
+    <p class="lead">
+      Metric trong Keras không phải hàm tính một lần — mà là
+      <strong>object có trạng thái</strong>: <code>update_state()</code>
+      tích luỹ qua từng batch, <code>result()</code> đọc kết quả,
+      <code>reset_state()</code> xóa sạch.
+      Bài này viết 2 metric riêng: <strong>Huber mean</strong> và
+      <strong>streaming precision</strong> — precision tích luỹ
+      <span class="mono">0.8 → 0.5</span>, và
+      <span class="mono">0.0</span> sau khi reset.
+    </p>
+    <ul class="chips">
+      <li>update_state / result / reset_state</li>
+      <li>add_weight accumulator</li>
+      <li>HuberMetric (threshold=1.0)</li>
+      <li>StreamingPrecision (threshold=0.5)</li>
+      <li>divide_no_nan</li>
+      <li>register_keras_serializable</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Vì sao metric cần "trạng thái"?</h2>
+    <p class="intro prose">
+      Học theo Chapter 12 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron), phần Custom Metrics — viết metric riêng cho
+      <code>model.compile()</code>.
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> tính điểm trung bình cả lớp khi bài thi về theo từng nhóm — bạn phải "nhớ" tổng điểm và số bài đã chấm cho tới khi hết bài, rồi mới chia; đó chính là <em>state</em> (trạng thái) của metric.</p>
+<p><strong>Bài này học gì:</strong> Tìm hiểu custom stateful/streaming metric — tại sao cần, hoạt động thế nào (update_state/result/reset_state), khi nào dùng, khi nào không.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> viết được metric có trạng thái, giải thích được luồng dữ liệu qua các accumulator, và tự kiểm chứng kết quả bằng cách tính tay.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+metric = thước đo (chỉ số đánh giá mô hình) ·
+state = trạng thái (bộ nhớ tích luỹ) ·
+batch = lô dữ liệu (một phần của dataset) ·
+accumulator = bộ cộng dồn (tổng/đếm chạy).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Streaming/online learning: data đến từng batch, không thể giữ toàn bộ <code>y_true</code>/<code>y_pred</code> trong RAM để tính metric cuối. Precision của bạn còn phụ thuộc ngưỡng riêng (0.5, 0.7…) — metric built-in của Keras không bao gồm công thức đó.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Hiểu protocol <code>Metric</code> → viết được mọi metric tùy biến cho <code>model.compile(metrics=[...])</code>, debug được eval sai (ví dụ metric không reset giữa các epoch), và giải thích được cho team tại sao metric là object chứ không phải hàm.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Gom hết predictions vào list rồi tính bằng NumPy (<code>np.mean</code>, <code>np.sum</code>) — làm sau khi training xong, hoặc log từng batch rồi cộng tay.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Gom list</em> tốn O(n) bộ nhớ, không chạy được trong <code>fit()</code>, không có <code>sample_weight</code>, không reset được giữa các epoch/eval, và không serializable cùng model. <em>Cộng tay</em> dễ sai trọng số, không tái lập được.</span></div>
+    </div>
+
+    <h3 style="margin-top:26px">Protocol Metric — 3 method + bộ nhớ</h3>
+    <div class="fx">
+      <span class="lbl">Mỗi batch: update_state() → khi cần đọc: result() → trước eval mới: reset_state()</span>
+      update_state(y_true, y_pred, sample_weight) &nbsp;·&nbsp;
+      result() &nbsp;·&nbsp; reset_state()
+    </div>
+    <ul class="vars">
+      <li><strong>add_weight()</strong> tạo biến tích luỹ (<code>total</code>, <code>count</code>, <code>tp</code>, <code>fp</code>) — float variable sống qua các batch, không phải Python <code>float</code></li>
+      <li><strong>update_state()</strong> cộng dồn vào accumulator — <code>assign_add</code>, không ghi đè</li>
+      <li><strong>result()</strong> chỉ <em>đọc</em> và trả tensor: <code>total / count</code> hoặc <code>tp / (tp + fp)</code></li>
+      <li><strong>reset_state()</strong> ghi 0 — Keras tự gọi trước mỗi epoch/eval; quên reset = số liệu dính giữa các lượt</li>
+    </ul>
+
+    <h3 style="margin-top:26px">HuberMetric — Huber loss dạng metric</h3>
+    <div class="fx">
+      <span class="lbl">e = y_true − y_pred; quadratic khi |e| &lt; δ, linear khi |e| ≥ δ</span>
+      0.5·e² &nbsp; nếu |e| &lt; δ &nbsp;·&nbsp;
+      δ·|e| − 0.5·δ² &nbsp; nếu |e| ≥ δ
+    </div>
+    <ul class="vars">
+      <li>Bài dùng <code>threshold=1.0</code> (mặc định) — cùng dạng với Huber loss ở <strong>12.02</strong>, nhưng ở đây là <em>metric</em> (đo, không tối ưu)</li>
+      <li><code>total</code> cộng tổng giá trị Huber, <code>count</code> cộng số mẫu (hoặc tổng <code>sample_weight</code>) → <code>result()</code> = Huber mean</li>
+      <li><code>tf.math.divide_no_nan(total, count)</code>: count=0 → trả 0.0 thay vì NaN</li>
+      <li>Huber mean <strong>chịu outlier tốt hơn MSE</strong> — sai số lớn chỉ bị phạt tuyến tính</li>
+    </ul>
+
+    <h3 style="margin-top:26px">StreamingPrecision — precision tích luỹ</h3>
+    <div class="fx">
+      <span class="lbl">Predict positive khi y_pred ≥ threshold (mặc định 0.5)</span>
+      precision = tp / (tp + fp) &nbsp;·&nbsp;
+      tích luỹ qua mọi batch trước khi reset
+    </div>
+    <ul class="vars">
+      <li><code>update_state()</code>: cast <code>y_true → bool</code>, <code>y_pred ≥ 0.5 → bool</code>, rồi cộng <code>tp</code>/<code>fp</code> (có nhân <code>sample_weight</code> nếu có)</li>
+      <li>Trong bài: batch 1 → <span class="mono good">0.8</span> (tp=4, fp=1); batch 2 → tổng tp=4, fp=4 → <span class="mono good">0.5</span>; sau <code>reset_state()</code> → <span class="mono">0.0</span></li>
+      <li>Đây là <em>streaming</em>: mỗi lần <code>result()</code> phản ánh <strong>tất cả batch đã thấy</strong> từ lần reset gần nhất</li>
+      <li>Khác với precision "per-batch" rồi lấy trung bình — tích luỹ tp/fp mới cho đúng định nghĩa precision toàn cục</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> subclass <code>tf.keras.metrics.Metric</code>,
+      nhớ đủ 3 method + <code>add_weight</code>, rồi trang trí bằng
+      <code>@tf.keras.utils.register_keras_serializable</code> +
+      <code>get_config()</code> để model save/load được. Khi viết
+      <code>model.compile(metrics=[StreamingPrecision()])</code>, Keras tự
+      reset giữa các epoch — bạn không cần gọi tay.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Mở thư mục bài học, tạo môi trường ảo rồi chạy script. Script cần
+      TensorFlow (<code>requirements.txt</code>: <code>tensorflow&gt;=2.15</code>,
+      <code>numpy&gt;=1.24</code>). Ba dòng print đầu là deterministic —
+      số liệu trong trang này được tính lại từ đúng logic của script.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter12_custom_models_tensorflow_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python 04_custom_streaming_metrics.py</pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_12_4.html</code><span>Trang bạn đang đọc — lab streaming precision</span></li>
+      <li><code>04_custom_streaming_metrics.py</code><span>Script gốc: HuberMetric + StreamingPrecision</span></li>
+      <li><code>README.md</code><span>Curriculum 12 labs của chương 12</span></li>
+      <li><code>requirements.txt</code><span>tensorflow&gt;=2.15, numpy&gt;=1.24</span></li>
+      <li><code>outputs/</code><span>Thư mục output (lab này không ghi figure)</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">HuberMetric — accumulator + 3 method</h3>
+    <div class="snippet">
+      <header>04_custom_streaming_metrics.py · HuberMetric (trích)</header>
+<pre><span class="tok-k">class</span> <span class="tok-n">HuberMetric</span>(tf.keras.metrics.Metric):
+    <span class="tok-k">def</span> <span class="tok-n">__init__</span>(<span class="tok-k">self</span>, threshold=<span class="tok-n">1.0</span>, name=<span class="tok-s">"huber_metric"</span>, **kwargs):
+        <span class="tok-k">super</span>().__init__(name=name, **kwargs)
+        <span class="tok-k">if</span> threshold &lt;= <span class="tok-n">0</span>: <span class="tok-k">raise</span> ValueError(<span class="tok-s">"threshold must be &gt; 0"</span>)
+        <span class="tok-k">self</span>.threshold = <span class="tok-n">float</span>(threshold)
+        <span class="tok-k">self</span>.total = <span class="tok-k">self</span>.add_weight(name=<span class="tok-s">"total"</span>, initializer=<span class="tok-s">"zeros"</span>)
+        <span class="tok-k">self</span>.count = <span class="tok-k">self</span>.add_weight(name=<span class="tok-s">"count"</span>, initializer=<span class="tok-s">"zeros"</span>)
+
+    <span class="tok-k">def</span> <span class="tok-n">update_state</span>(<span class="tok-k">self</span>, y_true, y_pred, sample_weight=<span class="tok-k">None</span>):
+        error = tf.cast(y_true, <span class="tok-k">self</span>.dtype) - tf.cast(y_pred, <span class="tok-k">self</span>.dtype)
+        abs_error = tf.abs(error)
+        values = tf.where(
+            abs_error &lt; <span class="tok-k">self</span>.threshold,
+            <span class="tok-n">0.5</span> * tf.square(error),
+            <span class="tok-k">self</span>.threshold * abs_error - <span class="tok-n">0.5</span> * <span class="tok-k">self</span>.threshold**<span class="tok-n">2</span>,
+        )
+        <span class="tok-k">if</span> sample_weight <span class="tok-k">is not</span> <span class="tok-k">None</span>:
+            sample_weight = tf.cast(sample_weight, <span class="tok-k">self</span>.dtype)
+            values = values * sample_weight
+            count = tf.reduce_sum(tf.ones_like(values) * sample_weight)
+        <span class="tok-k">else</span>:
+            count = tf.cast(tf.size(values), <span class="tok-k">self</span>.dtype)
+        <span class="tok-k">self</span>.total.assign_add(tf.reduce_sum(values))
+        <span class="tok-k">self</span>.count.assign_add(count)
+
+    <span class="tok-k">def</span> <span class="tok-n">result</span>(<span class="tok-k">self</span>):
+        <span class="tok-k">return</span> tf.math.divide_no_nan(<span class="tok-k">self</span>.total, <span class="tok-k">self</span>.count)
+
+    <span class="tok-k">def</span> <span class="tok-n">reset_state</span>(<span class="tok-k">self</span>):
+        <span class="tok-k">self</span>.total.assign(<span class="tok-n">0.0</span>)
+        <span class="tok-k">self</span>.count.assign(<span class="tok-n">0.0</span>)</pre>
+    </div>
+
+    <h3 style="margin-top:26px">StreamingPrecision — tp/fp tích luỹ</h3>
+    <div class="snippet">
+      <header>04_custom_streaming_metrics.py · StreamingPrecision (trích)</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">update_state</span>(<span class="tok-k">self</span>, y_true, y_pred, sample_weight=<span class="tok-k">None</span>):
+    y_true = tf.cast(y_true, tf.bool)
+    y_pred = tf.cast(y_pred &gt;= <span class="tok-k">self</span>.threshold, tf.bool)
+    tp = tf.cast(tf.logical_and(y_true, y_pred), <span class="tok-k">self</span>.dtype)
+    fp = tf.cast(tf.logical_and(tf.logical_not(y_true), y_pred), <span class="tok-k">self</span>.dtype)
+    <span class="tok-k">if</span> sample_weight <span class="tok-k">is not</span> <span class="tok-k">None</span>:
+        sw = tf.cast(sample_weight, <span class="tok-k">self</span>.dtype)
+        tp *= sw
+        fp *= sw
+    <span class="tok-k">self</span>.tp.assign_add(tf.reduce_sum(tp))
+    <span class="tok-k">self</span>.fp.assign_add(tf.reduce_sum(fp))
+
+<span class="tok-k">def</span> <span class="tok-n">result</span>(<span class="tok-k">self</span>):
+    <span class="tok-k">return</span> tf.math.divide_no_nan(<span class="tok-k">self</span>.tp, <span class="tok-k">self</span>.tp + <span class="tok-k">self</span>.fp)</pre>
+      <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+        Precision = tp/(tp+fp): chỉ đếm những mẫu model <em>predict positive</em>
+        (y_pred ≥ 0.5). False negative không vào mẫu số — đó là định nghĩa
+        precision, khác accuracy.
+      </p>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python 04_custom_streaming_metrics.py · expected output (from script docs)</header>
+<pre>Precision after first batch: 0.8
+Overall streaming precision: 0.5
+After reset: 0.0</pre>
+    </div>
+    <p class="muted" style="font-size:0.85rem;margin-top:8px">
+      Ba dòng trên là output deterministic của <code>main()</code> — tính
+      từ đúng dữ liệu trong script (batch 1: tp=4, fp=1 → 0.8; sau batch 2:
+      tp=4, fp=4 → 0.5; sau <code>reset_state()</code> → divide_no_nan(0,0)
+      = 0.0), đã đối chiếu lại bằng bản cài đặt NumPy độc lập. Phần
+      <code>model.fit()</code> (Sequential 4→12→1, adam, 3 epochs,
+      batch_size=32, validation_split=0.2, data 700×4, seed 4) in
+      loss/precision/recall theo từng epoch — các con số này phụ thuộc
+      phiên bản TensorFlow/seed môi trường nên không hiển thị ở đây để
+      tránh bịa số.
+    </p>
+
+    <figure class="figure" style="margin-top:18px">
+      <div class="snippet" style="margin:0">
+        <header>04_custom_streaming_metrics.py · main() — demo 2 metric (trích)</header>
+<pre><span class="tok-n">metric</span> = StreamingPrecision()
+<span class="tok-n">metric</span>.update_state([<span class="tok-n">0</span>, <span class="tok-n">1</span>, <span class="tok-n">1</span>, <span class="tok-n">1</span>, <span class="tok-n">0</span>, <span class="tok-n">1</span>, <span class="tok-n">0</span>, <span class="tok-n">1</span>], [<span class="tok-n">1</span>, <span class="tok-n">1</span>, <span class="tok-n">0</span>, <span class="tok-n">1</span>, <span class="tok-n">0</span>, <span class="tok-n">1</span>, <span class="tok-n">0</span>, <span class="tok-n">1</span>])
+<span class="tok-k">print</span>(<span class="tok-s">"Precision after first batch:"</span>, <span class="tok-n">float</span>(metric.result().numpy()))   <span class="tok-c"># 0.8</span>
+<span class="tok-n">metric</span>.update_state([<span class="tok-n">0</span>, <span class="tok-n">1</span>, <span class="tok-n">0</span>, <span class="tok-n">0</span>, <span class="tok-n">1</span>, <span class="tok-n">0</span>, <span class="tok-n">1</span>, <span class="tok-n">1</span>], [<span class="tok-n">1</span>, <span class="tok-n">0</span>, <span class="tok-n">1</span>, <span class="tok-n">1</span>, <span class="tok-n">0</span>, <span class="tok-n">0</span>, <span class="tok-n">0</span>, <span class="tok-n">0</span>])
+<span class="tok-k">print</span>(<span class="tok-s">"Overall streaming precision:"</span>, <span class="tok-n">float</span>(metric.result().numpy()))   <span class="tok-c"># 0.5</span>
+<span class="tok-n">metric</span>.reset_state()
+<span class="tok-k">print</span>(<span class="tok-s">"After reset:"</span>, <span class="tok-n">float</span>(metric.result().numpy()))                        <span class="tok-c"># 0.0</span>
+
+<span class="tok-c"># rồi gắn vào model.fit — metric tự update mỗi batch, tự reset mỗi epoch</span>
+<span class="tok-n">model</span>.compile(optimizer=<span class="tok-s">"adam"</span>, loss=<span class="tok-s">"binary_crossentropy"</span>,
+              metrics=[StreamingPrecision(), tf.keras.metrics.Recall()])</pre>
+      </div>
+      <figcaption>
+        Demo trong <code>main()</code>: 2 lần <code>update_state</code>,
+        đọc <code>result</code>, rồi <code>reset_state</code> — cùng
+        protocol mà Keras gọi tự động khi gắn metric vào
+        <code>compile()</code>.
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Streaming precision lab — cho batch "chạy qua" metric</h2>
+    <p class="intro prose">
+      Lab mô phỏng đúng <code>update_state()</code>/<code>result()</code>/
+      <code>reset_state()</code> với 2 batch lấy từ script. Chọn chế độ
+      để xem tp/fp tích luỹ và precision; kéo slider để thử Huber metric
+      (quadratic vs linear). Không có figure trong <code>outputs/</code>
+      — mọi số hiển thị tính trực tiếp từ công thức của script.
+    </p>
+
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để chạy lab — hãy bật JavaScript.</p></noscript>
+        <div id="batchViz" aria-label="8 dự đoán của batch qua metric" style="display:flex;flex-wrap:wrap;gap:10px;justify-content:center;padding:18px 8px"></div>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--success)"></i>TP</span>
+        <span><i class="sw-dot" style="background:var(--danger)"></i>FP</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>FN</span>
+        <span><i class="sw-dot" style="background:var(--muted)"></i>TN</span>
+        <span class="mono" id="canvasNote">y_true / y_pred ≥ 0.5</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="batchSelect">Chế độ streaming</label>
+            <span class="c-value" id="batchLabel">Batch 1 + Batch 2</span>
+          </div>
+          <select id="batchSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="b1">update_state(batch 1) — 1 batch</option>
+            <option value="b12" selected>update_state(batch 1 + 2) — tích luỹ</option>
+            <option value="reset">reset_state() — về 0</option>
+          </select>
+          <p class="ctrl-note">
+            <strong>batch 1</strong>: 8 mẫu, tp=4, fp=1 → precision
+            <span class="mono good">0.8</span>. <strong>batch 1 + 2</strong>:
+            tổng tp=4, fp=4 → <span class="mono good">0.5</span> (batch 2
+            thêm 0 tp, 3 fp). <strong>reset</strong>: tp=fp=0 →
+            divide_no_nan → <span class="mono">0.0</span>.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Trạng thái metric hiện tại</h3>
+          <dl>
+            <dt>tp (true positives)</dt><dd class="good" id="valTp">—</dd>
+            <dt>fp (false positives)</dt><dd id="valFp">—</dd>
+            <dt>Precision (result())</dt><dd class="good" id="valPrec">—</dd>
+            <dt>Mẫu đã update</dt><dd id="valSamples">—</dd>
+          </dl>
+          <p class="desc" id="interpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Bảng trạng thái — tp/fp tích luỹ qua các lần update_state</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Lượt</th><th>Mẫu tích luỹ</th><th>tp</th><th>fp</th><th>Precision = tp/(tp+fp)</th></tr>
+        </thead>
+        <tbody id="batch-tbody">
+          <tr><td colspan="5" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:26px">HuberMetric lab — quadratic hay linear?</h3>
+    <div class="lab" style="margin-top:12px">
+      <div class="lab-plot" style="padding:18px 20px">
+        <div class="slider-row" style="margin-bottom:12px">
+          <label for="errSlider" style="min-width:150px;font-size:0.9rem">|error| e</label>
+          <input type="range" id="errSlider" min="0" max="5" step="0.1" value="0.8">
+          <span class="c-value mono" id="valErr">0.8</span>
+        </div>
+        <div class="slider-row">
+          <label for="thSlider" style="min-width:150px;font-size:0.9rem">threshold δ</label>
+          <input type="range" id="thSlider" min="0.5" max="3" step="0.1" value="1.0">
+          <span class="c-value mono" id="valTh">1.0</span>
+        </div>
+        <div class="metrics">
+          <div class="metric"><b id="valHuber">—</b><span>Huber value</span></div>
+          <div class="metric"><b id="valMse">—</b><span>MSE (e²) để so</span></div>
+          <div class="metric"><b id="valRegime">—</b><span>Regime</span></div>
+        </div>
+      </div>
+      <div class="lab-controls" style="grid-template-columns:1fr">
+        <div class="ctrl" style="border-right:none">
+          <p class="ctrl-note" id="interpretH" style="margin:0">
+            Kéo e qua ngưỡng δ để thấy Huber chuyển từ quadratic
+            (0.5·e²) sang linear (δ·|e| − 0.5·δ²) — giá trị tăng chậm
+            hơn MSE khi outlier lớn. δ mặc định trong script là 1.0.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc lab:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Batch mode</strong>: precision không phải trung bình các batch — tp/fp được <em>cộng dồn</em> rồi mới chia. Batch 2 (tp=0, fp=3) kéo precision 0.8 → 0.5.</li>
+      <li><strong>Reset</strong>: sau <code>reset_state()</code> cả tp và fp = 0, <code>divide_no_nan(0, 0)</code> trả 0.0 — không phải NaN, không phải lỗi chia 0.</li>
+      <li><strong>Huber slider</strong>: khi e &lt; δ, Huber = MSE (đồng nhất quadratic); khi e ≥ δ, Huber tăng tuyến tính trong khi MSE tăng bình phương — đây là lý do Huber "chịu" outlier.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="implementation-note" hidden></section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Custom metric trong pipeline thực tế</h2>
+    <p class="intro prose">
+      Metric có trạng thái là cầu nối giữa metric "tính tay" và
+      <code>model.fit()</code> — chúng chạy trong graph, tích luỹ qua
+      batch, tự reset mỗi epoch.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào viết custom metric</div>
+        <p>Định nghĩa metric không có sẵn (precision theo ngưỡng riêng, Huber mean, F-beta, business metric nội bộ). Data đến streaming/online, không thể giữ toàn bộ pred trong RAM. Cần metric khớp chính xác business rule để báo cáo train/val cùng công thức.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Nguyên tắc thiết kế</div>
+        <p>(1) Chỉ dùng <code>add_weight</code> cho state — không Python float; (2) <code>update_state</code> phải commutative/associative (kết quả không phụ thứ tự batch); (3) <code>result</code> không mutate state; (4) <code>reset_state</code> đưa mọi weight về 0; (5) luôn nhân <code>sample_weight</code> nếu có.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
+        <p>(1) <code>divide_no_nan</code> cho mọi phép chia; (2) <code>register_keras_serializable</code> + <code>get_config()</code> để save/load; (3) validate tham số trong <code>__init__</code> (script raise khi threshold ≤ 0); (4) cast dtype thống nhất trước khi tính; (5) test metric với <code>update → result → reset → result</code> trước khi gắn vào <code>fit()</code>.</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Quên reset_state</strong> → số liệu dính giữa các epoch/eval, precision "đẹp bất thường";
+          (2) <strong>Dùng Python float/list thay vì add_weight</strong> → state không phải variable, không sync trong graph;
+          (3) <strong>Chia 0/0</strong> → NaN lan sang loss curve, dùng <code>divide_no_nan</code>;
+          (4) <strong>Quên sample_weight</strong> → metric lệch khi data được reweight;
+          (5) <strong>Không get_config/register</strong> → <code>model.save()</code> rồi load lại lỗi unknown metric;
+          (6) <strong>Lấy trung bình precision từng batch</strong> thay vì tích luỹ tp/fp → sai định nghĩa.
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với anh em chương 12</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>12.02 (Custom Huber Loss)</strong>: cùng công thức Huber nhưng là <em>loss</em> (gradient đi vào training); bài này là <em>metric</em> (chỉ đo).
+          <strong>12.03</strong>: activation/initializer/regularizer/constraint — cũng subclass + get_config nhưng không có state tích luỹ.
+          <strong>12.06–12.07</strong>: custom model &amp; training loop — metric được gọi <code>update_state</code> tay trong loop.
+          <strong>12.10</strong>: Fashion MNIST loop dùng metric stateful cho train/val.
+          Built-in Keras: <code>Mean</code>, <code>Precision</code>, <code>Recall</code> — viết lại khi cần threshold/công thức riêng.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và cài requirements (venv + pip install tensorflow)</label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy 04_custom_streaming_metrics.py — verify 3 dòng precision 0.8 / 0.5 / 0.0</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Đọc code HuberMetric — chỉ ra total/count và chỗ divide_no_nan</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Đọc code StreamingPrecision — giải thích tp/fp tích luỹ qua 2 batch</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Mở Interactive HTML — đổi batch mode + kéo Huber slider (quadratic → linear)</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Một custom metric phải gồm method nào? State nằm ở đâu?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>Bộ ba method</strong>: <code>update_state(y_true, y_pred, sample_weight)</code> (cập nhật), <code>result()</code> (đọc kết quả), <code>reset_state()</code> (xóa). <strong>State nằm ở các weight</strong> tạo bởi <code>add_weight()</code> (vd <code>total</code>, <code>count</code>, <code>tp</code>, <code>fp</code>) — chúng là TF variable, sống qua các batch và được Keras reset tự động trước mỗi epoch/eval. Python float thường không dùng vì không phải variable.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Precision sau batch 1 = 0.8 — tính thế nào? Sau cả 2 batch vì sao lại là 0.5?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        <strong>Batch 1</strong> y_true=[0,1,1,1,0,1,0,1], y_pred=[1,1,0,1,0,1,0,1] → tp = mẫu cả hai cùng positive = 4; fp = y_true=0 nhưng y_pred=1 → chỉ mẫu đầu = 1 → precision = 4/(4+1) = <strong>0.8</strong>. <strong>Batch 2</strong> thêm tp=0, fp=3 (3 mẫu y_true=0 bị predict 1) → tích luỹ tp=4, fp=4 → 4/(4+4) = <strong>0.5</strong>. Điểm mấu chốt: tích luỹ tp/fp rồi chia, KHÔNG lấy trung bình (0.8+0.0)/2.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Sau reset_state(), result() trả 0.0 — vì sao không phải NaN hay lỗi chia 0?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <code>reset_state()</code> ghi tp=fp=0. <code>result()</code> dùng <code>tf.math.divide_no_nan(tp, tp+fp)</code> — phép chia với mẫu số 0 trả về <strong>0.0</strong> thay vì NaN. Đây là chủ đích: metric "chưa có dữ liệu" hiển thị 0 thay vì NaN làm hỏng log/curve. HuberMetric cũng vậy: <code>divide_no_nan(total, count)</code> khi count=0.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> HuberMetric khác MSE ở đâu? Vì sao nói nó "chịu outlier"?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        Với sai số e và ngưỡng δ (mặc định 1.0): khi <code>|e| &lt; δ</code> → <strong>0.5·e²</strong> (giống MSE, quadratic); khi <strong>|e| ≥ δ</strong> → <strong>δ·|e| − 0.5·δ²</strong> (tuyến tính). MSE trừng phạt outlier theo bình phương (e=10 → 100), Huber chỉ tuyến tính (δ=1 → 10 − 0.5 = 9.5) — một điểm sai cực lớn không chi phối cả metric. Ở bài 12.02 cùng công thức này là <em>loss</em>; ở đây là <em>metric</em> đo hiệu năng.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> Vì sao phải nhân sample_weight vào values/tp/fp thay vì chỉ cộng thô?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <code>sample_weight</code> cho biết mỗi mẫu quan trọng bao nhiêu (reweighting, masked loss, class weight). Nếu bỏ qua, metric sẽ "đếm đều" mọi mẫu — precision/mean sai lệch so với số liệu training thực tế. Trong code: Huber nhân <code>values × sample_weight</code> và đếm <code>sum(weight)</code> làm mẫu số; StreamingPrecision nhân <code>tp/fp × sample_weight</code> trước khi <code>assign_add</code>. Cast về <code>self.dtype</code> trước khi nhân để dtype thống nhất.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Vì sao cần register_keras_serializable + get_config()? Không có thì sao?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <code>get_config()</code> trả dict tham số (vd <code>{"threshold": 1.0}</code>) để Keras tái tạo object khi load; <code>@register_keras_serializable(package="Chapter12")</code> đăng ký tên class với Keras. Không có chúng → <code>model.save()</code> có thể vẫn chạy nhưng <code>tf.keras.models.load_model()</code> báo lỗi không biết <code>HuberMetric</code>/<code>StreamingPrecision</code> là gì (phải truyền <code>custom_objects</code> thủ công). Đây là pattern chung của mọi custom component trong chương 12.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao metric phải là object có trạng thái thay vì hàm thuần?</summary>
+      <div class="soc-a">Vì <strong>streaming/online</strong>: mỗi lần <code>result()</code> được gọi giữa chừng training, nó phải phản ánh <em>tất cả</em> batch đã thấy — nghĩa là phải "nhớ" tổng/đếm chạy. Hàm thuần <code>f(y_true, y_pred)</code> chỉ thấy batch hiện tại. Trạng thái nằm trong <code>add_weight</code> variables nên sống được qua graph tracing, sync được, và Keras tự <code>reset_state()</code> trước mỗi epoch — tách bạch ranh giới giữa các lượt eval. <strong>Tự kiểm chứng:</strong> gọi <code>result()</code> 2 lần giữa 2 batch, giá trị khác nhau — bằng chứng state đang tích luỹ.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của update_state/result/reset_state là gì?</summary>
+      <div class="soc-a">Một <strong>finite state machine</strong>: <code>update_state</code> = transition (cộng dồn vào accumulator qua <code>assign_add</code>), <code>result</code> = observation (đọc state, chia, KHÔNG mutate), <code>reset_state</code> = clear (assign 0). Contract: result phải pure (gọi bao nhiêu lần cũng cùng giá trị), reset phải complete (mọi weight về 0). Precision là hàm của tp/fp; Huber mean là hàm của total/count — state tối giản cho mỗi metric.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify custom metric đúng?</summary>
+      <div class="soc-a">(1) <strong>Calc tay</strong>: như bài — batch 1 cho 0.8 (tp=4, fp=1), tích luỹ 2 batch cho 0.5; (2) <strong>So built-in</strong>: <code>StreamingPrecision(threshold=0.5)</code> phải khớp <code>tf.keras.metrics.Precision()</code> trên cùng data; (3) <strong>Protocol test</strong>: update → result → update → result → reset → result(=0.0) → update lại; (4) <strong>sample_weight test</strong>: weight=0 cho mẫu đó không được ảnh hưởng kết quả.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu quên reset_state thì chuyện gì xảy ra?</summary>
+      <div class="soc-a">State <strong>dính giữa các epoch/eval</strong>: validation precision bị cộng dồn vào train precision, số liệu "đẹp nhưng sai", curve mất ý nghĩa. Keras tự reset khi bạn dùng <code>compile(metrics=[...])</code> + <code>fit()</code>; nhưng khi dùng metric <strong>tay trong custom training loop</strong> (bài 12.07, 12.10), bạn phải tự gọi <code>metric.reset_state()</code> ở đầu epoch — đây là bug kinh điển của manual loop. Test phát hiện: epoch 2 precision ≈ epoch 1 dù dữ liệu đổi.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Tích luỹ tp/fp vs trung bình precision từng batch — đánh đổi gì?</summary>
+      <div class="soc-a"><strong>Tích luỹ (đúng)</strong>: precision toàn cục = tổng tp / tổng tp+fp — cùng định nghĩa với sklearn, batch lớn/small không lệch trọng số. <strong>Trung bình per-batch (sai)</strong>: mỗi batch có trọng số bằng nhau dù size khác — batch 1 mẫu "kéo" bằng batch 1000 mẫu, và batch không có predicted-positive (tp+fp=0) sẽ NaN hoặc bị skip. Đánh đổi: tích luỹ cần state nhiều hơn (2 biến thay vì 1 list) — nhưng đó chính là việc <code>add_weight</code> giải quyết.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Custom metric có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) <strong>Không commutative</strong> — state phụ thuộc thứ tự batch (vd dùng running mean sai công thức); (2) <strong>dtype mismatch</strong> — int y_true trừ float y_pred không cast → lỗi graph; (3) <strong>NaN lan truyền</strong> — quên divide_no_nan; (4) <strong>Không serializable</strong> — save/load model lỗi; (5) <strong>Sample weight bị bỏ</strong> — lệch với training loss; (6) <strong>State ngoài add_weight</strong> — Python attribute không sync, tracing graph thấy giá trị cũ.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết metric đang chạy đúng trong fit()?</summary>
+      <div class="soc-a">(1) Log <code>metric.result().numpy()</code> giữa epoch — phải thay đổi sau mỗi batch; (2) So với tính tay trên đúng tập val bằng sklearn (<code>precision_score</code>) — phải khớp tới sai số máy; (3) Kiểm tra epoch bắt đầu: state đã về 0 (gọi <code>reset_state()</code> thủ công rồi <code>result()</code> = 0.0); (4) Thử edge case: val không có predicted-positive → precision 0.0 chứ không NaN; (5) Save/load model rồi eval lại — kết quả giống nhau nghĩa là config serialize đúng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ metric này với các bài còn lại của chương 12?</summary>
+      <div class="soc-a"><strong>12.02</strong> viết Huber <em>loss</em> (công thức 0.5e²/δ|e|−0.5δ² y hệt) — 12.04 viết Huber <em>metric</em>: cùng formula, khác vai trò (gradient vs đo). <strong>12.03</strong> cùng pattern subclass + get_config nhưng stateless. <strong>12.06</strong> subclass Model có auxiliary loss; <strong>12.07</strong> custom training loop gọi <code>update_state</code>/<code>reset_state</code> tay cho metrics. <strong>12.10</strong> Fashion MNIST loop dùng metric stateful cho train/test. <strong>00–01</strong> là nền: tensor/variable/GradientTape mà <code>add_weight</code>, <code>assign_add</code> dựa trên.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng streaming metric vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Online learning</strong>: precision/recall tích luỹ theo giờ/ngày trên data thật, không cần lưu log pred; (2) <strong>Business metric</strong>: tỷ lệ hoàn tiền, fraud score theo ngưỡng riêng — viết 1 metric, gắn vào mọi run; (3) <strong>Streaming pipelines</strong> (Kafka/TFX): metric state serialize cùng checkpoint để resume; (4) <strong>Multi-tenant eval</strong>: sample_weight theo customer để metric khớp trọng số billing. <strong>Trong production</strong>: đăng ký serializable, version threshold trong get_config, và alert khi precision tích luỹ rơi dưới ngưỡng.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> trên <code>04_custom_streaming_metrics.py</code>
+        — (1) thêm <code>sample_weight=[1,1,1,1,1,0,0,0]</code> vào batch 1,
+        tính tay precision mới (chỉ 5 mẫu đầu được đếm) và đối chiếu với
+        metric; (2) đổi <code>StreamingPrecision(threshold=0.7)</code>,
+        dự đoán tp/fp trước khi chạy, rồi xác minh; (3) viết
+        <code>StreamingRecall</code> tương tự (tp/(tp+fn)) và so với
+        <code>tf.keras.metrics.Recall()</code>; (4) save model có custom
+        metric, load lại bằng <code>custom_objects</code> hoặc
+        register, eval 2 lần — kết quả phải trùng.
+      </p>
+    </div>
+
+    <h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Metric = state machine</strong> — <code>update_state</code> tích luỹ, <code>result</code> đọc, <code>reset_state</code> xóa; state nằm ở <code>add_weight</code> variables.</li>
+      <li><strong>Streaming precision tích luỹ tp/fp</strong> — batch 1: 0.8 (tp=4, fp=1); cả 2 batch: 0.5 (tp=4, fp=4); không lấy trung bình per-batch.</li>
+      <li><strong>divide_no_nan</strong> — sau reset, tp=fp=0 → result = 0.0 chứ không NaN; cùng pattern ở HuberMetric (total/count).</li>
+      <li><strong>Huber metric</strong> — quadratic dưới δ (mặc định 1.0), linear trên δ: robust với outlier, cùng công thức với Huber loss ở 12.02.</li>
+      <li><strong>Serialization bắt buộc</strong> — <code>register_keras_serializable</code> + <code>get_config()</code> để model save/load được với metric tùy biến.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>update_state</dt><dd>Method nhận batch (y_true, y_pred, sample_weight) và cộng dồn vào accumulator qua <code>assign_add</code>; gọi mỗi batch trong fit().</dd></div>
+      <div><dt>result</dt><dd>Method trả giá trị metric hiện tại (tensor), không mutate state — ví dụ <code>total/count</code>, <code>tp/(tp+fp)</code>.</dd></div>
+      <div><dt>reset_state</dt><dd>Method đưa mọi weight về 0; Keras tự gọi trước mỗi epoch/eval — bug kinh điển là quên gọi trong custom training loop.</dd></div>
+      <div><dt>add_weight</dt><dd>API tạo TF variable tích luỹ (initializer="zeros") — bộ nhớ của metric, sống qua các batch và sync trong graph.</dd></div>
+      <div><dt>streaming metric</dt><dd>Metric trạng thái (stateful): kết quả = hàm của mọi dữ liệu đã thấy từ lần reset gần nhất; phù hợp data lớn/online không giữ được trong RAM.</dd></div>
+      <div><dt>divide_no_nan</dt><dd><code>tf.math.divide_no_nan(a, b)</code>: chia bình thường, nhưng b=0 trả về 0.0 thay vì NaN — chống NaN lan sang log/curve.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 12 · Lesson 12.04 — Custom Streaming Metrics</span>
+    <span class="mono">precision 0.8 → 0.5 → 0.0 · Huber δ=1.0 · tp/fp accumulator</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Lab streaming precision: batch mode + Huber sliders ══ */
+(() => {
+  const $ = id => document.getElementById(id);
+
+  /* ── Dữ liệu 2 batch — lấy đúng từ 04_custom_streaming_metrics.py ── */
+  const B1 = { yt: [0,1,1,1,0,1,0,1], yp: [1,1,0,1,0,1,0,1] };
+  const B2 = { yt: [0,1,0,0,1,0,1,1], yp: [1,0,1,1,0,0,0,0] };
+
+  function outcome(yt, yp) {
+    if (yt === 1 && yp === 1) return "tp";
+    if (yt === 0 && yp === 1) return "fp";
+    if (yt === 1 && yp === 0) return "fn";
+    return "tn";
+  }
+  function countBatch(b) {
+    let tp = 0, fp = 0;
+    for (let i = 0; i < b.yt.length; i++) {
+      const o = outcome(b.yt[i], b.yp[i]);
+      if (o === "tp") tp++;
+      else if (o === "fp") fp++;
+    }
+    return { tp, fp, n: b.yt.length };
+  }
+  const C1 = countBatch(B1), C2 = countBatch(B2);
+
+  /* ── Viz 8 ô dự đoán của batch hiện hành ── */
+  const COL = { tp: "var(--success)", fp: "var(--danger)", fn: "var(--c1)", tn: "var(--muted)" };
+  function drawViz(mode) {
+    const box = $("batchViz");
+    box.innerHTML = "";
+    const batches = mode === "b1" ? [B1] : mode === "b12" ? [B1, B2] : [];
+    if (!batches.length) {
+      const p = document.createElement("p");
+      p.className = "muted";
+      p.style.cssText = "margin:12px auto;text-align:center;font-size:0.9rem";
+      p.textContent = "reset_state() đã gọi — tp = fp = 0, result() = 0.0 (divide_no_nan).";
+      box.appendChild(p);
+      return;
+    }
+    let idx = 0;
+    batches.forEach((b, bi) => {
+      for (let i = 0; i < b.yt.length; i++) {
+        const o = outcome(b.yt[i], b.yp[i]);
+        const cell = document.createElement("div");
+        cell.style.cssText =
+          "width:78px;padding:7px 6px;border-radius:10px;text-align:center;" +
+          "border:2px solid " + COL[o] + ";background:var(--surface);" +
+          "font-family:'JetBrains Mono',monospace;font-size:0.72rem;line-height:1.5";
+        cell.innerHTML =
+          "<div style='color:var(--muted)'>#" + (++idx) + (batches.length > 1 ? "·B" + (bi + 1) : "") + "</div>" +
+          "<div>y=" + b.yt[i] + " ŷ=" + b.yp[i] + "</div>" +
+          "<div style='font-weight:700;color:" + COL[o] + "'>" + o.toUpperCase() + "</div>";
+        box.appendChild(cell);
+      }
+    });
+  }
+
+  /* ── Bảng trạng thái tích luỹ ── */
+  function renderTable(mode) {
+    const tb = $("batch-tbody");
+    tb.innerHTML = "";
+    const rows = [];
+    if (mode === "b1" || mode === "b12") {
+      let tp = 0, fp = 0, n = 0;
+      tp += C1.tp; fp += C1.fp; n += C1.n;
+      rows.push(["update_state(batch 1)", n, tp, fp]);
+      if (mode === "b12") {
+        tp += C2.tp; fp += C2.fp; n += C2.n;
+        rows.push(["update_state(batch 2)", n, tp, fp]);
+      }
+    } else {
+      rows.push(["reset_state()", 0, 0, 0]);
+    }
+    rows.forEach(r => {
+      const prec = r[3] === 0 && r[2] === 0 ? 0.0 : r[2] / (r[2] + r[3]);
+      const tr = document.createElement("tr");
+      const hi = r[0].startsWith("reset") ? "" : (prec >= 0.8 ? "<span class='good'>"
+        : prec < 0.6 ? "<span class='warn'>" : "<span>");
+      tr.innerHTML =
+        "<td class='mono'>" + r[0] + "</td>" +
+        "<td class='num'>" + r[1] + "</td>" +
+        "<td class='num'>" + r[2] + "</td>" +
+        "<td class='num'>" + r[3] + "</td>" +
+        "<td class='num'>" + hi + prec.toFixed(4) + "</span></td>";
+      tb.appendChild(tr);
+    });
+  }
+
+  /* ── Cập nhật readout theo batch mode ── */
+  function updateBatch() {
+    const mode = $("batchSelect").value;
+    $("batchLabel").textContent =
+      mode === "b1" ? "Batch 1 (1 batch)"
+      : mode === "b12" ? "Batch 1 + Batch 2 (tích luỹ)"
+      : "Sau reset_state()";
+    let tp = 0, fp = 0, n = 0, msg;
+    if (mode === "b1") {
+      tp = C1.tp; fp = C1.fp; n = C1.n;
+      msg = "Một lần update_state(batch 1): tp=4, fp=1 → precision = 4/5 = 0.8. Batch có 8 mẫu, 4 dự đoán positive đúng.";
+    } else if (mode === "b12") {
+      tp = C1.tp + C2.tp; fp = C1.fp + C2.fp; n = C1.n + C2.n;
+      msg = "Tích luỹ 2 batch: tp=4+0=4, fp=1+3=4 → precision = 4/8 = 0.5. Batch 2 thêm 3 fp, 0 tp — kéo precision xuống.";
+    } else {
+      msg = "reset_state() ghi tp=fp=0. result() = divide_no_nan(0, 0) = 0.0 — không NaN, không lỗi chia 0.";
+    }
+    $("valTp").textContent = tp;
+    $("valFp").textContent = fp;
+    $("valPrec").textContent = (tp + fp) === 0 ? "0.0000" : (tp / (tp + fp)).toFixed(4);
+    $("valSamples").textContent = n;
+    $("interpret").textContent = msg;
+    drawViz(mode);
+    renderTable(mode);
+  }
+
+  /* ── Huber metric lab ── */
+  function updateHuber() {
+    const e = parseFloat($("errSlider").value);
+    const d = parseFloat($("thSlider").value);
+    const huber = e < d ? 0.5 * e * e : d * e - 0.5 * d * d;
+    const mse = e * e;
+    $("valErr").textContent = e.toFixed(1);
+    $("valTh").textContent = d.toFixed(1);
+    $("valHuber").textContent = huber.toFixed(4);
+    $("valMse").textContent = mse.toFixed(4);
+    $("valRegime").textContent = e < d ? "quadratic" : "linear";
+    $("interpretH").textContent =
+      e < d
+        ? "e = " + e.toFixed(1) + " < δ = " + d.toFixed(1) + " → Huber = 0.5·e² = " + huber.toFixed(4) + " — trùng MSE, phạt bình phương (như Loss ở 12.02 nhưng ở đây là metric)."
+        : "e = " + e.toFixed(1) + " ≥ δ = " + d.toFixed(1) + " → Huber = δ·|e| − 0.5·δ² = " + huber.toFixed(4) + " — phạt tuyến tính; MSE đã là " + mse.toFixed(4) + " (lớn hơn nhiều vì outlier).";
+  }
+
+  $("batchSelect").addEventListener("change", updateBatch);
+  $("errSlider").addEventListener("input", updateHuber);
+  $("thSlider").addEventListener("input", updateHuber);
+  updateBatch();
+  updateHuber();
+})();
+
+/* ── Hiện/ẩn đáp án 6 câu ── */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ── Nút Copy ── */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ── Tiến độ (lưu localStorage "l124-progress") ── */
+function $(id) { return document.getElementById(id); }
+const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+function updateProgress() {
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l124-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem("l124-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+boxes.forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
+
+</body>
+</html>

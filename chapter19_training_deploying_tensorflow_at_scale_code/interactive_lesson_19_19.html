@@ -1,0 +1,1948 @@
+<meta charset="utf-8">
+<title>Parallelism Concepts Demo — Data-parallel &amp; Pipeline</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='1' y='3' width='4' height='10' fill='%231f77b4'/><rect x='6' y='6' width='4' height='7' fill='%23ff7f0e'/><rect x='11' y='2' width='4' height='11' fill='%232ca02c'/></svg>">
+<meta name="claude:search" content="Trang tương tác Lesson 19.19 về Parallelism concepts demo: mô phỏng NumPy data-parallel gradient averaging, AllReduce-style mean, replica gradients, pipeline stages, fill-and-drain simulation, makespan 29.0, bottleneck stage chậm nhất, throughput steady-state, so sánh mean và sum gradient, Gantt pipeline, bài distributed training chương 19 TensorFlow at scale. Hay còn gọi là bài song song hóa khái niệm, bài gradient averaging, lesson 19.19.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* ── Design plan ─────────────────────────────────────────────
+   Kế thừa token bài 5.x/8.x + Tutor Protocol CSS. Layout: 5
+   khối Theory → Implementation → Experiment → Engineering →
+   Assessment. Lab 19.19 "Parallelism concepts": Lab A select
+   {N replica 2/3/4} × {mean/sum} → bar chart gradient + bảng
+   vector + readout ‖g‖; Lab B 3 slider stage duration + slider
+   batches → Gantt fill-and-drain + bảng completion times +
+   makespan/throughput/bottleneck; bảng đối chứng 4 preset đã
+   verify bằng pipeline_timing_demo(). Frame First Principles +
+   Socratic 9 tầng (protocol) từ lúc tạo. Progress key
+   "l1919-progress". */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f6;
+  --fg: #151922;
+  --muted: #5d6675;
+  --line: #dfe4ec;
+  --c0: #1f77b4;
+  --c1: #ff7f0e;
+  --c0-ink: #17608f;
+  --c1-ink: #b35400;
+  --sv: #101318;
+  --danger: #d62728;
+  --danger-ink: #b02222;
+  --success: #24734d;
+  --accent: #1f77b4;
+  --grid: rgba(31, 119, 180, 0.08);
+  --shadow: 0 1px 2px rgba(16, 19, 24, 0.05), 0 10px 28px rgba(16, 19, 24, 0.07);
+  --term-bg: #12151c;
+  --term-fg: #dce1ea;
+  --term-muted: #7d8797;
+  --focus: #1f77b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1218;
+    --surface: #171b23;
+    --surface-2: #1e232d;
+    --fg: #e8ebf1;
+    --muted: #99a2b1;
+    --line: #2a3140;
+    --c0: #56a0dd;
+    --c1: #ffa15c;
+    --c0-ink: #56a0dd;
+    --c1-ink: #ffa15c;
+    --sv: #f4f6fa;
+    --danger: #ff6b6b;
+    --danger-ink: #ff8080;
+    --success: #5fce96;
+    --accent: #56a0dd;
+    --grid: rgba(86, 160, 221, 0.10);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+    --focus: #56a0dd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1218;
+  --surface: #171b23;
+  --surface-2: #1e232d;
+  --fg: #e8ebf1;
+  --muted: #99a2b1;
+  --line: #2a3140;
+  --c0: #56a0dd;
+  --c1: #ffa15c;
+  --c0-ink: #56a0dd;
+  --c1-ink: #ffa15c;
+  --sv: #f4f6fa;
+  --danger: #ff6b6b;
+  --danger-ink: #ff8080;
+  --success: #5fce96;
+  --accent: #56a0dd;
+  --grid: rgba(86, 160, 221, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
+  --focus: #56a0dd;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+h1, h2, h3, .display {
+  font-family: "Space Grotesk", "Be Vietnam Pro", system-ui, sans-serif;
+  text-wrap: balance;
+  line-height: 1.18;
+  margin: 0;
+}
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; }
+
+.band { width: 100%; }
+.wrap {
+  max-width: 62rem;
+  margin-inline: auto;
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+}
+.prose { max-width: 42rem; }
+.mono, .readout, code, pre, kbd, .fx {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.muted { color: var(--muted); }
+
+/* ── Header ── */
+.topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+.topbar .wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.topbar .tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.topbar .name {
+  font-family: "Space Grotesk", "Be Vietnam Pro", sans-serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.topbar .file {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ── Hero ── */
+.hero {
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.hero .wrap { padding-block: clamp(2.5rem, 6vw, 4rem); }
+.hero h1 {
+  font-size: clamp(2.1rem, 5.5vw, 3.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-block: 10px 14px;
+}
+.hero .lead {
+  font-size: clamp(1rem, 2vw, 1.12rem);
+  max-width: 40rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  box-shadow: var(--shadow);
+}
+
+/* ── Sections ── */
+.section .wrap { padding-block: clamp(2.4rem, 5vw, 3.8rem); }
+.section + .section .wrap { border-top: 1px solid var(--line); }
+.section h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 700;
+  margin-block: 8px 10px;
+}
+.section h3 { font-size: 1.1rem; font-weight: 700; margin-block: 4px 8px; }
+.section .intro { color: var(--muted); margin-bottom: 1.6rem; }
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.block-no {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ── Cards ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cards.two { grid-template-columns: repeat(2, 1fr); }
+.cards li, .card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.cards .k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 6px;
+}
+.cards p { font-size: 0.92rem; color: var(--muted); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* ── Formula boxes ── */
+.fx {
+  display: block;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  overflow-x: auto;
+  white-space: nowrap;
+  margin-top: 10px;
+}
+.fx .lbl { color: var(--muted); font-size: 0.75rem; display: block; margin-bottom: 4px; white-space: normal; }
+.fx b { color: var(--accent); font-weight: 600; }
+.vars { margin: 10px 0 0; padding-left: 1.2rem; font-size: 0.9rem; color: var(--muted); }
+.vars li { margin-bottom: 2px; }
+.vars code { font-size: 0.85em; }
+
+/* ── Definition ── */
+.defn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 14px;
+  font-size: 0.95rem;
+}
+
+/* ── Tables ── */
+.tbl-wrap { overflow-x: auto; margin-top: 14px; }
+table.preds {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 380px;
+  font-size: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.preds th, table.preds td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+table.preds th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+table.preds tr:last-child td { border-bottom: none; }
+table.preds td.num, table.preds td.mono {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+table.preds td .good { color: var(--success); font-weight: 600; }
+
+/* ── Code snippets ── */
+.snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.snippet header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.snippet pre { margin: 0; padding: 13px 14px; font-size: 0.8rem; line-height: 1.65; }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-k { color: var(--c0-ink); font-weight: 600; }
+.tok-s { color: var(--c1-ink); }
+.tok-n { color: var(--c0-ink); }
+
+/* ── Terminal ── */
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 12px;
+  overflow-x: auto;
+  box-shadow: var(--shadow);
+  margin-top: 14px;
+}
+.terminal header {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  color: var(--term-muted);
+  padding: 9px 16px;
+  border-bottom: 1px solid #262c37;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.terminal header .dots { display: inline-flex; gap: 5px; }
+.terminal header .dots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #3a4150; display: inline-block;
+}
+.terminal pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--term-fg);
+}
+.terminal .dim { color: var(--term-muted); }
+
+/* ── Figures ── */
+.figure {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-top: 16px;
+  min-width: 0;
+}
+.figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.figure figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 10px; text-align: center; }
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.grid2 > * { min-width: 0; }
+
+/* ── Metric tiles ── */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.metric b {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.metric span { font-size: 0.8rem; color: var(--muted); }
+
+/* ── Lab: slider + scatter + variance bars ── */
+.lab {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.lab-plot { position: relative; background: var(--surface); padding: 12px; }
+.lab-plot canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.js-error {
+  margin: 0 0 10px;
+  padding: 10px 16px;
+  background: var(--surface-2);
+  color: var(--danger-ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { flex: none; display: inline-block; }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; }
+.sw-dot.b { background: var(--c0); }
+.sw-line { width: 18px; height: 0; border-top: 3px solid var(--c0); }
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  border-top: 1px solid var(--line);
+}
+.lab-controls > div { min-width: 0; padding: 18px 20px; }
+.lab-controls .ctrl { border-right: 1px solid var(--line); }
+.ctrl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ctrl-head label { font-weight: 600; font-size: 0.92rem; }
+.c-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.slider-row { display: flex; align-items: center; gap: 14px; }
+.slider-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  height: 26px;
+}
+.ctrl-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 14px;
+  line-height: 1.55;
+}
+
+/* variance bars */
+.varbars { margin-top: 14px; display: grid; gap: 8px; }
+.varrow {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 4.6rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.varrow b { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; }
+.varrow .track {
+  height: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.varrow .track i {
+  display: block;
+  height: 100%;
+  background: var(--c0);
+  border-radius: 999px;
+}
+.varrow .track.dim i { background: var(--c1); }
+.varrow span { text-align: right; font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+
+.readout h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 16px;
+  font-size: 0.84rem;
+}
+.readout dt { color: var(--muted); }
+.readout dd {
+  margin: 0;
+  text-align: right;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.readout dd.good { color: var(--success); }
+.readout dd.warn { color: var(--c1-ink); }
+.readout .desc {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* ── Copy button ── */
+.copy-btn {
+  margin-left: auto;
+  flex: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.terminal .copy-btn { background: transparent; border-color: #3a4150; color: var(--term-muted); }
+.terminal .copy-btn:hover { color: var(--term-fg); border-color: var(--term-muted); }
+
+/* ── Files list ── */
+.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+.files code { display: block; font-size: 0.78rem; color: var(--accent); word-break: break-all; margin-bottom: 4px; }
+.files span { color: var(--muted); font-size: 0.8rem; }
+
+/* ── Assessment ── */
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.progress-head .plabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pcount {
+  font-family: "Space Grotesk", sans-serif;
+  font-weight: 700;
+  font-size: 1.4rem;
+  color: var(--accent);
+}
+.pbar {
+  flex: 1;
+  min-width: 140px;
+  height: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.tasklist { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tasklist li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+}
+.tasklist input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin-top: 4px;
+  flex: none;
+}
+.tasklist label { cursor: pointer; min-width: 0; }
+.tasklist li:has(input:checked) { background: var(--surface-2); }
+.tasklist li:has(input:checked) label { color: var(--muted); text-decoration: line-through; }
+.qbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 14px;
+}
+.qbox .q { font-size: 0.98rem; margin-bottom: 10px; }
+.reveal-btn {
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.reveal-btn:hover { background: var(--accent); color: var(--surface); }
+.answer {
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.answer[hidden] { display: none; }
+
+/* ── Takeaways / glossary ── */
+.takeaways {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.takeaways li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 13px 16px;
+  font-size: 0.92rem;
+  min-width: 0;
+}
+.glossary {
+  margin-top: 26px;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.glossary div {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--line);
+}
+.glossary div:last-child { border-bottom: none; }
+.glossary dt {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 600;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.glossary dd { margin: 0; color: var(--muted); }
+
+/* ── Footer ── */
+.footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer .wrap {
+  padding-block: 22px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: space-between;
+}
+
+/* ── Responsive ── */
+@media (max-width: 860px) {
+  .cards, .cards.two, .grid2, .takeaways { grid-template-columns: 1fr; }
+  .lab-controls { grid-template-columns: 1fr; }
+  .lab-controls .ctrl { border-right: none; border-bottom: 1px solid var(--line); }
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .glossary div { grid-template-columns: 1fr; }
+  .topbar .file { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Tutor Protocol: First Principles frame + Socratic questions ── */
+.frame {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c0);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 14px;
+}
+.frame-row {
+  display: grid;
+  grid-template-columns: 11.5rem 1fr;
+  gap: 4px 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.frame-row:last-child { border-bottom: none; }
+.frame-k {
+  font-weight: 600;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+.frame-v { color: var(--fg); min-width: 0; }
+.frame-v em { color: var(--muted); font-style: normal; font-size: 0.86em; }
+
+.socratic { display: grid; gap: 8px; margin-top: 12px; }
+.soc {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.soc summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.soc summary::-webkit-details-marker { display: none; }
+.soc summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.soc[open] summary::after { content: "\2212"; }
+.soc[open] summary { margin-bottom: 8px; }
+.soc-tier {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--accent);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+.soc-a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.65;
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin-left: 2px;
+}
+.soc-a strong { color: var(--fg); }
+@media (max-width: 560px) {
+  .frame-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* ── Hiểu nhanh (easy explanation cho người mới) ── */
+.easybox {
+  background: linear-gradient(135deg, rgba(255,127,14,0.07), rgba(31,119,180,0.05));
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c1);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-top: 14px;
+}
+.easybox-h {
+  font-weight: 700;
+  font-size: 0.95rem;
+  margin-bottom: 8px;
+  color: var(--c1-ink);
+}
+.easybox p {
+  font-size: 0.93rem;
+  line-height: 1.7;
+  margin-bottom: 7px;
+}
+.easybox p:last-child { margin-bottom: 0; }
+.easybox strong { color: var(--fg); }
+.easybox .plain {
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+/* ── Protocol V2 additions ── */
+.v2-box{border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-top:14px;background:var(--surface-2)}
+.v2-box h4{margin:0 0 8px;font-size:0.95rem;color:var(--c1-ink)}
+.v2-box ul,.v2-box ol{margin:6px 0;padding-left:20px}
+.v2-box li{font-size:0.92rem;line-height:1.65;margin-bottom:4px}
+.v2-lvl{display:block;font-weight:600;color:var(--c0);font-size:0.9rem;margin-top:8px}
+.v2-diagram{background:var(--surface);border:1px dashed var(--line);border-radius:8px;padding:12px 14px;margin-top:12px;overflow-x:auto;font:12px/1.5 "JetBrains Mono",monospace;color:var(--fg);white-space:pre}
+.v2-mastery label{display:flex;gap:8px;align-items:flex-start;font-size:0.9rem;line-height:1.5;margin:5px 0;cursor:pointer}
+</style>
+<header class="band topbar">
+  <div class="wrap">
+    <span class="tag">Bài 19.19</span>
+    <span class="name">Parallelism Concepts Demo</span>
+    <span class="file mono">19_parallelism_concepts_demo.py</span>
+  </div>
+</header>
+
+<section class="band hero">
+  <div class="wrap">
+    <span class="eyebrow">Chapter 19 · Training and Deploying TensorFlow at Scale phần 19</span>
+    <h1>Parallelism Concepts Demo</h1>
+    <p class="lead">
+      Hai câu hỏi của training quy mô lớn, trả lời bằng NumPy thuần:
+      <strong>3 replica gradient được gộp thành một vector
+      <span class="mono">[-0.554, -1.065, 0.586, 0.467]</span></strong>
+      bằng AllReduce-style mean, và một pipeline 3 stage
+      <strong><span class="mono">(3.0, 2.0, 4.0)</span> cần
+      <span class="mono">29.0</span> giây cho 6 batch</strong> —
+      throughput bị chặn bởi stage chậm nhất.
+    </p>
+    <ul class="chips">
+      <li>Data-parallel</li>
+      <li>AllReduce mean</li>
+      <li>Pipeline stages</li>
+      <li>Makespan 29.0</li>
+      <li>NumPy-only, seed=42</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="theory">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">01</span>
+      <span class="eyebrow">Theory — Concept &amp; Mathematical Foundation</span>
+    </div>
+    <h2>Data-parallel gộp gradient, pipeline chia stage</h2>
+    <p class="intro prose">
+      Học theo Chapter 19 của sách <em>Hands-On Machine Learning</em>
+      (Aurélien Géron) — phần distributed training và pipeline/model
+      parallelism. Lab này là <em>mô phỏng ý tưởng</em> bằng NumPy,
+      không phải bản triển khai TensorFlow hay PipeDream.
+    </p>
+<div class="easybox">
+<div class="easybox-h">💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</div>
+<p><strong>Ví dụ đời thường:</strong> data-parallel giống như 3 thợ cùng đọc một chương sách rồi thống nhất lại ghi chú chung; pipeline giống như dây chuyền lắp ráp — khâu nào chậm nhất quyết định cả dây chuyền chạy nhanh bao nhiêu.</p>
+<p><strong>Bài này học gì:</strong> Tìm hiểu data-parallel gradient averaging và pipeline stages — tại sao cần, hoạt động thế nào, khi nào dùng, khi nào không.</p>
+<p><strong>Sau bài này bạn sẽ:</strong> giải thích được cho người khác, tự chạy code, và biết khi nào áp dụng vào thực tế.</p>
+<div class="plain"><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong>
+gradient = độ dốc (hướng sửa sai của model) ·
+replica = bản sao (một GPU/máy tính song song) ·
+stage = khâu (phần việc riêng trong pipeline) ·
+throughput = tốc độ xử lý (số việc xong mỗi đơn vị thời gian).</div>
+</div>
+
+    <div class="frame" role="note" aria-label="Vấn đề thực tế">
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Train model lớn trên 1 GPU quá chậm; thêm GPU/máy thì mỗi bản tính gradient trên <em>data shard</em> riêng — làm sao gộp về một model nhất quán? Song song đó, model nhiều layer phải chia nhiều stage: nếu làm tuần tự thì GPU ở stage đầu ngồi chờ.</span></div>
+      <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Hiểu gradient averaging → đọc được <code>MirroredStrategy</code> (lab 11) và <code>MultiWorkerMirroredStrategy</code> (lab 12); hiểu pipeline timing → giải thích được vì sao thêm worker không phải lúc nào cũng tăng tốc tuyến tính, và nhận ra bottleneck ở đâu.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Mỗi máy tự train rồi "cứu model về tay" và ghép — hoặc xử lý stage nào xong mới sang stage kế tiếp (tuần tự hoàn toàn). Không có khái niệm đồng bộ gradient, không có notion của fill-and-drain pipeline.</span></div>
+      <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Không averaging</em> → các bản sao weight lệch nhau, model hội tụ sai. <em>Tuần tự</em> → stage nhanh phải đợi stage chậm, GPU rảnh rỗi (bubble). <em>Không đo bottleneck</em> → tối ưu nhầm chỗ, stage <span class="mono">4.0</span> chậm nhất nhưng stage <span class="mono">2.0</span> lại được chỉnh.</span></div>
+    </div>
+
+    <div class="v2-box v2-goals">
+<h4>🎓 Mục tiêu bài học (§16.2)</h4>
+<ul>
+<li><strong>Hiểu</strong> vì sao 3 replica (seed=42) phải gộp gradient bằng <em>mean</em> chứ không phải <em>sum</em> — và vì sao sum cho vector <span class="mono">[-1.663, -3.195, 1.758, 1.402]</span> lớn gấp 3 lần mean <span class="mono">[-0.554, -1.065, 0.586, 0.467]</span>.</li>
+<li><strong>Giải thích được</strong> vì sao pipeline stage <span class="mono">(3.0, 2.0, 4.0)</span> với 6 batch cho makespan <span class="mono">29.0</span> — gồm fill 9.0 và 5 step steady-state × 4.0, bottleneck ở stage 2.</li>
+<li><strong>Tự chạy/code được</strong> <code>data_parallel_demo()</code> và <code>pipeline_timing_demo()</code> bằng NumPy thuần (chỉ cần <code>numpy&gt;=1.24</code>), tự sửa N replica và 3 stage duration rồi đọc lại makespan.</li>
+<li><strong>Vận dụng vào</strong> việc chọn <code>MirroredStrategy</code>/<code>MultiWorkerMirroredStrategy</code> thật: đo bottleneck trước khi mua thêm GPU, và biết khi nào phải cân bằng stage thay vì tối ưu stage không phải chậm nhất.</li>
+</ul>
+</div>
+
+<div class="v2-box v2-levels">
+<h4>🧠 Ba cấp độ hiểu (§1.2)</h4>
+<span class="v2-lvl">Level 1 — ELI5:</span> Ba thợ cùng đọc ba quyển sách khác nhau rồi thống nhất một bản ghi chú chung (đó là gradient averaging); còn pipeline giống dây chuyền lắp ráp 3 khâu — khâu nào mất 4.0 giây chậm nhất thì cả dây cứ 4.0 giây mới ra một sản phẩm, hai khâu nhanh hơn chỉ ngồi chờ.
+<span class="v2-lvl">Level 2 — Kỹ thuật:</span> Data-parallel: N replica chung một bộ weight, mỗi replica đọc shard riêng, tính gᵢ rồi AllReduce-style mean <span class="mono">g = (1/N)·Σᵢ gᵢ</span> để mọi replica nhận cùng vector. Pipeline: mô phỏng fill-and-drain với <code>start = max(ready, free_at[stage])</code>, makespan = completion của batch cuối = <span class="mono">sum(stage_times) + (batches − 1) × max(stage_times)</span>.
+<span class="v2-lvl">Level 3 — Engineering:</span> Đánh đổi: AllReduce tốn communication tăng theo N nên tăng GPU không tuyến tính; bottleneck stage 4.0 quyết định throughput steady-state 1/4.0 = 0.25 batch/giây — chỉnh stage 2.0 chỉ giảm makespan theo phần fill (2.0 → 1.0 làm 29.0 xuống 28.0), không đổi throughput. Cân bằng (3,3,3) xuống 24.0 với cùng tổng duration 9.0; đo benchmark (lab 10) trước khi scale thật.
+</div>
+
+<div class="v2-box v2-math">
+<h4>🔢 Ví dụ số nhỏ — Math Intuition (§4)</h4>
+<p style="font-size:0.92rem;line-height:1.65;margin:0 0 6px"><strong>Công thức:</strong> <span class="mono">makespan = fill + (batches − 1) × max(stage_times)</span> — với stage <span class="mono">(3.0, 2.0, 4.0)</span>, 6 batch (đúng preset mặc định của script).</p>
+<ol>
+<li><strong>Bước 1 — tính fill:</strong> batch đầu phải đi hết 3 stage nên <span class="mono">fill = 3.0 + 2.0 + 4.0 = 9.0</span> → completion time batch 1 = 9.0.</li>
+<li><strong>Bước 2 — tìm bottleneck:</strong> <span class="mono">max(3.0, 2.0, 4.0) = 4.0</span> — sau khi pipeline đầy, mỗi batch mới bị chặn bởi stage 2 (4.0), nên các batch sau cách nhau đúng 4.0 (13.0, 17.0, 21.0, 25.0).</li>
+<li><strong>Bước 3 — nhân số batch còn lại:</strong> <span class="mono">makespan = 9.0 + (6 − 1) × 4.0 = 9.0 + 20.0 = 29.0</span> — khớp đúng chuỗi <span class="mono">[9.0, 13.0, 17.0, 21.0, 25.0, 29.0]</span> và dòng <span class="mono">Total makespan: 29.0</span> trong output thật của script.</li>
+</ol>
+</div>
+
+<pre class="v2-diagram">data shard0 ──► replica 0 ──► g0 = [ 0.305, -1.040,  0.750,  0.941]
+data shard1 ──► replica 1 ──► g1 = [-1.951, -1.302,  0.128, -0.316]
+data shard2 ──► replica 2 ──► g2 = [-0.017, -0.853,  0.879,  0.778]
+                    │
+                    ▼  AllReduce-style mean  g = (1/3)·Σ gᵢ
+        [-0.554, -1.065,  0.586,  0.467]  ──► mọi replica cùng weight
+
+batch 1..6 ─► stage0(3.0) ─► stage1(2.0) ─► stage2(4.0) ─► [9.0 … 29.0]
+                                        bottleneck = 4.0 ─► throughput 1/4.0 = 0.25 batch/giây</pre>
+
+<h3 style="margin-top:26px">Data-parallel — mỗi replica một shard, rồi gộp</h3>
+    <div class="fx">
+      <span class="lbl">AllReduce-style mean: g = (1/N) · Σᵢ gᵢ</span>
+      replica i đọc shardᵢ &nbsp;·&nbsp;
+      tính gᵢ &nbsp;·&nbsp;
+      all-reduce mean &nbsp;·&nbsp;
+      mọi replica nhận cùng g
+    </div>
+    <ul class="vars">
+      <li><strong>Điểm mấu chốt:</strong> gradient phải được <em>lập trung bình</em> (averaged), không phải cộng dồn — nếu dùng <code>sum</code> thì learning rate effectively nhân với N replica, step quá lớn và mất ổn định.</li>
+      <li>Kết quả gốc trong bài (seed=42, 3 replica, mỗi replica vector 4 chiều): mean = <span class="mono good">[-0.554, -1.065, 0.586, 0.467]</span></li>
+      <li>Nếu mọi replica thấy <em>cùng</em> gradient thì mean bằng chính gradient đó — dữ liệu trùng nhau, tăng worker không đổi kết quả (chỉ nhanh hơn).</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Pipeline — fill-and-drain, bottleneck là stage chậm nhất</h3>
+    <div class="fx">
+      <span class="lbl">makespan = thời điểm batch cuối hoàn thành · throughput ≈ 1 / max(stage_times)</span>
+      start = max(ready, free_at[stage]) &nbsp;·&nbsp;
+      finish = start + duration
+    </div>
+    <ul class="vars">
+      <li>Mô phỏng trong bài: stage times <span class="mono">(3.0, 2.0, 4.0)</span>, 6 batch → completion times <span class="mono">[9.0, 13.0, 17.0, 21.0, 25.0, 29.0]</span>, makespan <span class="mono good">29.0</span></li>
+      <li>Sau khi pipeline đầy (fill), mỗi batch cách nhau đúng <span class="mono">max(3.0, 2.0, 4.0) = 4.0</span> — đó là throughput steady-state.</li>
+      <li>Stage <span class="mono">4.0</span> là <strong>bottleneck</strong>: 2 stage kia phải <em>idle</em> (bubble) chờ nó. Cân bằng stage (3,3,3) cho makespan 24.0 thay vì 29.0 với cùng 6 batch.</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Kết nối với các bài còn lại của chương 19</h3>
+    <div class="fx">
+      <span class="lbl">Mô phỏng ý tưởng → triển khai thật</span>
+      19.19 mô phỏng &nbsp;→&nbsp; 19.11/19.12 dùng strategy thật &nbsp;→&nbsp; 19.10 đo benchmark
+    </div>
+    <ul class="vars">
+      <li><strong>19.10</strong> (GPU benchmark) cho số liệu thật để so sánh; <strong>19.11</strong> (<code>MirroredStrategy</code> vs <code>CentralStorageStrategy</code>) là cách TensorFlow thực hiện data-parallel trên nhiều GPU cùng máy.</li>
+      <li><strong>19.12</strong> (<code>MultiWorkerMirroredStrategy</code> + <code>TF_CONFIG</code>) mở rộng cùng ý tưởng ra nhiều máy — averaging vẫn là mean, chỉ là qua mạng.</li>
+      <li><strong>19.13</strong> (TPU) và README nhắc <strong>PipeDream</strong>/<strong>Pathways</strong>: lab này chỉ mô phỏng ý tưởng pipeline stages, <em>không</em> tuyên bố triển khai đầy đủ hai hệ thống nghiên cứu đó.</li>
+    </ul>
+
+    <div class="defn" style="border-left-color:var(--c1)">
+      <strong>Thực hành:</strong> khi đọc bất kỳ strategy nào của TensorFlow, hỏi 2 câu:
+      (1) <em>gradient được gộp thế nào?</em> (mean hay sum — đa số là mean/AllReduce);
+      (2) <em>thời gian step bị bottleneck ở đâu?</em> (stage/replica chậm nhất, hay link mạng).
+      Mô phỏng NumPy trong bài giúp trả lời 2 câu đó trước khi đụng tới cluster thật.
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="implementation">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">02</span>
+      <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
+    </div>
+    <h2>Setup và code đi qua</h2>
+    <p class="intro prose">
+      Lab này <strong>chỉ cần NumPy</strong> — không TensorFlow, không GPU,
+      không tải dữ liệu. Script chạy trong chưa tới 1 giây; output bên dưới
+      là <em>output thật</em> khi chạy trực tiếp trên máy.
+    </p>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
+<pre>cd chapter19_training_deploying_tensorflow_at_scale_code
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt          <span class="dim"># numpy&gt;=1.24, requests, tensorflow</span>
+python scripts/19_parallelism_concepts_demo.py</pre>
+    </div>
+
+    <ul class="files">
+      <li><code>interactive_lesson_19_19.html</code><span>Trang bạn đang đọc — lab gradient averaging + pipeline timing</span></li>
+      <li><code>scripts/19_parallelism_concepts_demo.py</code><span>Script mô phỏng 2 khái niệm (40 dòng, NumPy thuần)</span></li>
+      <li><code>requirements.txt</code><span><code>numpy&gt;=1.24</code> — phần duy nhất lab này dùng</span></li>
+      <li><code>README.md</code><span>Mục 6 — GPU và distributed training, dòng lệnh chạy lab 19</span></li>
+      <li><code>lab_index.json</code><span>Mục <code>id: "19"</code> — "NumPy mô phỏng gradient averaging và pipeline stages"</span></li>
+      <li><code>outputs/</code><span>Thư mục trống — lab này không sinh file, chỉ in ra console</span></li>
+    </ul>
+
+    <h3 style="margin-top:26px">Data-parallel demo — 3 replica, gộp bằng mean</h3>
+    <div class="snippet">
+      <header>19_parallelism_concepts_demo.py · data_parallel_demo()</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">data_parallel_demo</span>(seed=<span class="tok-n">42</span>):
+    rng = np.random.default_rng(seed)
+    replica_gradients = [rng.normal(size=(<span class="tok-n">4</span>,)) <span class="tok-k">for</span> _ <span class="tok-k">in</span> range(<span class="tok-n">3</span>)]
+    averaged = np.mean(replica_gradients, axis=<span class="tok-n">0</span>)   <span class="tok-c"># AllReduce-style mean</span>
+    <span class="tok-k">print</span>(<span class="tok-s">"Replica gradients:"</span>)
+    <span class="tok-k">for</span> i, grad <span class="tok-k">in</span> enumerate(replica_gradients):
+        <span class="tok-k">print</span>(<span class="tok-s">f"  replica </span>{i}<span class="tok-s">: </span>{np.round(grad, <span class="tok-n">3</span>)}<span class="tok-s">"</span>)
+    <span class="tok-k">print</span>(<span class="tok-s">"AllReduce-style mean:"</span>, np.round(averaged, <span class="tok-n">3</span>))</pre>
+    <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
+      <code>np.mean(..., axis=0)</code> chính là phép lập trung bình theo
+      trục replica — trong TF thật đây là việc của <code>AllReduce</code>.
+    </p>
+    </div>
+
+    <h3 style="margin-top:26px">Pipeline timing demo — mô phỏng event-time</h3>
+    <div class="snippet">
+      <header>19_parallelism_concepts_demo.py · pipeline_timing_demo()</header>
+<pre><span class="tok-k">def</span> <span class="tok-n">pipeline_timing_demo</span>(stage_times=(<span class="tok-n">3.0</span>, <span class="tok-n">2.0</span>, <span class="tok-n">4.0</span>), batches=<span class="tok-n">6</span>):
+    free_at = [<span class="tok-n">0.0</span>] * len(stage_times)      <span class="tok-c"># stage rảnh lúc nào</span>
+    completion_times = []
+    <span class="tok-k">for</span> batch <span class="tok-k">in</span> range(batches):
+        ready = <span class="tok-n">0.0</span>
+        <span class="tok-k">for</span> stage, duration <span class="tok-k">in</span> enumerate(stage_times):
+            start = max(ready, free_at[stage])  <span class="tok-c"># chờ stage rảnh</span>
+            finish = start + duration
+            free_at[stage] = finish
+            ready = finish                     <span class="tok-c"># batch chuyển tiếp</span>
+        completion_times.append(ready)
+    <span class="tok-k">print</span>(<span class="tok-s">"Total makespan:"</span>, round(completion_times[-<span class="tok-n">1</span>], <span class="tok-n">2</span>))</pre>
+    </div>
+
+    <div class="terminal">
+      <header><span class="dots"><i></i><i></i><i></i></span> python scripts/19_parallelism_concepts_demo.py · output thật</header>
+<pre>Replica gradients:
+  replica 0: [ 0.305 -1.04   0.75   0.941]
+  replica 1: [-1.951 -1.302  0.128 -0.316]
+  replica 2: [-0.017 -0.853  0.879  0.778]
+AllReduce-style mean: [-0.554 -1.065  0.586  0.467]
+
+Pipeline stage durations: (3.0, 2.0, 4.0)
+Batch completion times: [9.0, 13.0, 17.0, 21.0, 25.0, 29.0]
+Total makespan: 29.0
+Steady-state throughput is constrained by the slowest stage.</pre>
+    </div>
+
+    <p class="muted" style="font-size:0.85rem;margin-top:10px">
+      Output trên được <strong>chạy thật</strong> với
+      <code>python3 scripts/19_parallelism_concepts_demo.py</code>
+      (numpy trên máy build), không phải output bịa. Mọi con số khác
+      trong trang này cũng lấy từ cùng script hoặc từ việc gọi chính
+      hai hàm trên với tham số khác (seed vẫn là 42).
+    </p>
+  </div>
+</section>
+
+<section class="band section" id="experiment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">03</span>
+      <span class="eyebrow">Experiment — Interactive Visualization</span>
+    </div>
+    <h2>Lab mô phỏng — tự tay gộp gradient &amp; tự tay chạy pipeline</h2>
+    <p class="intro prose">
+      Lab A cho bạn đổi <strong>số replica</strong> và <strong>cách gộp</strong>
+      (mean vs sum) để thấy vì sao phải averaging. Lab B cho bạn kéo
+      <strong>thời lượng 3 stage</strong> và <strong>số batch</strong> để
+      tự tìm bottleneck. Mọi con số mặc định khớp đúng output của script.
+    </p>
+
+    <h3>Lab A · AllReduce-style gradient averaging</h3>
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="gradCanvas" width="800" height="460" aria-label="Bar chart gradient từng replica và kết quả gộp"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Replica gradients</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Kết quả gộp</span>
+        <span class="mono" id="gradNote">4 chiều mỗi vector</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="repSelect">Số replica (N)</label>
+            <span class="c-value" id="repLabel">3 replica</span>
+          </div>
+          <select id="repSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="r2">N = 2 replica</option>
+            <option value="r3" selected>N = 3 replica (mặc định script)</option>
+            <option value="r4">N = 4 replica</option>
+          </select>
+          <p class="ctrl-note">
+            Cùng <code>seed=42</code>, cùng <code>rng.normal(size=(4,))</code> —
+            chỉ đổi số lần gọi. <strong>r3</strong> là đúng output in ra bởi
+            <code>data_parallel_demo()</code>.
+          </p>
+        </div>
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="aggSelect">Cách gộp (aggregation)</label>
+            <span class="c-value" id="aggLabel">mean</span>
+          </div>
+          <select id="aggSelect" style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:0.9rem">
+            <option value="mean" selected>mean — (1/N)·Σ gᵢ  (đúng)</option>
+            <option value="sum">sum — Σ gᵢ  (sai: scale với N)</option>
+          </select>
+          <p class="ctrl-note">
+            Chuyển sang <strong>sum</strong> để thấy magnitude tăng gấp N lần —
+            learning rate effective cũng tăng N lần, step sẽ quá lớn.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Kết quả gộp hiện tại</h3>
+          <dl>
+            <dt>Vector gộp</dt><dd class="good mono" id="valAgg">—</dd>
+            <dt>‖g‖ (L2 norm)</dt><dd id="valNorm">—</dd>
+            <dt>So với mean chuẩn</dt><dd id="valRatio">—</dd>
+            <dt>Replica dùng</dt><dd id="valRepUsed">—</dd>
+          </dl>
+          <p class="desc" id="gradInterpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="tbl-wrap" style="margin-top:16px">
+      <table class="preds">
+        <thead>
+          <tr><th>Replica</th><th>g[0]</th><th>g[1]</th><th>g[2]</th><th>g[3]</th><th>‖gᵢ‖</th></tr>
+        </thead>
+        <tbody id="gradTbody">
+          <tr><td colspan="6" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:30px">Lab B · Pipeline fill-and-drain timing</h3>
+    <div class="lab">
+      <div class="lab-plot">
+        <noscript><p class="js-error">Trang cần JavaScript để vẽ biểu đồ — hãy bật JavaScript.</p></noscript>
+        <canvas id="pipeCanvas" width="800" height="460" aria-label="Gantt chart các stage theo batch"></canvas>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw-dot" style="background:var(--c0)"></i>Stage 0</span>
+        <span><i class="sw-dot" style="background:var(--c1)"></i>Stage 1</span>
+        <span><i class="sw-dot" style="background:var(--success)"></i>Stage 2</span>
+        <span class="mono" id="pipeNote">bottleneck = stage chậm nhất</span>
+      </div>
+      <div class="lab-controls">
+        <div class="ctrl">
+          <div class="ctrl-head">
+            <label for="st0">Stage 0 duration</label>
+            <span class="c-value" id="st0v">3.0</span>
+          </div>
+          <input type="range" id="st0" min="1" max="8" step="0.5" value="3" style="width:100%">
+          <div class="ctrl-head" style="margin-top:10px">
+            <label for="st1">Stage 1 duration</label>
+            <span class="c-value" id="st1v">2.0</span>
+          </div>
+          <input type="range" id="st1" min="1" max="8" step="0.5" value="2" style="width:100%">
+          <div class="ctrl-head" style="margin-top:10px">
+            <label for="st2">Stage 2 duration</label>
+            <span class="c-value" id="st2v">4.0</span>
+          </div>
+          <input type="range" id="st2" min="1" max="8" step="0.5" value="4" style="width:100%">
+          <div class="ctrl-head" style="margin-top:10px">
+            <label for="batches">Số batch</label>
+            <span class="c-value" id="batchesv">6</span>
+          </div>
+          <input type="range" id="batches" min="2" max="12" step="1" value="6" style="width:100%">
+          <p class="ctrl-note">
+            Preset khớp script: <strong>(3.0, 2.0, 4.0) × 6 batch → makespan 29.0</strong>.
+            Thử cân bằng (3,3,3) → 24.0; đưa bottleneck lên đầu (5,1,2) → 33.0.
+          </p>
+        </div>
+        <div class="readout">
+          <h3>Pipeline hiện tại</h3>
+          <dl>
+            <dt>Makespan</dt><dd class="good" id="valMakespan">—</dd>
+            <dt>Throughput steady-state</dt><dd id="valThroughput">—</dd>
+            <dt>Bottleneck</dt><dd id="valBottleneck">—</dd>
+            <dt>Bubble (stage rảnh)</dt><dd id="valBubble">—</dd>
+          </dl>
+          <p class="desc" id="pipeInterpret">—</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="tbl-wrap" style="margin-top:16px">
+      <table class="preds">
+        <thead>
+          <tr><th>Batch</th><th>Completion time</th><th>Δ so với batch trước</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody id="pipeTbody">
+          <tr><td colspan="4" class="muted">Đang tải…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:30px">Bảng đối chứng · 4 preset đã verify bằng chính script</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Stage times</th><th>Batches</th><th>Makespan</th><th>Δ vs mặc định</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="mono">(3.0, 2.0, 4.0)</td><td class="num">6</td><td class="num good">29.0</td><td class="num">—</td><td class="muted">Mặc định script — bottleneck ở stage 2 (4.0)</td></tr>
+          <tr><td class="mono">(3.0, 3.0, 3.0)</td><td class="num">6</td><td class="num good">24.0</td><td class="num good">−5.0</td><td class="muted">Cân bằng 3 stage — nhanh nhất cho tổng 9.0</td></tr>
+          <tr><td class="mono">(5.0, 1.0, 2.0)</td><td class="num">6</td><td class="num">33.0</td><td class="num">+4.0</td><td class="muted">Bottleneck đầu tiên — fill lâu nhất</td></tr>
+          <tr><td class="mono">(2.0, 4.0, 1.0)</td><td class="num">6</td><td class="num">27.0</td><td class="num good">−2.0</td><td class="muted">Bottleneck giữa — sum stage = 7.0 (nhỏ nhất)</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="intro prose" style="margin-top:20px">
+      <strong>Đọc bảng:</strong>
+    </p>
+    <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
+      <li><strong>Cân bằng thắng:</strong> (3,3,3) sum = 9.0 giống (3,2,4) sum = 9.0, nhưng makespan 24.0 vs 29.0 — vì throughput bị chặn bởi <em>max</em>, không phải <em>sum</em>.</li>
+      <li><strong>Bottleneck đầu tiên đau nhất:</strong> (5,1,2) cho makespan 33.0 — batch đầu phải đợi stage 0 chạy xong 5.0 mới lọt vào pipeline.</li>
+      <li><strong>Thêm batch không đổi throughput:</strong> sau fill, mỗi batch cách nhau đúng <span class="mono">max(stage_times)</span> — gia tăng batch chỉ tăng makespan tuyến tính.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band section" id="engineering">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">04</span>
+      <span class="eyebrow">Engineering — Practical Application</span>
+    </div>
+    <h2>Áp dụng hai khái niệm vào pipeline training thật</h2>
+    <p class="intro prose">
+      Mô phỏng NumPy cho bạn intuition; khi chạm TensorFlow thật, hai
+      ý tưởng này xuất hiện dưới dạng strategy và cách bạn chia model.
+    </p>
+
+    <div class="cards">
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng data-parallel</div>
+        <p>Model vừa phải fit vừa đủ vào 1 GPU nhưng data lớn. Mỗi replica giữ <em>cùng</em> weight, chỉ khác shard. Dùng <code>MirroredStrategy</code> (lab 11) cho đa GPU cùng máy, <code>MultiWorkerMirroredStrategy</code> (lab 12) cho đa máy. Đảm bảo global batch = local batch × N — điều chỉnh learning rate khi scale N.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào dùng pipeline parallelism</div>
+        <p>Model quá lớn không fit 1 GPU — chia layer thành stage, mỗi stage 1 device. Hay dùng cùng pipeline idea cho <em>data loading + preprocessing + training</em>: nếu preprocess chậm hơn train, GPU chờ (bubble). Cân bằng thời lượng các khâu trước khi thêm worker.</p>
+      </li>
+      <li>
+        <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices khi scale</div>
+        <p>(1) Luôn <em>average</em> gradient, không sum; (2) global batch = local × N, scale learning rate theo recipe của bạn; (3) Đo bottleneck trước khi mua thêm hardware; (4) Chạy <code>10_gpu_benchmark.py</code> để có baseline; (5) Với multi-worker, cấu hình <code>TF_CONFIG</code> đúng cho từng node (lab 12).</p>
+      </li>
+    </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Bẫy thường gặp</h3>
+        <p class="muted" style="font-size:0.9rem">
+          (1) <strong>Gộp bằng sum thay vì mean</strong> → step size tăng theo N, training loss divergence;
+          (2) <strong>Không cân batch</strong> → replica khác nhau thấy shard khác kích thước, average lệch;
+          (3) <strong>Thêm GPU rồi kỳ vọng tốc độ tuyến tính</strong> → communication overhead (AllReduce) nuốt phần thưởng;
+          (4) <strong>Tối ưu stage không phải bottleneck</strong> → làm stage 2.0 nhanh hơn chỉ tiết kiệm mỗi phần fill (2.0 → 1.0: 29.0 → 28.0), không đổi throughput steady-state;
+          (5) <strong>Chạy multi-worker trên 1 tiến trình</strong> → không có cluster, không có gì xảy ra (README cảnh báo rõ).
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">So sánh nhanh với các parallelism</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>Data-parallel</strong>: mọi replica có đủ model, khác data — dễ scale, cần gradient sync.
+          <strong>Pipeline-parallel</strong>: chia layer theo stage — giảm memory mỗi device, đổi lấy bubble + schedule phức tạp.
+          <strong>Model-parallel (tensor)</strong>: chia từng layer/ma trận — dùng khi 1 layer quá lớn.
+          <strong>Pathways/PipeDream</strong> (đọc trong sách): kết hợp các kiểu này ở quy mô rất lớn — lab này chỉ mô phỏng ý tưởng pipeline stages, không phải triển khai của chúng.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band section" id="assessment">
+  <div class="wrap">
+    <div class="block-head">
+      <span class="block-no">05</span>
+      <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
+    </div>
+    <h2>Kiểm tra hiểu biết</h2>
+    <p class="intro prose">
+      Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
+      trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.
+    </p>
+
+    <div class="progress-head">
+      <span class="plabel">Lesson progress</span>
+      <span class="pcount" id="pCount">0/6</span>
+      <span class="pbar" aria-hidden="true"><i id="pFill"></i></span>
+    </div>
+
+    <ul class="tasklist" id="tasklist">
+      <li><input type="checkbox" id="t1"><label for="t1">Setup môi trường và chạy <code>pip install -r requirements.txt</code></label></li>
+      <li><input type="checkbox" id="t2"><label for="t2">Chạy <code>19_parallelism_concepts_demo.py</code> — so output thật với output trong bài</label></li>
+      <li><input type="checkbox" id="t3"><label for="t3">Lab A: đổi N = 2/3/4 replica và mean/sum — đọc vector gộp</label></li>
+      <li><input type="checkbox" id="t4"><label for="t4">Lab B: kéo 3 stage + số batch — tự tìm bottleneck làm makespan tăng</label></li>
+      <li><input type="checkbox" id="t5"><label for="t5">Đối chiếu 4 preset pipeline trong bảng — giải thích vì sao (3,3,3) nhanh hơn</label></li>
+      <li><input type="checkbox" id="t6"><label for="t6">Trả lời 6 câu hỏi — tự chấm ≥ 5 câu đúng</label></li>
+    </ul>
+
+    <h3 style="margin-top:30px">6 câu hỏi</h3>
+
+    <div class="qbox">
+      <p class="q"><strong>Q1.</strong> Vì sao gradient của 3 replica phải gộp bằng <em>mean</em> chứ không phải <em>sum</em>?</p>
+      <button class="reveal-btn" type="button" data-answer="a1" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a1" hidden>
+        <strong>Mean = (1/N)·Σ gᵢ</strong> giữ nguyên magnitude của gradient — đây là gradient trung bình của toàn bộ global batch, tương đương train 1 lần trên toàn bộ data.
+        <strong>Sum = Σ gᵢ</strong> lớn gấp N lần → nếu giữ nguyên learning rate thì step size_effective tăng N lần, dễ divergence.
+        Trong Lab A: với N=3, sum cho <span class="mono">[-1.663, -3.195, 1.758, 1.402]</span> trong khi mean cho <span class="mono">[-0.554, -1.065, 0.586, 0.467]</span> — đúng bằng 1/3.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q2.</strong> Với stage times <span class="mono">(3.0, 2.0, 4.0)</span> và 6 batch, vì sao makespan là 29.0?</p>
+      <button class="reveal-btn" type="button" data-answer="a2" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a2" hidden>
+        Batch đầu cần 3.0 + 2.0 + 4.0 = <strong>9.0</strong> để đi hết 3 stage (fill).
+        Sau đó pipeline đầy, mỗi batch mới bị chặn bởi stage chậm nhất = <strong>4.0</strong>.
+        Makespan = 9.0 + 5 × 4.0 = <strong>29.0</strong> — khớp output <span class="mono">[9.0, 13.0, 17.0, 21.0, 25.0, 29.0]</span>.
+        Đó là lý do script in "steady-state throughput is constrained by the slowest stage".
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q3.</strong> Vì sao preset (3.0, 3.0, 3.0) cho makespan 24.0 trong khi (3.0, 2.0, 4.0) cho 29.0 — dù tổng duration bằng nhau (9.0)?</p>
+      <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a3" hidden>
+        <strong>Makespan bị quyết định bởi max(stage_times), không phải sum.</strong>
+        (3,3,3): fill = 9.0, rồi mỗi batch cách 3.0 → 9.0 + 5×3.0 = 24.0.
+        (3,2,4): fill = 9.0, rồi mỗi batch cách 4.0 → 9.0 + 5×4.0 = 29.0.
+        Stage nhanh hơn (2.0) chỉ tiết kiệm mỗi phần fill (−1.0 so với (3,3,4)) — steady-state 5 × 4.0 vẫn do stage 4.0 quyết định vì stage nhanh phải <em>chờ</em> stage 4.0 rảnh — đó là bubble.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q4.</strong> Nếu mọi replica nhận cùng một shard dữ liệu, kết quả mean sẽ thế nào?</p>
+      <button class="reveal-btn" type="button" data-answer="a4" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a4" hidden>
+        <strong>Mean bằng chính gradient đó.</strong> Trung bình của N số giống hệt nhau chính là số đó.
+        Hệ quả: thêm replica không thay đổi kết quả training, chỉ tốn thêm compute + communication.
+        Đây là lý do data-parallel <em>phải</em> chia data (shard) — nếu shard trùng nhau thì redundancy vô nghĩa.
+        Xem Lab A case "identical gradients" trong phần Socratic bên dưới.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q5.</strong> "Thêm GPU" có luôn tăng tốc training theo tỉ lệ thuận không? Vì sao?</p>
+      <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a5" hidden>
+        <strong>Không.</strong> Ba lý do:
+        (1) <em>Communication overhead</em> — AllReduce đồng bộ gradient tốn thời gian, tăng khi N tăng;
+        (2) <em>Global batch tăng</em> — số step cần thiết có thể tăng, learning rate phải điều chỉnh lại;
+        (3) <em>Bottleneck khác</em> — nếu data loading/preprocess chậm hơn GPU (như stage 2.0 vs 4.0 trong Lab B), GPU ngồi chờ.
+        Đó là lý do <code>10_gpu_benchmark.py</code> (lab 10) đo thực tế thay vì tin vào lý thuyết.
+      </div>
+    </div>
+
+    <div class="qbox">
+      <p class="q"><strong>Q6.</strong> Lab này khác gì với <code>MirroredStrategy</code> thật trong TensorFlow?</p>
+      <button class="reveal-btn" type="button" data-answer="a6" aria-expanded="false">Hiện đáp án</button>
+      <div class="answer" id="a6" hidden>
+        <strong>Lab 19.19 chỉ mô phỏng ý tưởng bằng NumPy</strong> — không có GPU, không có biến thật, không có autograd, không có network.
+        <code>MirroredStrategy</code> (lab 11) thật sự nhân bản model lên N GPU, chạy forward/backward song song, rồi AllReduce gradient trên device mesh.
+        <code>MultiWorkerMirroredStrategy</code> (lab 12) làm điều đó qua mạng với <code>TF_CONFIG</code>.
+        Mô phỏng cho <em>intuition</em> (mean = gộp, bottleneck = stage chậm nhất); strategy cho <em>hiệu năng thật</em>.
+        README khẳng định lab 19 là "mô phỏng ý tưởng, không tuyên bố triển khai đầy đủ" PipeDream/Pathways.
+      </div>
+    </div>
+
+    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao data-parallel cần đồng bộ gradient ở mỗi step?</summary>
+      <div class="soc-a">Vì mỗi replica chỉ thấy <strong>một shard</strong> — gradient của nó là gradient của <em>phần data đó</em>, không phải của toàn bộ. Nếu không gộp, N replica sẽ hội tụ về N model khác nhau, weight lệch nhau sau mỗi step. Đồng bộ (all-reduce mean) đảm bảo mọi replica bắt đầu step kế tiếp từ <strong>cùng một weight</strong> — đó là "data-parallel" chứ không phải "training N model". <strong>Tự kiểm chứng:</strong> trong Lab A, đổi sang sum và đọc ‖g‖ — magnitude lệch, step sẽ lệch.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của AllReduce là gì?</summary>
+      <div class="soc-a">AllReduce = <strong>reduce</strong> (ghép dữ liệu từ mọi node: ở đây là mean) rồi <strong>scatter</strong> kết quả về lại mọi node. Mọi replica nhận <em>cùng một</em> vector kết quả. Trong bài: 3 vector 4 chiều → <span class="mono">[-0.554, -1.065, 0.586, 0.467]</span> về cả 3 nơi. AllReduce có nhiều thuật toán (ring, tree) — bài này chỉ mô phỏng phần <em>toán học</em> (mean), không mô phỏng phần <em>network</em>.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao tính makespan của pipeline chính xác?</summary>
+      <div class="soc-a">Mô phỏng event-time: mỗi stage giữ <code>free_at[stage]</code> (lúc nào rảnh). Với từng batch, đi stage 0→1→2: <code>start = max(ready, free_at[stage])</code> — batch chờ cả khi nó chưa tới <em>và</em> khi stage còn bận. Makespan = completion time của batch cuối. Bài này: <span class="mono">[9.0, 13.0, 17.0, 21.0, 25.0, 29.0]</span> → 29.0. <strong>Tự kiểm chứng:</strong> đổi Lab B sang (3,3,3) và tự tính 9.0 + 5×3.0 = 24.0 trước khi nhìn bảng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu thêm batch thứ 7 vào pipeline (3,2,4) thì makespan là bao nhiêu?</summary>
+      <div class="soc-a">Sau fill, mỗi batch cách nhau đúng <strong>max(stage_times) = 4.0</strong>. Batch 7 hoàn thành lúc 29.0 + 4.0 = <strong>33.0</strong>. Công thức tổng quát: <code>makespan = sum(stage_times) + (batches − 1) × max(stage_times)</code> = 9.0 + 6×4.0 = 33.0. <strong>Trade-off:</strong> thêm batch làm utilization tốt hơn (ít bubble hơn tính theo tỉ lệ) nhưng thời gian tuyệt đối tăng — throughput steady-state không đổi.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Data-parallel vs pipeline-parallel — đổi lấy gì?</summary>
+      <div class="soc-a"><strong>Data-parallel</strong>: đơn giản, scale tốt, nhưng phải sync gradient mỗi step (communication) và global batch tăng theo N. <strong>Pipeline-parallel</strong>: mỗi device chỉ giữ 1 stage → giảm memory, nhưng có <strong>bubble</strong> lúc fill/drain và schedule phức tạp (1F1B, PipeDream...). Thực tế: dùng kết hợp. Chọn theo bottleneck của bạn — nếu GPU memory thiếu → pipeline; nếu communication mạng chậm → cân nhắc số replica.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Pipeline có thể hỏng thế nào?</summary>
+      <div class="soc-a">(1) <strong>Bottleneck một stage</strong> — stage 4.0 chặn cả dây, các stage khác idle (bài này: 2 stage chờ); (2) <strong>Stage không cân bằng</strong> — thêm compute vào stage nhanh chỉ lợi mỗi phần fill, muốn tăng tốc thật phải cắt stage chậm; (3) <strong>Bubble lớn</strong> — số batch quá nhỏ so với số stage, fill/drain chiếm phần lớn thời gian; (4) <strong>Không có backpressure</strong> — stage trước sản xuất quá nhanh làm tràn buffer; (5) <strong>Ostrich algorithm</strong> — tối ưu stage không phải bottleneck (Lab B: chỉnh stage 2.0 chỉ giảm makespan mỗi phần fill, không đổi throughput steady-state).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao tin mô phỏng NumPy phản ánh hệ thống thật?</summary>
+      <div class="soc-a">(1) <strong>Khớp output</strong> — chạy <code>19_parallelism_concepts_demo.py</code> và so từng số với trang này (29.0, mean [-0.554...]); (2) <strong>Đối chiếu TF thật</strong> — lab 11 chạy <code>MirroredStrategy</code> và so số step/time với baseline; (3) <strong>Đơn vị hóa</strong> — mô phỏng dùng "giây" giả định nhưng <em>tỉ lệ</em> (max vs sum) là đúng toán, bất chấp đơn vị; (4) <strong>Biết giới hạn</strong> — mô phỏng không có network latency, không có autograd — README nói rõ "conceptual simulator".</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ với các bài còn lại của chương 19?</summary>
+      <div class="soc-a"><strong>19.10</strong> (GPU benchmark) cho số liệu hiệu năng thật để so với intuition từ mô phỏng; <strong>19.11</strong> (<code>MirroredStrategy</code> vs <code>CentralStorageStrategy</code>) — Mirrored = data-parallel với gradient được đồng bộ (ý tưởng mean trong bài này), CentralStorage gom biến về 1 device; <strong>19.12</strong> (<code>MultiWorkerMirrored</code> + <code>TF_CONFIG</code>) — cùng mean nhưng qua mạng; <strong>19.13</strong> (TPU) — data-parallel ở quy mô chip; <strong>19.00–19.09</strong> (export, Serving, TFLite) là nửa "deploy" của chương — bài này nằm ở nửa "train at scale". README mục 6 chính là chỗ chạy lab này.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng hai khái niệm vào dự án thật?</summary>
+      <div class="soc-a">(1) <strong>Chọn strategy</strong>: 1 máy nhiều GPU → <code>MirroredStrategy</code>; nhiều máy → <code>MultiWorkerMirroredStrategy</code> với <code>TF_CONFIG</code> chuẩn; (2) <strong>Đo bottleneck trước</strong> — chạy benchmark (lab 10), đừng mua GPU theo cảm tính; (3) <strong>Cân bằng data pipeline</strong> — nếu <code>tf.data</code> preprocess chậm hơn train thì GPU chờ giống bubble pipeline; (4) <strong>Khi scale N</strong>: global batch = local × N, re-tune learning rate; (5) <strong>Giới hạn</strong>: mô phỏng này không thay được benchmark — dùng nó để <em>đặt câu hỏi đúng</em>, rồi đo thực tế. <strong>Sanity check:</strong> nếu không giải thích được vì sao makespan 29.0, bạn chưa sẵn sàng đọc code distributed thật.</div>
+      </details>
+    </div>
+
+    <div class="qbox" style="border-left:3px solid var(--c1)">
+      <p class="q">
+        <strong>Mini project:</strong> dùng chính
+        <code>19_parallelism_concepts_demo.py</code> làm nền —
+        (1) viết hàm <code>data_parallel_demo(n_replicas)</code> với N tùy ý,
+        in bảng so sánh mean vs sum cho N = 2, 3, 4, 8 — tìm N mà ‖sum‖/‖mean‖ = N (kiểm chứng);
+        (2) thêm tham số <code>bottleneck_stage</code> vào
+        <code>pipeline_timing_demo</code>, quét stage đó từ 1.0 → 8.0 với (3,2,4) cố định,
+        vẽ curve makespan — thấy slope đổi khi nó vượt 3.0 và thành max (tăng nhanh gấp 6), nhưng không plateau vì sum(stage) luôn đổi;
+        (3) mô phỏng <em>2-stage data-parallel + pipeline</em>: mỗi replica là 1 stage,
+        so sánh throughput serial vs song song vs pipelined;
+        (4) (khám phá) thêm network delay 0.5 vào mỗi lần chuyển batch giữa replica —
+        khi nào overhead nuốt hết benefit của việc thêm replica?
+      </p>
+    </div>
+
+    <div class="v2-box v2-exercises">
+<h4>📝 Bài tập vận dụng (§12 C–G)</h4>
+<ul>
+<li><strong>C. Numerical:</strong> Với stage <span class="mono">(3.0, 3.0, 3.0)</span> và 7 batch, tự tính makespan theo công thức trong bài rồi đối chiếu: fill = 9.0, max = 3.0 → <span class="mono">9.0 + 6 × 3.0 = 27.0</span>. Sau đó tính thêm với <span class="mono">(2.0, 4.0, 1.0)</span> × 6 batch và giải thích vì sao 27.0 &lt; 29.0 dù sum stage chỉ 7.0 &lt; 9.0.</li>
+<li><strong>D. Coding:</strong> Viết hàm <code>scan_bottleneck()</code> giữ stage 0 = <span class="mono">3.0</span> và stage 1 = <span class="mono">2.0</span>, quét stage 2 từ 1.0 → 8.0 (step 0.5) với 6 batch, in makespan mỗi bước — curve không phẳng: khi stage 2 ≤ 3.0, makespan tăng 0.5 mỗi bước (<span class="mono">21.0 → 23.0</span>, max vẫn = 3.0); khi vượt 3.0 thì stage 2 thành bottleneck nên tăng 3.0 mỗi bước (<span class="mono">26.0, 29.0, 32.0 … 53.0</span>); tại 4.0 khớp mặc định 29.0.</li>
+<li><strong>E. Debugging:</strong> Một đồng đội sửa <code>np.mean(replica_gradients, axis=0)</code> thành <code>np.sum(...)</code> và giữ nguyên learning rate; output đổi từ <span class="mono">[-0.554, -1.065, 0.586, 0.467]</span> sang <span class="mono">[-1.663, -3.195, 1.758, 1.402]</span> rồi training loss divergence. Tìm nguyên nhân gốc và cách sửa (2 câu trả lời: toán học + quy ước hệ thống).</li>
+<li><strong>F. Real-world:</strong> Pipeline data loading 2.0s → preprocessing 4.0s → training 1.0s, mỗi phút cần 10 batch. Dùng mô hình makespan của bài để chỉ ra GPU training ngồi chờ bao nhiêu, rồi đề xuất 2 cách cân bằng (cắt preprocessing hay tăng parallel worker cho preprocessing) kèm trade-off tương ứng.</li>
+<li><strong>G. Teach-back:</strong> Giải thích lại cho một bạn chưa biết distributed training, tập trung 3 điểm: (1) vì sao phải <em>mean</em> thay vì <em>sum</em> khi 3 replica gộp gradient; (2) vì sao makespan 29.0 bị quyết định bởi stage 4.0 chứ không phải tổng 9.0; (3) mô phỏng NumPy trong bài khác gì <code>MirroredStrategy</code> thật — bạn chấm theo correctness, conceptual understanding, technical accuracy.</li>
+</ul>
+</div>
+
+<div class="v2-box v2-mastery">
+<h4>🎯 Mức độ thành thạo L0–L4 (§17)</h4>
+<label><input type="checkbox"><span><strong>L0 Unfamiliar</strong> — chưa giải thích được vì sao gradient phải averaging hay makespan 29.0 đến từ đâu.</span></label>
+<label><input type="checkbox"><span><strong>L1 Recognition</strong> — nhận diện được AllReduce-style mean, bottleneck stage và fill-and-drain khi đọc code <code>data_parallel_demo()</code>/<code>pipeline_timing_demo()</code>.</span></label>
+<label><input type="checkbox"><span><strong>L2 Understanding</strong> — tự giải thích bằng lời được mean = (1/N)·Σ gᵢ và makespan = 9.0 + 5 × 4.0 = 29.0 kèm tại sao sum sai.</span></label>
+<label><input type="checkbox"><span><strong>L3 Application</strong> — tự chạy script, đổi N replica và 3 stage trong Lab, đưa ra makespan đúng cho preset (3,3,3) = 24.0 và (5,1,2) = 33.0.</span></label>
+<label><input type="checkbox"><span><strong>L4 Transfer</strong> — áp dụng vào pipeline thật: đo bottleneck trước khi mua thêm GPU, chọn <code>MirroredStrategy</code>/<code>MultiWorkerMirroredStrategy</code>, và debug được lỗi gộp sum thay vì mean.</span></label>
+</div>
+
+<div class="v2-box v2-reflect">
+<h4>🪞 Tự phản tư (§16.10)</h4>
+<ol>
+<li>Điều gì trong bài (gradient averaging N=3 seed=42, hay fill-and-drain makespan 29.0) bạn hiểu rõ nhất — hãy giải thích lại bằng lời của mình mà không nhìn trang.</li>
+<li>Điều gì còn mơ hồ hoặc bạn chỉ nhớ thuộc lòng (ví dụ: tại sao throughput steady-state = 1/max(stage) chứ không phải 1/sum(stage))?</li>
+<li>Sai lầm nào bạn vừa mắc khi làm Lab A/Lab B (ví dụ: chỉnh nhầm stage không phải bottleneck, hoặc chọn sum thay vì mean) — lần sau bạn sẽ làm khác thế nào?</li>
+</ol>
+</div>
+
+<h3 style="margin-top:30px">Tóm tắt</h3>
+    <ul class="takeaways">
+      <li><strong>Data-parallel = average, không sum</strong> — 3 replica seed=42 gộp thành <span class="mono">[-0.554, -1.065, 0.586, 0.467]</span>; sum sẽ lớn gấp N lần và làm step không ổn định.</li>
+      <li><strong>Makespan = fill + (batches−1)×max(stage)</strong> — (3,2,4) × 6 batch = 9.0 + 5×4.0 = <span class="mono">29.0</span>.</li>
+      <li><strong>Bottleneck quyết định throughput</strong> — stage chậm nhất (4.0) chặn cả pipeline; các stage nhanh hơn chỉ tạo bubble.</li>
+      <li><strong>Cân bằng stage thắng</strong> — (3,3,3) cho 24.0 so với 29.0 dù tổng duration giống hệt (9.0).</li>
+      <li><strong>Mô phỏng ≠ triển khai</strong> — lab này là intuition; <code>MirroredStrategy</code> (19.11) và <code>MultiWorkerMirrored</code> (19.12) là code thật, benchmark lab 10 là số liệu thật.</li>
+    </ul>
+
+    <dl class="glossary">
+      <div><dt>data parallelism</dt><dd>Mỗi replica giữ <em>cùng</em> model, đọc <em>khác</em> shard data; gradient được đồng bộ (all-reduce) mỗi step để mọi replica cùng weight.</dd></div>
+      <div><dt>AllReduce</dt><dd>Thao tán dữ liệu: reduce (ghép — thường là mean) trên mọi node rồi scatter kết quả về mọi node. Lab mô phỏng phần toán <code>np.mean(..., axis=0)</code>.</dd></div>
+      <div><dt>gradient averaging</dt><dd><code>g = (1/N)·Σ gᵢ</code> — trung bình gradient replica, tương đương gradient của global batch. Khác <code>sum</code> ở hệ số 1/N.</dd></div>
+      <div><dt>pipeline stage</dt><dd>Một khâu riêng biệt trong chuỗi xử lý (mỗi stage 1 device/task). Bài này có 3 stage với duration (3.0, 2.0, 4.0).</dd></div>
+      <div><dt>makespan</dt><dd>Thời điểm <em>batch cuối</em> hoàn thành toàn bộ pipeline — tổng thời gian end-to-end. Mặc định script: <strong>29.0</strong>.</dd></div>
+      <div><dt>bottleneck</dt><dd>Stage chậm nhất — throughput steady-state = 1/max(stage_times). Tối ưu stage khác chỉ giảm makespan theo phần fill, không đổi throughput steady-state.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band footer">
+  <div class="wrap">
+    <span>Chapter 19 · Lesson 19.19 — Parallelism Concepts Demo</span>
+    <span class="mono">numpy only · seed=42 · 3 replica mean [-0.554…] · makespan 29.0</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+window.addEventListener("error", function (e) {
+  var box = document.querySelector(".lab-plot");
+  if (box && !box.dataset.jsErr) {
+    box.dataset.jsErr = "1";
+    var p = document.createElement("p");
+    p.className = "js-error";
+    p.textContent = "Lỗi JavaScript: " + (e.message || "không rõ") + " (dòng " + (e.lineno || "?") + ")";
+    box.insertBefore(p, box.firstChild);
+  }
+});
+
+/* ══ Dữ liệu — lấy từ scripts/19_parallelism_concepts_demo.py (seed=42) ══ */
+const LAB = {
+  grads: {
+    r2: [
+      [0.30471707975443135, -1.0399841062404955, 0.7504511958064572, 0.9405647163912139],
+      [-1.9510351886538364, -1.302179506862318, 0.12784040316728537, -0.3162425923435822]
+    ],
+    r3: [
+      [0.30471707975443135, -1.0399841062404955, 0.7504511958064572, 0.9405647163912139],
+      [-1.9510351886538364, -1.302179506862318, 0.12784040316728537, -0.3162425923435822],
+      [-0.016801157504288795, -0.85304392757358, 0.8793979748628286, 0.7777919354289483]
+    ],
+    r4: [
+      [0.30471707975443135, -1.0399841062404955, 0.7504511958064572, 0.9405647163912139],
+      [-1.9510351886538364, -1.302179506862318, 0.12784040316728537, -0.3162425923435822],
+      [-0.016801157504288795, -0.85304392757358, 0.8793979748628286, 0.7777919354289483],
+      [0.06603069756121605, 1.1272412069680329, 0.4675093422520456, -0.8592924628832382]
+    ]
+  },
+  /* mean chuẩn (đúng output script cho N=3) */
+  meanRef: {
+    r2: [-0.8231590544497025, -1.1710818065514068, 0.4391457994868713, 0.3121610620238158],
+    r3: [-0.5543730888012313, -1.0650691802254646, 0.5858965246121904, 0.46737135315885997],
+    r4: [-0.39927214221061946, -0.5169915834270902, 0.5562997290221542, 0.13570539914833543]
+  },
+  /* makespan preset đã verify bằng chính pipeline_timing_demo() */
+  presets: {
+    "3,2,4": { makespan: 29.0, times: [9.0, 13.0, 17.0, 21.0, 25.0, 29.0] },
+    "3,3,3": { makespan: 24.0, times: [9.0, 12.0, 15.0, 18.0, 21.0, 24.0] },
+    "5,1,2": { makespan: 33.0, times: [8.0, 13.0, 18.0, 23.0, 28.0, 33.0] },
+    "2,4,1": { makespan: 27.0, times: [7.0, 11.0, 15.0, 19.0, 23.0, 27.0] }
+  }
+};
+
+const $ = id => document.getElementById(id);
+const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const fmt = (v, d) => (Math.round(v * Math.pow(10, d)) / Math.pow(10, d)).toFixed(d);
+const norm = v => Math.sqrt(v.reduce((s, x) => s + x * x, 0));
+
+/* ══ Lab A: gradient averaging ══ */
+function aggregate(vecs, mode) {
+  const n = vecs.length, dim = vecs[0].length;
+  const out = [];
+  for (let d = 0; d < dim; d++) {
+    let s = 0;
+    for (let i = 0; i < n; i++) s += vecs[i][d];
+    out.push(mode === "sum" ? s : s / n);
+  }
+  return out;
+}
+
+function drawGrad() {
+  const key = $("repSelect").value;
+  const mode = $("aggSelect").value;
+  const vecs = LAB.grads[key];
+  const agg = aggregate(vecs, mode);
+  const ref = LAB.meanRef[key];
+  const n = vecs.length;
+
+  $("repLabel").textContent = n + " replica";
+  $("aggLabel").textContent = mode;
+  $("gradNote").textContent = "N=" + n + " · " + mode;
+
+  /* readout */
+  $("valAgg").textContent = "[" + agg.map(v => fmt(v, 3)).join(", ") + "]";
+  $("valNorm").textContent = fmt(norm(agg), 3);
+  $("valRepUsed").textContent = n + " / 3 vector";
+  if (mode === "mean") {
+    $("valRatio").textContent = "1.00× (chuẩn)";
+  } else {
+    $("valRatio").textContent = fmt(norm(agg) / norm(ref), 2) + "× norm mean";
+  }
+
+  let msg;
+  if (mode === "sum") {
+    msg = "SUM = Σ gᵢ: magnitude gấp N=" + n + " lần mean. Nếu giữ nguyên learning rate thì step effective cũng gấp " + n + " lần — đây là bug kinh điển khi scale replica.";
+  } else if (key === "r3") {
+    msg = "N=3, mean — đúng output in ra bởi data_parallel_demo(): [-0.554, -1.065, 0.586, 0.467]. Đây là gradient toàn cục tương đương 1 step trên global batch.";
+  } else if (key === "r2") {
+    msg = "N=2, mean: [-0.823, -1.171, 0.439, 0.312]. Ít replica hơn → mean lệch nhiều hơn khỏi giá trị N=3 ([-0.554...]) — cùng seed, khác số lần gọi rng.";
+  } else {
+    msg = "N=4, mean: [-0.399, -0.517, 0.556, 0.136]. Thêm replica thứ 4 ([0.066, 1.127, 0.468, -0.859]) kéo mean về phía nó — averaging nhạy với từng shard.";
+  }
+  $("gradInterpret").textContent = msg;
+
+  /* bảng */
+  const tb = $("gradTbody");
+  tb.innerHTML = "";
+  vecs.forEach((g, i) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML =
+      `<td class="mono">replica ${i}</td>` +
+      g.map(v => `<td class="num">${fmt(v, 3)}</td>`).join("") +
+      `<td class="num">${fmt(norm(g), 3)}</td>`;
+    tb.appendChild(tr);
+  });
+  const trA = document.createElement("tr");
+  trA.innerHTML =
+    `<td class="mono"><strong>${mode}</strong></td>` +
+    agg.map(v => `<td class="num"><strong class="good">${fmt(v, 3)}</strong></td>`).join("") +
+    `<td class="num"><strong>${fmt(norm(agg), 3)}</strong></td>`;
+  tb.appendChild(trA);
+
+  drawGradCanvas(vecs, agg, mode, n);
+}
+
+function drawGradCanvas(vecs, agg, mode, n) {
+  const c = $("gradCanvas"), ctx = c.getContext("2d");
+  const W = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const lineCol = cssVar("--line") || "#dfe4ec";
+  const mutedCol = cssVar("--muted") || "#5d6675";
+  const c0 = cssVar("--c0") || "#1f77b4";
+  const c1 = cssVar("--c1") || "#ff7f0e";
+  const repCols = [c0, cssVar("--success") || "#24734d", "#9467bd", "#8c564b"];
+
+  const padL = 60, padR = 24, padT = 46, padB = 46;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+
+  /* tất cả giá trị để lấy range */
+  let all = [];
+  vecs.forEach(g => all = all.concat(g));
+  all = all.concat(agg);
+  let vmin = Math.min(...all), vmax = Math.max(...all);
+  const span = (vmax - vmin) || 1;
+  vmin -= span * 0.12; vmax += span * 0.12;
+
+  const y = v => padT + plotH - (v - vmin) / (vmax - vmin) * plotH;
+
+  /* lưới + zero line */
+  ctx.strokeStyle = lineCol; ctx.lineWidth = 1;
+  for (let j = 0; j <= 4; j++) {
+    const yy = padT + j * plotH / 4;
+    ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(W - padR, yy); ctx.stroke();
+    const val = vmax - j * (vmax - vmin) / 4;
+    ctx.fillStyle = mutedCol; ctx.font = "11px ui-monospace, monospace"; ctx.textAlign = "right";
+    ctx.fillText(fmt(val, 2), padL - 8, yy + 4);
+  }
+  ctx.strokeStyle = mutedCol; ctx.lineWidth = 1.5;
+  if (vmin < 0 && vmax > 0) {
+    ctx.beginPath(); ctx.moveTo(padL, y(0)); ctx.lineTo(W - padR, y(0)); ctx.stroke();
+  }
+
+  /* 4 nhóm chiều, mỗi nhóm: N replica + 1 agg */
+  const groups = 4;
+  const gw = plotW / groups;
+  const inner = gw * 0.74;
+  const bars = n + 1;
+  const bw = inner / bars;
+
+  for (let d = 0; d < groups; d++) {
+    const x0 = padL + d * gw + (gw - inner) / 2;
+    for (let i = 0; i < n; i++) {
+      const v = vecs[i][d];
+      const bx = x0 + i * bw;
+      ctx.fillStyle = repCols[i % repCols.length];
+      ctx.globalAlpha = 0.75;
+      const y0 = Math.min(y(v), y(0)), h = Math.abs(y(v) - y(0));
+      ctx.fillRect(bx + 1, y0, bw - 3, Math.max(h, 1));
+      ctx.globalAlpha = 1;
+    }
+    /* agg bar */
+    const v = agg[d];
+    const bx = x0 + n * bw;
+    ctx.fillStyle = c1;
+    const y0 = Math.min(y(v), y(0)), h = Math.abs(y(v) - y(0));
+    ctx.fillRect(bx + 1, y0, bw - 3, Math.max(h, 1));
+    /* nhãn chiều */
+    ctx.fillStyle = mutedCol; ctx.font = "bold 12px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("g[" + d + "]", padL + d * gw + gw / 2, H - padB + 20);
+  }
+
+  /* trục */
+  ctx.strokeStyle = mutedCol; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, H - padB); ctx.lineTo(W - padR, H - padB); ctx.stroke();
+
+  /* title */
+  ctx.fillStyle = mutedCol; ctx.font = "bold 13px system-ui"; ctx.textAlign = "left";
+  ctx.fillText("N=" + n + " replicas · aggregation = " + mode + " · ‖g‖ = " + fmt(norm(agg), 3), padL, 24);
+}
+
+/* ══ Lab B: pipeline timing — cùng thuật toán với pipeline_timing_demo() ══ */
+function simulatePipeline(stageTimes, batches) {
+  const freeAt = stageTimes.map(() => 0);
+  const completions = [];
+  const segs = []; /* [batch][stage] = {start, finish} */
+  for (let b = 0; b < batches; b++) {
+    let ready = 0;
+    const row = [];
+    for (let s = 0; s < stageTimes.length; s++) {
+      const start = Math.max(ready, freeAt[s]);
+      const finish = start + stageTimes[s];
+      freeAt[s] = finish;
+      ready = finish;
+      row.push({ start: start, finish: finish });
+    }
+    segs.push(row);
+    completions.push(ready);
+  }
+  return { completions: completions, segs: segs, makespan: completions[batches - 1] };
+}
+
+function drawPipe() {
+  const st = [parseFloat($("st0").value), parseFloat($("st1").value), parseFloat($("st2").value)];
+  const batches = parseInt($("batches").value, 10);
+
+  $("st0v").textContent = fmt(st[0], 1);
+  $("st1v").textContent = fmt(st[1], 1);
+  $("st2v").textContent = fmt(st[2], 1);
+  $("batchesv").textContent = String(batches);
+
+  const r = simulatePipeline(st, batches);
+  const maxSt = Math.max(...st);
+  const sumSt = st.reduce((a, b) => a + b, 0);
+  const bottleneckIdx = st.indexOf(maxSt);
+  const bubble = st.reduce((a, d) => a + (maxSt - d), 0) * batches;
+
+  $("valMakespan").textContent = fmt(r.makespan, 1);
+  $("valThroughput").textContent = fmt(1 / maxSt, 3) + " batch/giây";
+  $("valBottleneck").textContent = "stage " + bottleneckIdx + " (" + fmt(maxSt, 1) + ")";
+  $("valBubble").textContent = fmt(bubble, 1) + " đơn vị";
+
+  const key = st.map(v => fmt(v, 1)).join(",");
+  const known = LAB.presets[key];
+  let msg;
+  if (known) {
+    const ok = Math.abs(known.makespan - r.makespan) < 1e-9;
+    msg = "Preset (" + key + ") × " + batches + " batch → makespan " + fmt(r.makespan, 1) +
+      (ok ? " — khớp đúng output của pipeline_timing_demo()." : " — lệch, kiểm tra lại.");
+  } else if (batches === 6 && st[0] === 3 && st[1] === 2 && st[2] === 4) {
+    msg = "Mặc định script: makespan 29.0, completion [9.0, 13.0, 17.0, 21.0, 25.0, 29.0].";
+  } else {
+    msg = "Makespan = fill (" + fmt(sumSt, 1) + ") + (batches−1)×max (" + fmt(maxSt, 1) +
+      ") = " + fmt(sumSt + (batches - 1) * maxSt, 1) +
+      ". Bottleneck là stage " + bottleneckIdx + " — các stage nhanh hơn chỉ tạo bubble.";
+  }
+  $("pipeInterpret").textContent = msg;
+  $("pipeNote").textContent = "bottleneck = stage " + bottleneckIdx + " (" + fmt(maxSt, 1) + ")";
+
+  /* bảng completion */
+  const tb = $("pipeTbody");
+  tb.innerHTML = "";
+  r.completions.forEach((t, i) => {
+    const tr = document.createElement("tr");
+    const delta = i === 0 ? fmt(t, 1) : fmt(t - r.completions[i - 1], 1);
+    let note = "";
+    if (i === 0) note = "<span class='muted'>fill — đi hết 3 stage</span>";
+    else if (Math.abs((t - r.completions[i - 1]) - maxSt) < 1e-9) note = "<span class='good'>steady-state = max(stage)</span>";
+    else note = "<span class='muted'>chờ stage " + bottleneckIdx + "</span>";
+    tr.innerHTML =
+      `<td class="num">${i + 1}</td>` +
+      `<td class="num">${fmt(t, 1)}</td>` +
+      `<td class="num">${delta}</td>` +
+      `<td>${note}</td>`;
+    tb.appendChild(tr);
+  });
+
+  drawPipeCanvas(r.segs, st, batches, maxSt);
+}
+
+function drawPipeCanvas(segs, st, batches, maxSt) {
+  const c = $("pipeCanvas"), ctx = c.getContext("2d");
+  const W = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const lineCol = cssVar("--line") || "#dfe4ec";
+  const mutedCol = cssVar("--muted") || "#5d6675";
+  const stageCols = [cssVar("--c0") || "#1f77b4", cssVar("--c1") || "#ff7f0e", cssVar("--success") || "#24734d"];
+
+  const padL = 64, padR = 20, padT = 46, padB = 44;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+
+  let tmax = 0;
+  segs.forEach(row => row.forEach(s => { if (s.finish > tmax) tmax = s.finish; }));
+  tmax = tmax || 1;
+  const x = t => padL + t / tmax * plotW;
+
+  const rowH = plotH / batches;
+  const barH = Math.min(rowH * 0.66, 26);
+
+  /* lưới dọc */
+  ctx.strokeStyle = lineCol; ctx.lineWidth = 1;
+  const ticks = 6;
+  for (let j = 0; j <= ticks; j++) {
+    const t = tmax * j / ticks;
+    const xx = x(t);
+    ctx.beginPath(); ctx.moveTo(xx, padT); ctx.lineTo(xx, H - padB); ctx.stroke();
+    ctx.fillStyle = mutedCol; ctx.font = "11px ui-monospace, monospace"; ctx.textAlign = "center";
+    ctx.fillText(fmt(t, 1), xx, H - padB + 16);
+  }
+
+  /* các segment */
+  segs.forEach((row, b) => {
+    const yc = padT + b * rowH + rowH / 2;
+    row.forEach((s, stg) => {
+      const x0 = x(s.start), x1 = x(s.finish);
+      ctx.fillStyle = stageCols[stg % stageCols.length];
+      ctx.globalAlpha = 0.88;
+      ctx.fillRect(x0, yc - barH / 2, Math.max(x1 - x0, 1.5), barH);
+      ctx.globalAlpha = 1;
+      /* bubble: khoảng trống trước segment */
+      if (s.start > (b === 0 ? 0 : row[b - 1] ? 0 : 0) && s.start > 0) {
+        const prevEnd = stg === 0 ? (b === 0 ? 0 : segs[b - 1][segs[b - 1].length - 1].finish) : row[stg - 1].finish;
+        if (s.start > prevEnd + 1e-9) {
+          ctx.fillStyle = lineCol;
+          ctx.fillRect(x(prevEnd), yc - barH / 2, x(s.start) - x(prevEnd), barH);
+        }
+      }
+    });
+    /* nhãn batch */
+    ctx.fillStyle = mutedCol; ctx.font = "11px ui-monospace, monospace"; ctx.textAlign = "right";
+    ctx.fillText("b" + (b + 1), padL - 8, yc + 4);
+  });
+
+  /* nhãn stage bên trái (theo hàng đầu) */
+  ctx.textAlign = "left"; ctx.font = "bold 11px system-ui";
+  for (let s = 0; s < 3; s++) {
+    ctx.fillStyle = stageCols[s];
+    ctx.fillText("stage " + s + " (" + fmt(st[s], 1) + ")", padL + 4, padT - 14 + 0);
+    /* chỉ in legend 1 dòng: dùng vị trí so le */
+    break;
+  }
+
+  /* trục */
+  ctx.strokeStyle = mutedCol; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, H - padB); ctx.lineTo(W - padR, H - padB); ctx.stroke();
+
+  ctx.fillStyle = mutedCol; ctx.font = "bold 13px system-ui"; ctx.textAlign = "left";
+  ctx.fillText("Gantt · " + batches + " batch · makespan " + fmt(segs[batches - 1][2].finish, 1) + " · bottleneck stage " + st.indexOf(maxSt), padL, 24);
+}
+
+/* ══ Bind ══ */
+["repSelect", "aggSelect"].forEach(id => $(id).addEventListener("change", drawGrad));
+["st0", "st1", "st2", "batches"].forEach(id => $(id).addEventListener("input", drawPipe));
+drawGrad();
+drawPipe();
+
+/* ══ Hiện/ẩn đáp án 6 câu ══ */
+document.querySelectorAll(".reveal-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const answer = document.getElementById(btn.dataset.answer);
+    const open = answer.hidden;
+    answer.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Ẩn đáp án" : "Hiện đáp án";
+  });
+});
+
+/* ══ Nút Copy ══ */
+document.querySelectorAll(".snippet, .terminal").forEach(box => {
+  const head = box.querySelector("header");
+  const pre = box.querySelector("pre");
+  if (!head || !pre) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      btn.textContent = "Đã copy";
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      btn.textContent = "Đã chọn — Ctrl+C";
+    }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+  head.appendChild(btn);
+});
+
+/* ══ Tiến độ ══ */
+function updateProgress() {
+  const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+  const n = boxes.filter(b => b.checked).length;
+  $("pCount").textContent = `${n}/${boxes.length}`;
+  $("pFill").style.width = `${(n / boxes.length) * 100}%`;
+  try { localStorage.setItem("l1919-progress", JSON.stringify(boxes.map(b => b.checked))); } catch (e) {}
+}
+try {
+  const boxes = [...document.querySelectorAll("#tasklist input[type=checkbox]")];
+  const saved = JSON.parse(localStorage.getItem("l1919-progress") || "null");
+  if (Array.isArray(saved)) boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+} catch (e) {}
+document.querySelectorAll("#tasklist input[type=checkbox]").forEach(b => b.addEventListener("change", updateProgress));
+updateProgress();
+</script>
