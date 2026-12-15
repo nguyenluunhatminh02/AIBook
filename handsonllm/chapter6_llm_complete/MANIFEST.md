@@ -1,0 +1,42 @@
+# Manifest — Chapter 6
+
+- `MANIFEST.md` — this file; inventory of chapter contents
+- `README.md` — setup and package guide
+- `CHAPTER6_RESULTS.md` — validation scope and results
+- `PRACTICE_EXERCISES.md` — original practice tasks aligned with Chapter 6
+- `requirements.txt` — lightweight offline dependencies
+- `requirements-llm.txt` — optional Phi-3 inference dependencies
+- `run_all_offline.py` — executes all offline Python labs
+- `scripts/common.py` — shared offline utilities for Chapter 6 prompt-engineering labs
+- `scripts/check_environment.py` — prints Python, platform, and dependency versions
+- `scripts/01_model_selection_and_generation.py` — model selection guide and offline generation demo
+- `scripts/02_decoding_parameters.py` — temperature, top-k, and top-p decoding distributions
+- `scripts/03_prompt_components.py` — prompt component assembly lab
+- `scripts/04_instruction_and_few_shot.py` — instruction-based and few-shot prompting lab
+- `scripts/05_prompt_chains.py` — prompt chaining lab
+- `scripts/06_reasoning_strategies.py` — chain-of-thought, self-consistency, and tree-style offline examples
+- `scripts/07_output_verification.py` — output validation lab
+- `scripts/08_phi3_generation.py` — optional real text generation with the book's Phi-3-mini example
+- `notebooks/01_model_selection_and_generation.ipynb` — source notebook
+- `notebooks/02_decoding_parameters.ipynb` — source notebook
+- `notebooks/03_prompt_components.ipynb` — source notebook
+- `notebooks/04_instruction_and_few_shot.ipynb` — source notebook
+- `notebooks/05_prompt_chains.ipynb` — source notebook
+- `notebooks/06_reasoning_strategies.ipynb` — source notebook
+- `notebooks/07_output_verification.ipynb` — source notebook
+- `notebooks/executed/01_model_selection_and_generation_executed.ipynb` — executed copy of `notebooks/01_model_selection_and_generation.ipynb`
+- `notebooks/executed/02_decoding_parameters_executed.ipynb` — executed copy of `notebooks/02_decoding_parameters.ipynb`
+- `notebooks/executed/03_prompt_components_executed.ipynb` — executed copy of `notebooks/03_prompt_components.ipynb`
+- `notebooks/executed/04_instruction_and_few_shot_executed.ipynb` — executed copy of `notebooks/04_instruction_and_few_shot.ipynb`
+- `notebooks/executed/05_prompt_chains_executed.ipynb` — executed copy of `notebooks/05_prompt_chains.ipynb`
+- `notebooks/executed/06_reasoning_strategies_executed.ipynb` — executed copy of `notebooks/06_reasoning_strategies.ipynb`
+- `notebooks/executed/07_output_verification_executed.ipynb` — executed copy of `notebooks/07_output_verification.ipynb`
+- `data/prompt_examples.json` — small synthetic prompt examples
+- `outputs/01_temperature_distributions.png` — temperature distribution figure
+- `outputs/02_topk_topp_comparison.png` — top-k and top-p comparison figure
+- `outputs/output_validation_examples.json` — accepted and rejected validation samples
+- `outputs/prompt_chain_example.json` — prompt chain example output
+- `outputs/prompt_components_example.json` — prompt components example output
+- `outputs/reasoning_strategy_demo.json` — reasoning strategy demo output
+- `docs/CHAPTER6_SCOPE.md` — source-aligned chapter map
+- `interactive_chapter6_overview.html` — browser-based decoding-parameter demo

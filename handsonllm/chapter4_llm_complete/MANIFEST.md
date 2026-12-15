@@ -1,0 +1,43 @@
+# Manifest
+
+Total files (excluding this manifest): 39
+
+- `.env.example`
+- `CHAPTER4_RESULTS.md`
+- `CHAPTER4_SCOPE.md`
+- `PRACTICE_EXERCISES.md`
+- `README.md`
+- `data/README.md`
+- `data/offline_movie_reviews.csv`
+- `notebooks/01_data_and_baseline.ipynb`
+- `notebooks/02_task_specific_roberta.ipynb`
+- `notebooks/03_supervised_embedding_classifier.ipynb`
+- `notebooks/04_centroid_and_zero_shot.ipynb`
+- `notebooks/05_flan_t5_generative.ipynb`
+- `notebooks/06_openai_responses_classification.ipynb`
+- `notebooks/07_review_and_exercises.ipynb`
+- `notebooks/executed/01_data_and_baseline_executed.ipynb`
+- `notebooks/executed/02_task_specific_roberta_executed.ipynb`
+- `notebooks/executed/03_supervised_embedding_classifier_executed.ipynb`
+- `notebooks/executed/04_centroid_and_zero_shot_executed.ipynb`
+- `notebooks/executed/05_flan_t5_generative_executed.ipynb`
+- `notebooks/executed/06_openai_responses_classification_executed.ipynb`
+- `notebooks/executed/07_review_and_exercises_executed.ipynb`
+- `outputs/official_notebook_reported_accuracy.png`
+- `outputs/official_notebook_reported_results.csv`
+- `outputs/offline_baseline_metrics.csv`
+- `outputs/offline_confusion_matrix.png`
+- `requirements-llm.txt`
+- `requirements-openai.txt`
+- `requirements.txt`
+- `run_chapter4.py`
+- `scripts/check_environment.py`
+- `scripts/run_all_offline.py`
+- `scripts/run_embedding_classifier.py`
+- `scripts/run_embedding_zero_shot.py`
+- `scripts/run_flan_t5.py`
+- `scripts/run_offline_baseline.py`
+- `scripts/run_openai_responses.py`
+- `scripts/run_roberta_classifier.py`
+- `src/__init__.py`
+- `src/chapter4_utils.py`

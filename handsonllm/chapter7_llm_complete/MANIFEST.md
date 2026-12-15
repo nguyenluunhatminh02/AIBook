@@ -1,0 +1,40 @@
+# Manifest
+
+Total files: 36
+
+- `CHAPTER7_RESULTS.md`
+- `EXERCISES.md`
+- `README.md`
+- `chapter7_core.py`
+- `data/sample_conversation.json`
+- `docs/CHAPTER7_SCOPE.md`
+- `docs/LANGCHAIN_COMPATIBILITY.md`
+- `interactive_chapter7_overview.html`
+- `MANIFEST.md`
+- `notebooks/01_model_io_quantization_gguf.ipynb`
+- `notebooks/02_prompt_templates_and_chains.ipynb`
+- `notebooks/03_conversation_memory.ipynb`
+- `notebooks/04_agents_and_react.ipynb`
+- `notebooks/05_integrated_llm_system.ipynb`
+- `notebooks/06_chapter7_review_exercises.ipynb`
+- `notebooks/executed/01_model_io_quantization_gguf.ipynb`
+- `notebooks/executed/02_prompt_templates_and_chains.ipynb`
+- `notebooks/executed/03_conversation_memory.ipynb`
+- `notebooks/executed/04_agents_and_react.ipynb`
+- `notebooks/executed/05_integrated_llm_system.ipynb`
+- `notebooks/executed/06_chapter7_review_exercises.ipynb`
+- `outputs/01_quantization_histogram.png`
+- `outputs/02_memory_strategy_comparison.png`
+- `outputs/03_chapter7_architecture.png`
+- `requirements-llm.txt`
+- `requirements.txt`
+- `scripts/01_quantization_and_gguf.py`
+- `scripts/02_prompt_templates_and_chains.py`
+- `scripts/03_conversation_memory.py`
+- `scripts/04_agents_and_react.py`
+- `scripts/05_integrated_system.py`
+- `scripts/06_chapter7_review.py`
+- `scripts/07_optional_gguf_inference.py`
+- `scripts/check_environment.py`
+- `scripts/optional_langchain_book_api.py`
+- `scripts/run_all_offline.py`

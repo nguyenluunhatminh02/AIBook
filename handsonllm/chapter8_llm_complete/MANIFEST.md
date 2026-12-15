@@ -1,0 +1,71 @@
+# Chapter 8 File Manifest
+
+- Python files: 23
+- Source notebooks: 8
+- Executed notebooks: 8
+- Files listed: 64
+
+- `.env.example`
+- `.gitignore`
+- `CHAPTER8_RESULTS.md`
+- `EXERCISES.md`
+- `MANIFEST.md`
+- `README.md`
+- `build_notebooks.py`
+- `data/documents.csv`
+- `data/queries.csv`
+- `data/queries_and_relevance.json`
+- `docs/CHAPTER8_SCOPE.md`
+- `docs/OPTIONAL_MODEL_PATHS.md`
+- `interactive_chapter8_overview.html`
+- `notebooks/01_data_and_chunking.ipynb`
+- `notebooks/02_dense_retrieval.ipynb`
+- `notebooks/03_hybrid_search_and_indexes.ipynb`
+- `notebooks/04_reranking.ipynb`
+- `notebooks/05_retrieval_evaluation.ipynb`
+- `notebooks/06_rag_grounded_generation.ipynb`
+- `notebooks/07_advanced_rag.ipynb`
+- `notebooks/08_rag_evaluation_and_exercises.ipynb`
+- `notebooks/executed/01_data_and_chunking.ipynb`
+- `notebooks/executed/02_dense_retrieval.ipynb`
+- `notebooks/executed/03_hybrid_search_and_indexes.ipynb`
+- `notebooks/executed/04_reranking.ipynb`
+- `notebooks/executed/05_retrieval_evaluation.ipynb`
+- `notebooks/executed/06_rag_grounded_generation.ipynb`
+- `notebooks/executed/07_advanced_rag.ipynb`
+- `notebooks/executed/08_rag_evaluation_and_exercises.ipynb`
+- `outputs/01_chunk_length_distribution.png`
+- `outputs/02_retrieval_map_comparison.png`
+- `outputs/03_two_stage_reranking.png`
+- `outputs/dense_vs_bm25.csv`
+- `outputs/document_chunks.csv`
+- `outputs/hybrid_search_comparison.csv`
+- `outputs/rag_offline_evidence.json`
+- `outputs/retrieval_metrics_per_query.csv`
+- `outputs/retrieval_metrics_summary.csv`
+- `requirements-api.txt`
+- `requirements-full.txt`
+- `requirements-llm.txt`
+- `requirements.txt`
+- `run_chapter8.py`
+- `scripts/01_data_chunking.py`
+- `scripts/02_dense_retrieval.py`
+- `scripts/03_hybrid_search.py`
+- `scripts/04_reranking.py`
+- `scripts/05_retrieval_evaluation.py`
+- `scripts/06_rag_grounding.py`
+- `scripts/07_advanced_rag.py`
+- `scripts/08_rag_evaluation.py`
+- `scripts/09_make_figures.py`
+- `scripts/optional_cohere_rag.py`
+- `scripts/optional_cross_encoder.py`
+- `scripts/optional_faiss_index.py`
+- `scripts/optional_finetune_retriever.py`
+- `scripts/optional_gguf_rag.py`
+- `scripts/optional_sentence_transformer.py`
+- `scripts/run_all_offline.py`
+- `src/chapter8/__init__.py`
+- `src/chapter8/data.py`
+- `src/chapter8/metrics.py`
+- `src/chapter8/rag.py`
+- `src/chapter8/retrieval.py`
