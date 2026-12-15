@@ -17,6 +17,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--episodes', type=int, default=250)
     parser.add_argument('--seed', type=int, default=42)
+    parser.add_argument('--save', default='outputs/actor_critic_cartpole.keras')
     args = parser.parse_args()
     tf = require_tensorflow(); set_seed(args.seed)
     rng = np.random.default_rng(args.seed)
@@ -61,8 +62,8 @@ def main():
                 print(f'episode={episode+1:4d} mean_return_10={np.mean(returns[-10:]):.1f} actor={float(actor_loss):.4f} critic={float(critic_loss):.4f}')
     finally:
         env.close()
-    model.save('outputs/actor_critic_cartpole.keras')
-    print('Saved outputs/actor_critic_cartpole.keras')
+    model.save(args.save)
+    print(f'Saved Actor-Critic to {args.save}')
 
 
 if __name__ == '__main__':

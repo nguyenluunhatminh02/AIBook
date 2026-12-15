@@ -17,8 +17,7 @@ Bilingual lesson materials based on Chapter 5 of *Hands-On Machine Learning with
 
 | File | Status | Description |
 | --- | --- | --- |
-| `interactive_lesson_5_1.html` | **current** (~80KB) | Lesson 5.1 in the 5-block template: Theory → Implementation → Experiment → Engineering → Assessment. Margin explorer lab: C slider (11 real sklearn solutions) + drag test points, C sweep table, 3 sample points, Socratic checks. |
-| `interactive_lesson_5_2.html` | **legacy** (~17KB) | Old non-template Lesson 5.2 page (Hard Margin vs Soft Margin). Superseded — use `../chapter5_lesson_5_2/interactive_lesson_5_2.html`. |
+| `interactive_lesson_5_1.html` | **current** (~100KB) | Lesson 5.1 in the 5-block template: Theory → Implementation → Experiment → Engineering → Assessment. Margin explorer lab: C slider (11 real sklearn solutions) + drag test points, C sweep table, 3 sample points, Socratic checks. |
 | `lesson_5_1_svm_intuition.html` | **legacy** (~152KB) | Standalone demo page for SVM intuition (pre-template). |
 | `lesson_5_1_svm_intuition.py` | **legacy script** | Minimal runnable demo: `make_blobs` 60 points → `SVC(kernel="linear", C=10)` → prints support vectors and decision scores, saves `svm_intuition_plot.png`. |
 | `lesson_5_2_hard_soft_margin.py` | **legacy script** | Earlier version of the hard/soft-margin experiment (linprog feasibility + C sweep + Iris example). Canonical version lives in `../chapter5_lesson_5_2/`. |

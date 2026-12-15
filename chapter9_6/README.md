@@ -54,7 +54,7 @@ Chạy `python lesson_9_6_image_segmentation.py` (seed 42, astronaut 512×512 = 
 - Inertia giảm ~3.5× khi tăng k từ 3 → 8, và ~2.3× khi tăng k từ 8 → 16.
 - Elbow thường ở k=8: chi tiết tốt (khuôn mặt, mũ, áo, nền) mà không quá nhiều màu.
 - Iterations tăng theo k (5 → 22 → 72) — K-Means cần nhiều vòng lặp hơn để hội tụ với nhiều cluster.
-- Compression: k=8 nén ~2.1M lần (256³ / 8 màu) so với ảnh gốc.
+- Color reduction: k=8 giảm ~14.2K lần số màu (113.382 màu riêng biệt của ảnh xuống 8).
 
 ## Important interpretation notes
 

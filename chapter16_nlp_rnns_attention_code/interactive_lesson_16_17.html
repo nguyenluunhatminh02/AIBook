@@ -1,3 +1,6 @@
+<!doctype html>
+<html lang="vi">
+<head>
 <meta charset="utf-8">
 <title>16.17 Sequence Classification with Attention</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='5' cy='11' r='5' fill='%231f77b4'/><circle cx='11' cy='5' r='5' fill='%23ff7f0e'/></svg>">
@@ -866,6 +869,7 @@ table.preds td .good { color: var(--success); font-weight: 600; }
   color: var(--muted);
 }
 </style>
+</head>
 <body>
 <header class="band topbar">
   <div class="wrap">
@@ -980,7 +984,50 @@ attention = sự chú ý (mỗi vị trí "nhìn" các vị trí khác với tr�
       0. Đó chính là bug mà mask sửa, và cũng là cách bạn tự verify
       mọi model pooling trước khi tin kết quả.
     </div>
-  </div>
+  <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao phải gom chuỗi (pooling) trước khi classify?</summary>
+      <div class="soc-a">Dense(1) cần đúng <strong>một vector</strong> làm đầu vào, còn input là chuỗi <code>(batch, 120)</code>. Pooling là phép "chiếu" ma trận token → vector 128-d, giữ thông tin toàn cục. Không pooling thì phải lấy vị trí cố định (phụ thuộc vị trí token) hoặc flatten (kích thước phụ thuộc max_length, tham số phình to). <strong>Tự kiểm chứng:</strong> in <code>pooled.shape</code> = (batch, 128) — độc lập với cách pad, đó là hợp đồng của pooling.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất mask-aware mean pooling là gì?</summary>
+      <div class="soc-a">Trung bình có trọng số: trọng số = mask ∈ {0,1} → mẫu tử chỉ cộng token thật, mẫu số chỉ đếm token thật. Về mặt toán: <code>pooled = E[x | vị trí không phải padding]</code>. Điểm then chốt: <strong>mask vừa loại bỏ (nhân 0) vừa chuẩn hoá (chia số lượng)</strong> — thiếu vế nào cũng sai (nhân 0 nhưng chia 120 vẫn loãng; đếm token thật nhưng vẫn cộng padding thì vẫn sai).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao tự verify mask hoạt động đúng trong model thật?</summary>
+      <div class="soc-a">(1) <strong>Unit test pooling:</strong> 2 chuỗi khác padding nhưng cùng token thật → pooled phải bằng nhau (mask-aware); (2) <strong>Gradient check:</strong> position padding có grad = 0; (3) <strong>Lab trên trang này:</strong> naive vs masked khi kéo slider; (4) <strong>End-to-end:</strong> train 2 version — tắt mask (naive) và bật mask — so <code>validation accuracy</code> (version mask thường ổn định hơn với batch nhiều review ngắn).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu thay padding="post" bằng padding="pre" thì sao?</summary>
+      <div class="soc-a">Mask (<code>not_equal(0)</code>) vẫn đúng — 0 vẫn là pad, bất kể pad nằm đầu hay cuối. Nhưng các giả định <em>vị trí</em> khác sẽ sai: code pool "token thật cuối cùng" bằng <code>last_nonzero</code> phải đổi; positional encoding của Transformer (nếu thêm) lại "thích" pre-padding để token thật luôn ở cuối. <strong>Bài này pad post</strong> — và inference phải dùng đúng <code>padding="post", truncating="post"</code> như lúc train.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Attention pooling vs mean pooling — đánh đổi gì?</summary>
+      <div class="soc-a"><strong>Mean có mask:</strong> O(n), không tham số, ổn định, nhưng trọng số đều — không biết token nào quan trọng. <strong>Self-attention:</strong> weight theo nội dung (học được), 4 head = 4 góc nhìn, nhưng O(n²) theo độ dài và cần data đủ để học Q/K. Bài này dùng <em>cả hai</em>: MHA để trộn, mean để gộp — hoặc khiêm tốn về chi phí ở bước cuối. Thực hành: thêm 1 lớp attention pooling cuối nếu mean là bottleneck.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Mô hình này có thể hỏng thế nào?</summary>
+      <div class="soc-a">(1) <strong>Quên mask ở một trong hai chỗ</strong> → attention nhìn padding hoặc pooling loãng; (2) <strong>Khác semantics pad giữa train/inference</strong> → mask sai âm thầm; (3) <strong>max_length quá lớn</strong> → O(n²) attention tốn, batch nhỏ, train chậm; (4) <strong>vocab-size khác lúc train</strong> → id ngoài vùng Embedding; (5) <strong>NaN loss</strong> → kiểm tra mẫu số pooling và gradient.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết classifier có học thật chứ không phải học padding?</summary>
+      <div class="soc-a">(1) <strong>Permutation test:</strong> xáo trộn token thật → accuracy về gần baseline; (2) <strong>Padding invariance:</strong> predict cùng review với max_length khác nhau (pad thêm) — xác suất phải gần bằng (đúng với mask-aware pooling); (3) <strong>Sanity baseline:</strong> so với majority class và với GRU 16.3 trên cùng split; (4) Đọc <code>validation_split=0.1</code> mỗi epoch — train cao mà val bằng baseline = overfit/padding artifact.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ bài này với các bài còn lại của chương 16?</summary>
+      <div class="soc-a">16.0–16.2 (tokenization &amp; Char-RNN) cho phần dữ liệu chuỗi; <strong>16.3</strong> chính là baseline GRU + mask của cùng bài toán IMDb; 16.6 (Luong attention) và <strong>16.7</strong> (attention math NumPy) giải thích "attention" mà bài này gọi tên; <strong>16.8</strong> là MultiHeadAttention + LayerNorm component; 16.9 (Transformer NMT) thêm causal mask; lab 11 (mini GPT — <code>11_mini_gpt_causal_language_model.py</code>, chưa có trang lesson riêng) &amp; 16.14 (DistilBERT fine-tune IMDb) đi tiếp theo hướng pretrained — bài 16.17 là cây cầu từ RNN-masking sang attention-pooling thuần.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng kỹ thuật này vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Sentiment/toxicity classifier</strong> cho review, comment, ticket — đúng pattern bài này; (2) <strong>Intent classification</strong> cho chatbot (chuỗi ngắn, latency thấp); (3) <strong>Embedding cho search:</strong> pooled vector 128-d làm sentence embedding, index bằng FAISS/Annoy; (4) <strong>Long-doc:</strong> chunk document theo 120 token rồi mean-pool theo chunk. <strong>Production:</strong> lưu .keras, pin <code>max_length/padding</code> trong config, thêm unit test padding-invariance vào CI.</div>
+      </details>
+    </div>
+    </div>
 </section>
 
 <section class="band section" id="implementation">
@@ -1087,6 +1134,7 @@ Test: {'loss': &lt;float&gt;, 'accuracy': &lt;float&gt;}   <span class="dim"># �
       <span class="block-no">03</span>
       <span class="eyebrow">Experiment — Interactive Visualization</span>
     </div>
+    <p class="run-label-row" style="margin:6px 0 10px"><span class="run-label" data-run="NOT RUN IN BUILD ENVIRONMENT" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #b91c1c;color:#b91c1c;background:#fdecec;margin-right:6px">NOT RUN IN BUILD ENVIRONMENT</span><span class="run-label" data-run="ILLUSTRATIVE" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #a16207;color:#a16207;background:#fdf3e0;margin-right:6px">ILLUSTRATIVE</span></p>
     <h2>Pooling &amp; mask explorer — padding có làm loãng vector không?</h2>
     <p class="intro prose">
       Lab dùng <em>chuỗi token minh hoạ</em> 12 vị trí (không phải số đo
@@ -1214,7 +1262,7 @@ Test: {'loss': &lt;float&gt;, 'accuracy': &lt;float&gt;}   <span class="dim"># �
       </li>
       <li>
         <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
-        <p>Chuỗi rất dài (O(n²)attention tốn — cắt <code>max_length</code> hoặc dùng chunking/local attention). Task cần cấu trúc tuần tự chặt (dịch máy, LM) thì phải có causal decoder (16.9). Dataset nhỏ + latency nghiêm ngặt: baseline GRU (16.3) có thể đủ và rẻ hơn.</p>
+        <p>Chuỗi rất dài (O(n²) attention tốn — cắt <code>max_length</code> hoặc dùng chunking/local attention). Task cần cấu trúc tuần tự chặt (dịch máy, LM) thì phải có causal decoder (16.9). Dataset nhỏ + latency nghiêm ngặt: baseline GRU (16.3) có thể đủ và rẻ hơn.</p>
       </li>
       <li>
         <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
@@ -1328,53 +1376,7 @@ Test: {'loss': &lt;float&gt;, 'accuracy': &lt;float&gt;}   <span class="dim"># �
       <div class="answer" id="a6" hidden>
         <strong>Cùng một bài toán (IMDb), cùng một bài toán với padding</strong> — 16.3 để GRU "bỏ qua" timestep pad bằng <code>mask_zero=True</code> rồi lấy hidden cuối; 16.17 để attention "trộn" mọi vị trí có mask rồi gộp bằng mean có mask. GRU: O(n), tuần tự, hợp chuỗi dài vừa; attention: O(n²) nhưng mỗi token "nhìn" trực tiếp token khác (không bị bottleneck trạng thái cuối), hợp chuỗi ngắn–vừa và muốn vector gộp ổn định. Thực tế: chạy cả hai baseline rồi so dict <code>Test</code> trên cùng seed.
       </div>
-    </div>
-
-    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
-    <p class="intro prose" style="margin-bottom:0">
-      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
-      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
-    </p>
-
-    <div class="socratic">
-      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao phải gom chuỗi (pooling) trước khi classify?</summary>
-      <div class="soc-a">Dense(1) cần đúng <strong>một vector</strong> làm đầu vào, còn input là chuỗi <code>(batch, 120)</code>. Pooling là phép "chiếu" ma trận token → vector 128-d, giữ thông tin toàn cục. Không pooling thì phải lấy vị trí cố định (phụ thuộc vị trí token) hoặc flatten (kích thước phụ thuộc max_length, tham số phình to). <strong>Tự kiểm chứng:</strong> in <code>pooled.shape</code> = (batch, 128) — độc lập với cách pad, đó là hợp đồng của pooling.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất mask-aware mean pooling là gì?</summary>
-      <div class="soc-a">Trung bình có trọng số: trọng số = mask ∈ {0,1} → mẫu tử chỉ cộng token thật, mẫu số chỉ đếm token thật. Về mặt toán: <code>pooled = E[x | vị trí không phải padding]</code>. Điểm then chốt: <strong>mask vừa loại bỏ (nhân 0) vừa chuẩn hoá (chia số lượng)</strong> — thiếu vế nào cũng sai (nhân 0 nhưng chia 120 vẫn loãng; đếm token thật nhưng vẫn cộng padding thì vẫn sai).</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao tự verify mask hoạt động đúng trong model thật?</summary>
-      <div class="soc-a">(1) <strong>Unit test pooling:</strong> 2 chuỗi khác padding nhưng cùng token thật → pooled phải bằng nhau (mask-aware); (2) <strong>Gradient check:</strong> position padding có grad = 0; (3) <strong>Lab trên trang này:</strong> naive vs masked khi kéo slider; (4) <strong>End-to-end:</strong> train 2 version — tắt mask (naive) và bật mask — so <code>validation accuracy</code> (version mask thường ổn định hơn với batch nhiều review ngắn).</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu thay padding="post" bằng padding="pre" thì sao?</summary>
-      <div class="soc-a">Mask (<code>not_equal(0)</code>) vẫn đúng — 0 vẫn là pad, bất kể pad nằm đầu hay cuối. Nhưng các giả định <em>vị trí</em> khác sẽ sai: code pool "token thật cuối cùng" bằng <code>last_nonzero</code> phải đổi; positional encoding của Transformer (nếu thêm) lại "thích" pre-padding để token thật luôn ở cuối. <strong>Bài này pad post</strong> — và inference phải dùng đúng <code>padding="post", truncating="post"</code> như lúc train.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Attention pooling vs mean pooling — đánh đổi gì?</summary>
-      <div class="soc-a"><strong>Mean có mask:</strong> O(n), không tham số, ổn định, nhưng trọng số đều — không biết token nào quan trọng. <strong>Self-attention:</strong> weight theo nội dung (học được), 4 head = 4góc nhìn, nhưng O(n²) theo độ dài và cần data đủ để học Q/K. Bài này dùng <em>cả hai</em>: MHA để trộn, mean để gộp — hoặc khiêm tốn về chi phí ở bước cuối. Thực hành: thêm 1 lớp attention pooling cuối nếu mean là bottleneck.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Failure</span>Mô hình này có thể hỏng thế nào?</summary>
-      <div class="soc-a">(1) <strong>Quên mask ở một trong hai chỗ</strong> → attention nhìn padding hoặc pooling loãng; (2) <strong>Khác semantics pad giữa train/inference</strong> → mask sai âm thầm; (3) <strong>max_length quá lớn</strong> → O(n²)attention tốn, batch nhỏ, train chậm; (4) <strong>vocab-size khác lúc train</strong> → id ngoài vùng Embedding; (5) <strong>NaN loss</strong> → kiểm tra mẫu số pooling và gradient.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết classifier có học thật chứ không phải học padding?</summary>
-      <div class="soc-a">(1) <strong>Permutation test:</strong> xáo trộn token thật → accuracy về gần baseline; (2) <strong>Padding invariance:</strong> predict cùng review với max_length khác nhau (pad thêm) — xác suất phải gần bằng (đúng với mask-aware pooling); (3) <strong>Sanity baseline:</strong> so với majority class và với GRU 16.3 trên cùng split; (4) Đọc <code>validation_split=0.1</code> mỗi epoch — train cao mà val bằng baseline = overfit/padding artifact.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ bài này với các bài còn lại của chương 16?</summary>
-      <div class="soc-a">16.0–16.2 (tokenization &amp; Char-RNN) cho phần dữ liệu chuỗi; <strong>16.3</strong> chính là baseline GRU + mask của cùng bài toán IMDb; 16.6 (Luong attention) và <strong>16.7</strong> (attention math NumPy) giải thích "attention" mà bài này gọi tên; <strong>16.8</strong> là MultiHeadAttention + LayerNorm component; 16.9 (Transformer NMT) thêm causal mask; 16.11 (mini GPT) &amp; 16.14 (DistilBERT fine-tune IMDb) đi tiếp theo hướng pretrained — bài 16.17 là cây cầu từ RNN-masking sang attention-pooling thuần.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng kỹ thuật này vào sản phẩm thực tế?</summary>
-      <div class="soc-a">(1) <strong>Sentiment/toxicity classifier</strong> cho review, comment, ticket — đúng pattern bài này; (2) <strong>Intent classification</strong> cho chatbot (chuỗi ngắn, latency thấp); (3) <strong>Embedding cho search:</strong> pooled vector 128-d làm sentence embedding, index bằng FAISS/Annoy; (4) <strong>Long-doc:</strong> chunk document theo 120 token rồi mean-pool theo chunk. <strong>Production:</strong> lưu .keras, pin <code>max_length/padding</code> trong config, thêm unit test padding-invariance vào CI.</div>
-      </details>
-    </div>
-
-    <div class="qbox" style="border-left:3px solid var(--c1)">
+    </div><div class="qbox" style="border-left:3px solid var(--c1)">
       <p class="q">
         <strong>Mini project:</strong> dùng
         <code>17_sequence_classification_with_attention.py</code> làm nền —
@@ -1404,7 +1406,7 @@ Test: {'loss': &lt;float&gt;, 'accuracy': &lt;float&gt;}   <span class="dim"># �
       <div><dt>attention_mask</dt><dd>Mask boolean truyền vào MultiHeadAttention — key bị mask thì weight = 0 trong softmax (bài này: <code>mask[:, tf.newaxis, :]</code>).</dd></div>
       <div><dt>MultiHeadAttention</dt><dd>Attention chạy song song H head (bài: 4 head × key_dim 32), concat output rồi chiếu về chiều embedding (128).</dd></div>
       <div><dt>pooling</dt><dd>Phép gộp chuỗi (batch, n, d) → (batch, d). Các biến thể: masked mean, last state, attention-weighted, [CLS] token.</dd></div>
-      <div><dt>padding / truncating="post"</dt><dd>Pad và cắt ở <strong>cuôi</strong> chuỗi (Keras <code>pad_sequences</code>) — đồng bộ với mask dựa trên id 0 của bài này.</dd></div>
+      <div><dt>padding / truncating="post"</dt><dd>Pad và cắt ở <strong>cuối</strong> chuỗi (Keras <code>pad_sequences</code>) — đồng bộ với mask dựa trên id 0 của bài này.</dd></div>
     </dl>
   </div>
 </section>
@@ -1597,3 +1599,4 @@ updateProgress();
 </script>
 
 </body>
+</html>

@@ -34,10 +34,10 @@ python lesson_4_1_linear_regression.py --show-data
 ## Dataset
 The script reproduces the small synthetic dataset used in the book:
 ```python
-np.random.seed(42)
+rng = np.random.RandomState(42)
 m = 100
-X = 2 * np.random.rand(m, 1)
-y = 4 + 3 * X + np.random.randn(m, 1)
+X = 2 * rng.rand(m, 1)
+y = 4 + 3 * X + rng.randn(m, 1)
 ```
 
 The exact fitted values can differ slightly if you intentionally change the random generator or data-generation code. The published book example reports approximately an intercept of 4.2151 and a weight of 2.7701.

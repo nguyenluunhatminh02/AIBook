@@ -975,6 +975,49 @@ pipeline = đường ống (chuỗi xử lý sẵn).</div>
     <div class="defn" style="border-left-color:var(--c1)">
       <strong>Thực hành:</strong> luôn in kèm gap chứ không chỉ top-1; chạy thử một câu <em>thiếu</em> <code>[MASK]</code> để nhớ message lỗi; chuẩn bị tâm lý <em>sequence ra chữ thường</em> — model uncased nuốt hết hoa/thường của input.
     </div>
+<h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao BERT pretrain bằng masked LM thay vì chỉ dự đoán token kế tiếp?</summary>
+      <div class="soc-a">Dự đoán kế tiếp (causal) chỉ học được chiều trái→phải. MLM buộc model điền token từ ngữ cảnh <strong>hai phía</strong> → representation bidirectional, hợp cho "hiểu nghĩa" (fill-mask, classification, NER). Trong bài: "The capital of France is [MASK]." model dùng cả "capital of France" bên trái để chốt paris. Causal LM của lab 11 cũng đoán được paris từ câu này, nhưng khi mask nằm <em>giữa</em> câu thì chiều phải (thông tin sau mask) bị mất hoàn toàn — MLM không mất gì.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của score mà pipeline trả về?</summary>
+      <div class="soc-a">Logits tại vị trí mask → <strong>softmax trên toàn vocabulary</strong> → xác suất. Các token ứng viên chia sẻ MỘT phân bố (cộng lại = 1 trên toàn vocab, không phải trên top-5). Bài này: paris 0.4168, top-5 câu France cộng 0.6263 → còn 0.3737 rải bên ngoài. <code>sequence</code> là câu gốc đã điền token đó — với uncased model thì ra chữ thường ("the capital of france is paris.").</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao tự kiểm chứng script chạy đúng?</summary>
+      <div class="soc-a">(1) Chạy mặc định → so 5 dòng với output thật trong mục Implementation (0.4168 paris … 0.0303 tours); (2) chạy câu thiếu <code>[MASK]</code> → SystemExit đúng message; (3) <code>--top-k 1</code> → 1 dòng, score top-1 vẫn 0.4168; (4) đổi <code>--model</code> sang checkpoint khác (cần mạng) → API giữ nguyên, kết quả đổi. Mọi số trong trang lấy từ run thật trên máy này — không bịa.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu input có 2 [MASK] thì gì xảy ra?</summary>
+      <div class="soc-a">Với transformers 5.16.1 (môi trường bài này): <code>fill()</code> trả <strong>nested list</strong> — mỗi mask một list kết quả — nên <code>item['score']</code> raise <code>TypeError: list indices must be integers or slices, not str</code> (đã chạy thật, traceback ở mục Implementation). Model vẫn inference bình thường; print loop của script mới là chỗ vỡ. Fix: unwrap list theo mask, hoặc giữ quy ước <strong>một mask mỗi lần gọi</strong> — đúng như check <code>mask_token</code> đang enforce.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>top_k lớn hơn: được gì, mất gì?</summary>
+      <div class="soc-a"><strong>Được</strong>: recall — nếu đáp án thật nằm ngoài top-5 thì vẫn thấy (hữu ích cho augmentation/autocomplete cho người chọn). <strong>Mất</strong>: nhiễu — câu mat top-5 đã chỉ chiếm 0.2765, thêm dòng chỉ thêm đuôi xác suất. <strong>Chi phí tính không đổi</strong>: softmax đã tính trên toàn vocab, top_k chỉ là tham số <em>in ra</em>. Bài này: <code>--top-k 1</code> và <code>5</code> cho top-1 y hệt 0.4168 — khác mỗi số dòng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Fill-mask có thể sai / đáng ngờ thế nào?</summary>
+      <div class="soc-a">(1) Ngữ cảnh mơ hồ → gap nhỏ (mat: 0.0018); (2) domain ngoài pretraining (chuyên ngành, slang) → score cao nhưng sai nghĩa; (3) model English-only với text không phải tiếng Anh → kết quả vô nghĩa (cần checkpoint đa ngôn ngữ); (4) mask sai loại từ (che vị trí cần verb mà xung quanh là danh từ) → đáp án "hợp lệ" nhưng sai ngữ pháp; (5) tin score tuyệt đối — softmax luôn chụm vào 1 đáp án, kể cả khi <em>tất cả</em> đều dở (sum top-5 = 0.2765 nghĩa là mô hình cũng không chắc gì).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết top-1 đáng tin?</summary>
+      <div class="soc-a">Đọc <strong>gap (top1 − top2)</strong> và <strong>sum top-k</strong>, so trên nhiều câu cùng domain. Bài này: hospital gap 0.7876 và deep gap 0.3419 → tin; france 0.3454 → tin; love 0.0407 → đọc thêm; mat 0.0018 → không tin một mình. Chạy 10 câu đại diện, đếm tỷ lệ gap &gt; 0.1 → ước lượng "mô hình chắc bao nhiêu %" trên domain của bạn. Không có threshold tuyệt đối — mang tính thực nghiệm, và luôn so với ground truth khi có.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ 16.12 với các bài còn lại của chương 16?</summary>
+      <div class="soc-a">16.0 (tokenization) — WordPiece subword của BERT khác char-level; 16.7 (attention math) — dot-product attention mà encoder BERT dùng; lab 11 (mini GPT) — causal counterpart, objective đối lập; 16.13 (HF pipelines) — fill-mask là một task trong <code>pipeline()</code> đa năng; 16.14 (fine-tune DistilBERT) — khi pretrained chung chưa đủ domain của bạn; 16.15 và lab CLIP (<code>16_clip_image_text_search.py</code>, chưa có trang lesson riêng) — cùng họ transformer nhưng modality khác. BERT ở giữa dải "hiểu nghĩa", GPT ở dải "sinh text".</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng fill-mask vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Autocomplete / gợi ý</strong> khi người dùng gõ thiếu từ; (2) <strong>Data augmentation</strong> — che token trong mẫu labeled rồi tự điền để nhân rộng dữ liệu; (3) <strong>Kiểm tra collocation / chính tả</strong> — candidate có score thấp → flag; (4) <strong>Pseudo-labeling nhanh</strong> cho weak supervision; (5) <strong>Probe</strong> — đo model "hiểu" gì về syntax/semantics. Production: cache model 1 lần, batch câu, đặt ngưỡng theo domain, và <em>luôn</em> cho người dùng thấy rank 2-3 khi gap nhỏ.</div>
+      </details>
+    </div>
   </div>
 </section>
 
@@ -1035,7 +1078,7 @@ python 12_bert_mlm_fill_mask.py "I love [MASK] and machine learning." --top-k 5<
     <span class="tok-k">for</span> item <span class="tok-k">in</span> fill(args.text, top_k=args.top_k):
         <span class="tok-k">print</span>(<span class="tok-s">f"{item['score']:.4f}  {item['sequence']}"</span>)</pre>
       <p class="muted" style="font-size:0.8rem;padding:0 14px 12px">
-        Hai dòng_guard: thiếu <code>[MASK]</code> là dừng ngay; mỗi item
+        Hai dòng guard: thiếu <code>[MASK]</code> là dừng ngay; mỗi item
         phải là dict <code>{score, sequence}</code> — với transformers
         5.16.1, input 2 mask trả nested list thì dòng print vỡ
         (xem terminal lỗi bên dưới).
@@ -1101,6 +1144,7 @@ TypeError: list indices must be integers or slices, not str</pre>
       <span class="eyebrow">Experiment — Interactive Visualization</span>
     </div>
     <h2>Fill-mask explorer — 5 câu thật, đọc gap</h2>
+    <p class="run-label-row" style="margin:6px 0 10px"><span class="run-label" data-run="PRECOMPUTED FROM PYTHON" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #1d4ed8;background:#e8eefc;color:#1d4ed8;margin-right:6px">PRECOMPUTED FROM PYTHON</span><span class="run-label" data-run="LIVE IN BROWSER" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #0a7d33;background:#e6f6ec;color:#0a7d33;margin-right:6px">LIVE IN BROWSER</span></p>
     <p class="intro prose">
       Lab dùng kết quả <strong>đã chạy thật</strong> bằng
       <code>python 12_bert_mlm_fill_mask.py "&lt;câu&gt;"</code>
@@ -1348,50 +1392,6 @@ TypeError: list indices must be integers or slices, not str</pre>
         dự đoán token <em>kế tiếp</em> → hợp sinh text, tiếp tục chuỗi. Cùng họ
         transformer, hai objective khác nhau — chọn theo task.
       </div>
-    </div>
-
-    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
-    <p class="intro prose" style="margin-bottom:0">
-      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
-      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
-    </p>
-
-    <div class="socratic">
-      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao BERT pretrain bằng masked LM thay vì chỉ dự đoán token kế tiếp?</summary>
-      <div class="soc-a">Dự đoán kế tiếp (causal) chỉ học được chiều trái→phải. MLM buộc model điền token từ ngữ cảnh <strong>hai phía</strong> → representation bidirectional, hợp cho "hiểu nghĩa" (fill-mask, classification, NER). Trong bài: "The capital of France is [MASK]." model dùng cả "capital of France" bên trái để chốt paris. Causal LM của lab 11 cũng đoán được paris từ câu này, nhưng khi mask nằm <em>giữa</em> câu thì chiều phải (thông tin sau mask) bị mất hoàn toàn — MLM không mất gì.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của score mà pipeline trả về?</summary>
-      <div class="soc-a">Logits tại vị trí mask → <strong>softmax trên toàn vocabulary</strong> → xác suất. Các token ứng viên chia sẻ MỘT phân bố (cộng lại = 1 trên toàn vocab, không phải trên top-5). Bài này: paris 0.4168, top-5 câu France cộng 0.6263 → còn 0.3737 rải bên ngoài. <code>sequence</code> là câu gốc đã điền token đó — với uncased model thì ra chữ thường ("the capital of france is paris.").</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao tự kiểm chứng script chạy đúng?</summary>
-      <div class="soc-a">(1) Chạy mặc định → so 5 dòng với output thật trong mục Implementation (0.4168 paris … 0.0303 tours); (2) chạy câu thiếu <code>[MASK]</code> → SystemExit đúng message; (3) <code>--top-k 1</code> → 1 dòng, score top-1 vẫn 0.4168; (4) đổi <code>--model</code> sang checkpoint khác (cần mạng) → API giữ nguyên, kết quả đổi. Mọi số trong trang lấy từ run thật trên máy này — không bịa.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu input có 2 [MASK] thì gì xảy ra?</summary>
-      <div class="soc-a">Với transformers 5.16.1 (môi trường bài này): <code>fill()</code> trả <strong>nested list</strong> — mỗi mask một list kết quả — nên <code>item['score']</code> raise <code>TypeError: list indices must be integers or slices, not str</code> (đã chạy thật, traceback ở mục Implementation). Model vẫn inference bình thường; print loop của script mới là chỗ vỡ. Fix: unwrap list theo mask, hoặc giữ quy ước <strong>một mask mỗi lần gọi</strong> — đúng như check <code>mask_token</code> đang enforce.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>top_k lớn hơn: được gì, mất gì?</summary>
-      <div class="soc-a"><strong>Được</strong>: recall — nếu đáp án thật nằm ngoài top-5 thì vẫn thấy (hữu ích cho augmentation/autocomplete cho người chọn). <strong>Mất</strong>: nhiễu — câu mat top-5 đã chỉ chiếm 0.2765, thêm dòng chỉ thêm đuôi xác suất. <strong>Chi phí tính không đổi</strong>: softmax đã tính trên toàn vocab, top_k chỉ là tham số <em>in ra</em>. Bài này: <code>--top-k 1</code> và <code>5</code> cho top-1 y hệt 0.4168 — khác mỗi số dòng.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Failure</span>Fill-mask có thể sai / đáng ngờ thế nào?</summary>
-      <div class="soc-a">(1) Ngữ cảnh mơ hồ → gap nhỏ (mat: 0.0018); (2) domain ngoài pretraining (chuyên ngành, slang) → score cao nhưng sai nghĩa; (3) model English-only với text không phải tiếng Anh → kết quả vô nghĩa (cần checkpoint đa ngôn ngữ); (4) mask sai loại từ (che vị trí cần verb mà xung quanh là danh từ) → đáp án "hợp lệ" nhưng sai ngữ pháp; (5) tin score tuyệt đối — softmax luôn chụm vào 1 đáp án, kể cả khi <em>tất cả</em> đều dở (sum top-5 = 0.2765 nghĩa là mô hình cũng không chắc gì).</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết top-1 đáng tin?</summary>
-      <div class="soc-a">Đọc <strong>gap (top1 − top2)</strong> và <strong>sum top-k</strong>, so trên nhiều câu cùng domain. Bài này: hospital gap 0.7876 và deep gap 0.3419 → tin; france 0.3454 → tin; love 0.0407 → đọc thêm; mat 0.0018 → không tin một mình. Chạy 10 câu đại diện, đếm tỷ lệ gap &gt; 0.1 → ước lượng "mô hình chắc bao nhiêu %" trên domain của bạn. Không có threshold tuyệt đối — mang tính thực nghiệm, và luôn so với ground truth khi có.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ 16.12 với các bài còn lại của chương 16?</summary>
-      <div class="soc-a">16.0 (tokenization) — WordPiece subword của BERT khác char-level; 16.7 (attention math) — dot-product attention mà encoder BERT dùng; lab 11 (mini GPT) — causal counterpart, objective đối lập; 16.13 (HF pipelines) — fill-mask là một task trong <code>pipeline()</code> đa năng; 16.14 (fine-tune DistilBERT) — khi pretrained chung chưa đủ domain của bạn; 16.15 và lab 16.16 (ViT/CLIP) — cùng họ transformer nhưng modality khác. BERT ở giữa dải "hiểu nghĩa", GPT ở dải "sinh text".</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng fill-mask vào sản phẩm thực tế?</summary>
-      <div class="soc-a">(1) <strong>Autocomplete / gợi ý</strong> khi người dùng gõ thiếu từ; (2) <strong>Data augmentation</strong> — che token trong mẫu labeled rồi tự điền để nhân rộng dữ liệu; (3) <strong>Kiểm tra collocation / chính tả</strong> — candidate có score thấp → flag; (4) <strong>Pseudo-labeling nhanh</strong> cho weak supervision; (5) <strong>Probe</strong> — đo model "hiểu" gì về syntax/semantics. Production: cache model 1 lần, batch câu, đặt ngưỡng theo domain, và <em>luôn</em> cho người dùng thấy rank 2-3 khi gap nhỏ.</div>
-      </details>
     </div>
 
     <div class="qbox" style="border-left:3px solid var(--c1)">

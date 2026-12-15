@@ -453,7 +453,7 @@ footer {
       <li><strong>Bước 2 — Dynamic range:</strong> weights còn 1 byte/param → ước lượng <code>410,184 ÷ 4 = 102,546 bytes</code>; thực tế script in <code>107,048 bytes</code> vì phần graph/metadata vẫn còn.</li>
       <li><strong>Bước 3 — Tỷ lệ thực đo:</strong> <code>410,184 ÷ 107,048 ≈ 3.83 ≈ 4x</code> — khớp đúng cột "Kích thước: ~107 KB (4x nhỏ hơn)" trong Bảng so sánh tổng hợp của bài.</li>
     </ol>
-    <p style="font-size:0.92rem; line-height:1.65;"><strong>Kết luận:</strong> 4x đến từ việc mỗi weight chiếm 4 byte → 1 byte; phần thừa (410,184/4 − 107,048 ≈ −4,502 bytes) là graph, alignment và metadata mà quantization không đụng tới.</p>
+    <p style="font-size:0.92rem; line-height:1.65;"><strong>Kết luận:</strong> 4x đến từ việc mỗi weight chiếm 4 byte → 1 byte; phần chênh lệch so với ước lượng weights thuần (107,048 − 410,184/4 ≈ +4,502 bytes) là graph, alignment và metadata mà quantization không đụng tới.</p>
   </div>
 
   <pre class="v2-diagram">mnist_v1.keras (FP32, lab 01)
@@ -489,6 +489,92 @@ tf.lite.Interpreter -> quantize input -> inference -> Top-1 agreement + mean abs
       <span class="callout-icon">&#x26A0;</span>
       <div><strong>Nếu representative dataset không đại diện</strong> (ví dụ chỉ lấy ảnh số 0), model sẽ mất accuracy khi gặp ảnh số khác. Cần lấy mẫu <strong>ngẫu nhiên</strong> từ toàn bộ distribution.</div>
     </div>
+  <h3>Socratic Details — 9 mức đi sâu</h3>
+
+  <details class="soc">
+    <summary>1. TFLite flatbuffer format khác SavedModel thế nào?</summary>
+    <div class="soc-body">
+      <p>SavedModel là <strong>thư mục</strong> chứa <code>saved_model.pb</code> (graph def) + <code>variables/</code> (weights riêng). TFLite là <strong>một file duy nhất</strong> (.tflite) dùng <strong>FlatBuffers</strong> — serialization format của Google, đọc nhanh hơn Protobuf vì không cần parse toàn bộ tree. File TFLite chứa: (1) model metadata, (2) operator codes, (3) subgraphs (tensors + operators), (4) buffers (weights). Tất cả packed liên tục trong memory, có thể mmap trực tiếp.</p>
+    </div>
+  </details>
+
+  <details class="soc">
+    <summary>2. Quantization-aware training (QAT) khác post-training quantization ở đâu?</summary>
+    <div class="soc-body">
+      <p><strong>Post-training</strong> (lab 08): model đã train xong, chỉ quantize weights/activations. Nhanh, dễ, nhưng accuracy có thể giảm vì model không "quen" với sai số làm tròn. <strong>QAT</strong> (lab 18): thêm "fake quantization" nodes vào graph <em>trong quá trình training</em>. Forward pass vẫn tính float, nhưng mỗi weight/activation bị làm tròn giống như sẽ bị quantize. Backward pass vẫn tính gradient bình thường. Kết quả: model học cách <strong>chịu được</strong> sai số quantization, accuracy cuối cao hơn post-training. Tuy nhiên, QAT cần train lại từ đầu, tốn thời gian hơn.</p>
+    </div>
+  </details>
+
+  <details class="soc">
+    <summary>3. Scale và zero-point trong INT8 quantization tính thế nào?</summary>
+    <div class="soc-body">
+      <p>Với một tensor có range <code>[r_min, r_max]</code>:</p>
+      <ul style="padding-left: 20px; line-height: 2;">
+        <li><code>scale = (r_max - r_min) / (qmax - qmin)</code> — với int8, <code>qmax=127, qmin=-128</code></li>
+        <li><code>zero_point = round(qmin - r_min / scale)</code> — điểm 0.0f map thành giá trị int8 nào</li>
+      </ul>
+      <p>Quantize: <code>q = round(r / scale) + zero_point</code>. De-quantize: <code>r = (q - zero_point) * scale</code>. Representative dataset dùng để ước lượng <code>r_min, r_max</code> bằng cách chạy forward pass và ghi nhận min/max của từng activation tensor.</p>
+    </div>
+  </details>
+
+  <details class="soc">
+    <summary>4. Tại sao dynamic range vẫn có thể nhanh hơn FP32 dù chỉ quantize weights?</summary>
+    <div class="soc-body">
+      <p>Weights chiếm <strong>phần lớn kích thước model</strong>. Khi quantize weights thành int8 (4x nhỏ hơn): (1) file model nhỏ hơn → load nhanh hơn, (2) memory bandwidth giảm → CPU đọc weights nhanh hơn, (3) một số CPU có INT8 SIMD instructions (NEON, AVX) nhân weights INT8 nhanh hơn float32. Activation vẫn tính float, nhưng bottleneck thường là <strong>đọc weights</strong> chứ không phải tính toán, nên giảm bandwidth đã tăng tốc đáng kể.</p>
+    </div>
+  </details>
+
+  <details class="soc">
+    <summary>5. Nếu model có custom op, làm sao quantize full INT8?</summary>
+    <div class="soc-body">
+      <p>TFLite chỉ hỗ trợ một tập hợp op có sẵn. Nếu model của bạn có custom op (ví dụ: layer đặc biệt), converter sẽ không biết cách chạy op đó bằng INT8. Có hai lựa chọn:</p>
+      <ul style="padding-left: 20px; line-height: 2;">
+        <li><strong>Selective quantization</strong>: dùng <code>supported_ops = [TFLITE_BUILTINS_INT8, TFLITE_BUILTINS]</code> — các op chuẩn chạy INT8, custom op fallback sang float. Mất một số lợi ích performance nhưng vẫn chạy được.</li>
+        <li><strong>Custom op trong TFLite</strong>: viết C++ implementation của custom op và đăng ký với TFLite runtime. Phức tạp hơn, nhưng cho phép toàn bộ model chạy INT8.</li>
+      </ul>
+    </div>
+  </details>
+
+  <details class="soc">
+    <summary>6. TFLite Model Metadata là gì và tại sao cần?</summary>
+    <div class="soc-body">
+      <p>Metadata là <strong>thông tin bổ sung</strong> gắn vào file .tflite: tên input/output, ý nghĩa, normalization parameters, label file, v.v. Khi dùng TFLite Task Library (cao hơn Interpreter thô), metadata giúp library <strong>tự động xử lý</strong> pre/post-processing. Ví dụ: metadata báo "input cần rescale 1/255" → Task Library tự làm, không cần code thủ công. Không bắt buộc, nhưng giúp tích hợp nhanh hơn và giảm sai sót.</p>
+    </div>
+  </details>
+
+  <details class="soc">
+    <summary>7. TFLite Micro khác TFLite thông thường ở đâu?</summary>
+    <div class="soc-body">
+      <p><strong>TFLite Micro</strong> là tập con của TFLite, thiết kế cho <strong>microcontroller</strong> (không có OS, không có file system, RAM vài KB đến vài trăm KB). Không dùng dynamic memory allocation (không <code>malloc</code>), không dùng standard C++ library đầy đủ. Model phải được quantize thành INT8 (vì không có FPU để tính float). Interpreter có kích thước ~30 KB. Dùng cho: phát hiện từ vựng (keyword spotting), phân loại ảnh đơn giản trên ESP32, Arduino.</p>
+    </div>
+  </details>
+
+  <details class="soc">
+    <summary>8. Làm sao biết model TFLite đã chạy trên GPU/NNAPI chưa?</summary>
+    <div class="soc-body">
+      <p>TFLite có <strong>delegates</strong> để ủy quyền computation cho hardware accelerator:</p>
+      <ul style="padding-left: 20px; line-height: 2;">
+        <li><strong>GPU delegate</strong>: dùng OpenGL/OpenCL trên Android, Metal trên iOS.</li>
+        <li><strong>NNAPI delegate</strong>: dùng neural network accelerator của chip (Neural Networks API trên Android).</li>
+        <li><strong>Hexagon delegate</strong>: cho Qualcomm DSP.</li>
+      </ul>
+      <p>Khi enable delegate, TFLite sẽ <strong>chia graph</strong>: những op hỗ trợ chạy trên accelerator, op không hỗ trợ fallback về CPU. Dùng <code>enable_op_profiling=true</code> khi tạo Interpreter để xem op nào chạy ở đâu. Nếu tất cả op đều fallback về CPU, delegate không có tác dụng — cần kiểm tra compatibility.</p>
+    </div>
+  </details>
+
+  <details class="soc">
+    <summary>9. Có nên quantize model đang train (trong quá trình training) không?</summary>
+    <div class="soc-body">
+      <p>Không. Quantization là bước <strong>sau khi training</strong> (post-training) hoặc <strong>trong training với QAT</strong> (có fake quantize nodes). Lý do: quantization <strong>mất thông tin</strong> (làm tròn float → int). Nếu quantize giữa training, gradient sẽ không chính xác, model sẽ không hội tụ. Quy trình chuẩn:</p>
+      <ol style="padding-left: 20px; line-height: 2;">
+        <li>Train model bình thường (float32) cho đến khi hội tụ.</li>
+        <li>Export SavedModel / .keras.</li>
+        <li>Chuyển sang TFLite với quantization (lab 08).</li>
+        <li>So sánh output TFLite với Keras qua lab 09 (Top-1 agreement, mean absolute probability difference); tự tính accuracy trên validation set nếu cần.</li>
+        <li>Nếu accuracy quá thấp, quay lại bước 1 với QAT (lab 18).</li>
+      </ol>
+    </div>
+  </details>
   </div>
 </section>
 
@@ -626,6 +712,7 @@ converter.inference_output_type = tf.int8</code>
 <!-- ============ EXPERIMENT ============ -->
 <section id="experiment">
   <h2><span class="icon">&#x1F9EA;</span> Experiment — So sánh ba variant TFLite</h2>
+<p class="run-label-row" style="margin:6px 0 10px"><span class="run-label" data-run="ILLUSTRATIVE" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #a16207;color:#a16207;background:#fdf3e0;margin-right:6px">ILLUSTRATIVE</span></p>
 
   <div class="card">
     <p>Script 09 (<code>compare_tflite_inference.py</code>) load từng variant và chạy inference cùng input để so sánh. Dưới đây là bảng interactive để bạn khảo sát sự khác biệt.</p>
@@ -811,96 +898,7 @@ converter.inference_output_type = tf.int8</code>
     <div class="reveal-content">
       <p>Lab 09 load variant chỉ định, tạo <code>tf.lite.Interpreter</code>, allocate tensors, lấy <code>input_details</code> (shape, dtype, scale, zero_point). Với full INT8, nó <strong>quantize input</strong> (float → int8) bằng scale/zero-point trước khi <code>set_tensor()</code>. Sau inference, <strong>de-quantize output</strong> (int8 → float) rồi so sánh với Keras trên 32 ảnh test: in ra <strong>Top-1 agreement</strong> và <strong>mean absolute probability difference</strong> — script không tự tính accuracy trên labels và cũng không đo latency.</p>
     </div>
-  </div>
-
-  <h3>Socratic Details — 9 mức đi sâu</h3>
-
-  <details class="soc">
-    <summary>1. TFLite flatbuffer format khác SavedModel thế nào?</summary>
-    <div class="soc-body">
-      <p>SavedModel là <strong>thư mục</strong> chứa <code>saved_model.pb</code> (graph def) + <code>variables/</code> (weights riêng). TFLite là <strong>một file duy nhất</strong> (.tflite) dùng <strong>FlatBuffers</strong> — serialization format của Google, đọc nhanh hơn Protobuf vì không cần parse toàn bộ tree. File TFLite chứa: (1) model metadata, (2) operator codes, (3) subgraphs (tensors + operators), (4) buffers (weights). Tất cả packed liên tục trong memory, có thể mmap trực tiếp.</p>
-    </div>
-  </details>
-
-  <details class="soc">
-    <summary>2. Quantization-aware training (QAT) khác post-training quantization ở đâu?</summary>
-    <div class="soc-body">
-      <p><strong>Post-training</strong> (lab 08): model đã train xong, chỉ quantize weights/activations. Nhanh, dễ, nhưng accuracy có thể giảm vì model không "quen" với sai số làm tròn. <strong>QAT</strong> (lab 18): thêm "fake quantization" nodes vào graph <em>trong quá trình training</em>. Forward pass vẫn tính float, nhưng mỗi weight/activation bị làm tròn giống như sẽ bị quantize. Backward pass vẫn tính gradient bình thường. Kết quả: model học cách <strong>chịu được</strong> sai số quantization, accuracy cuối cao hơn post-training. Tuy nhiên, QAT cần train lại từ đầu, tốn thời gian hơn.</p>
-    </div>
-  </details>
-
-  <details class="soc">
-    <summary>3. Scale và zero-point trong INT8 quantization tính thế nào?</summary>
-    <div class="soc-body">
-      <p>Với một tensor có range <code>[r_min, r_max]</code>:</p>
-      <ul style="padding-left: 20px; line-height: 2;">
-        <li><code>scale = (r_max - r_min) / (qmax - qmin)</code> — với int8, <code>qmax=127, qmin=-128</code></li>
-        <li><code>zero_point = round(qmin - r_min / scale)</code> — điểm 0.0f map thành giá trị int8 nào</li>
-      </ul>
-      <p>Quantize: <code>q = round(r / scale) + zero_point</code>. De-quantize: <code>r = (q - zero_point) * scale</code>. Representative dataset dùng để ước lượng <code>r_min, r_max</code> bằng cách chạy forward pass và ghi nhận min/max của từng activation tensor.</p>
-    </div>
-  </details>
-
-  <details class="soc">
-    <summary>4. Tại sao dynamic range vẫn có thể nhanh hơn FP32 dù chỉ quantize weights?</summary>
-    <div class="soc-body">
-      <p>Weights chiếm <strong>phần lớn kích thước model</strong>. Khi quantize weights thành int8 (4x nhỏ hơn): (1) file model nhỏ hơn → load nhanh hơn, (2) memory bandwidth giảm → CPU đọc weights nhanh hơn, (3) một số CPU có INT8 SIMD instructions (NEON, AVX) nhân weights INT8 nhanh hơn float32. Activation vẫn tính float, nhưng bottleneck thường là <strong>đọc weights</strong> chứ không phải tính toán, nên giảm bandwidth đã tăng tốc đáng kể.</p>
-    </div>
-  </details>
-
-  <details class="soc">
-    <summary>5. Nếu model có custom op, làm sao quantize full INT8?</summary>
-    <div class="soc-body">
-      <p>TFLite chỉ hỗ trợ một tập hợp op có sẵn. Nếu model của bạn có custom op (ví dụ: layer đặc biệt), converter sẽ không biết cách chạy op đó bằng INT8. Có hai lựa chọn:</p>
-      <ul style="padding-left: 20px; line-height: 2;">
-        <li><strong>Selective quantization</strong>: dùng <code>supported_ops = [TFLITE_BUILTINS_INT8, TFLITE_BUILTINS]</code> — các op chuẩn chạy INT8, custom op fallback sang float. Mất một số lợi ích performance nhưng vẫn chạy được.</li>
-        <li><strong>Custom op trong TFLite</strong>: viết C++ implementation của custom op và đăng ký với TFLite runtime. Phức tạp hơn, nhưng cho phép toàn bộ model chạy INT8.</li>
-      </ul>
-    </div>
-  </details>
-
-  <details class="soc">
-    <summary>6. TFLite Model Metadata là gì và tại sao cần?</summary>
-    <div class="soc-body">
-      <p>Metadata là <strong>thông tin bổ sung</strong> gắn vào file .tflite: tên input/output, ý nghĩa, normalization parameters, label file, v.v. Khi dùng TFLite Task Library (cao hơn Interpreter thô), metadata giúp library <strong>tự động xử lý</strong> pre/post-processing. Ví dụ: metadata báo "input cần rescale 1/255" → Task Library tự làm, không cần code thủ công. Không bắt buộc, nhưng giúp tích hợp nhanh hơn và giảm sai sót.</p>
-    </div>
-  </details>
-
-  <details class="soc">
-    <summary>7. TFLite Micro khác TFLite thông thường ở đâu?</summary>
-    <div class="soc-body">
-      <p><strong>TFLite Micro</strong> là tập con của TFLite, thiết kế cho <strong>microcontroller</strong> (không có OS, không có file system, RAM vài KB đến vài trăm KB). Không dùng dynamic memory allocation (không <code>malloc</code>), không dùng standard C++ library đầy đủ. Model phải được quantize thành INT8 (vì không có FPU để tính float). Interpreter có kích thước ~30 KB. Dùng cho: phát hiện từ vựng (keyword spotting), phân loại ảnh đơn giản trên ESP32, Arduino.</p>
-    </div>
-  </details>
-
-  <details class="soc">
-    <summary>8. Làm sao biết model TFLite đã chạy trên GPU/NNAPI chưa?</summary>
-    <div class="soc-body">
-      <p>TFLite có <strong>delegates</strong> để ủy quyền computation cho hardware accelerator:</p>
-      <ul style="padding-left: 20px; line-height: 2;">
-        <li><strong>GPU delegate</strong>: dùng OpenGL/OpenCL trên Android, Metal trên iOS.</li>
-        <li><strong>NNAPI delegate</strong>: dùng neural network accelerator của chip (Neural Networks API trên Android).</li>
-        <li><strong>Hexagon delegate</strong>: cho Qualcomm DSP.</li>
-      </ul>
-      <p>Khi enable delegate, TFLite sẽ <strong>chia graph</strong>: những op hỗ trợ chạy trên accelerator, op không hỗ trợ fallback về CPU. Dùng <code>enable_op_profiling=true</code> khi tạo Interpreter để xem op nào chạy ở đâu. Nếu tất cả op đều fallback về CPU, delegate không có tác dụng — cần kiểm tra compatibility.</p>
-    </div>
-  </details>
-
-  <details class="soc">
-    <summary>9. Có nên quantize model đang train (trong quá trình training) không?</summary>
-    <div class="soc-body">
-      <p>Không. Quantization là bước <strong>sau khi training</strong> (post-training) hoặc <strong>trong training với QAT</strong> (có fake quantize nodes). Lý do: quantization <strong>mất thông tin</strong> (làm tròn float → int). Nếu quantize giữa training, gradient sẽ không chính xác, model sẽ không hội tụ. Quy trình chuẩn:</p>
-      <ol style="padding-left: 20px; line-height: 2;">
-        <li>Train model bình thường (float32) cho đến khi hội tụ.</li>
-        <li>Export SavedModel / .keras.</li>
-        <li>Chuyển sang TFLite với quantization (lab 08).</li>
-        <li>So sánh output TFLite với Keras qua lab 09 (Top-1 agreement, mean absolute probability difference); tự tính accuracy trên validation set nếu cần.</li>
-        <li>Nếu accuracy quá thấp, quay lại bước 1 với QAT (lab 18).</li>
-      </ol>
-    </div>
-  </details>
-
-  <h3>Mini Project</h3>
+  </div><h3>Mini Project</h3>
   <div class="mini-project">
     <h4>Project: Benchmark TFLite trên điện thoại Android</h4>
     <ol style="padding-left: 20px; line-height: 2;">

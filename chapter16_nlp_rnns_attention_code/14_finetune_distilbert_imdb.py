@@ -31,14 +31,14 @@ def main():
         logits, labels = eval_pred
         return metric.compute(predictions=np.argmax(logits, axis=-1), references=labels)
     training_args = TrainingArguments(
-        output_dir=args.output_dir, evaluation_strategy="epoch", save_strategy="epoch",
+        output_dir=args.output_dir, eval_strategy="epoch", save_strategy="epoch",
         learning_rate=2e-5, per_device_train_batch_size=args.batch_size,
         per_device_eval_batch_size=args.batch_size, num_train_epochs=args.epochs,
         weight_decay=0.01, load_best_model_at_end=True, metric_for_best_model="accuracy",
         logging_steps=50, report_to="none"
     )
     trainer = Trainer(model=model, args=training_args, train_dataset=tokenized["train"],
-                      eval_dataset=tokenized["test"], tokenizer=tokenizer, compute_metrics=compute_metrics)
+                      eval_dataset=tokenized["test"], processing_class=tokenizer, compute_metrics=compute_metrics)
     trainer.train()
     print(trainer.evaluate())
     trainer.save_model(args.output_dir)

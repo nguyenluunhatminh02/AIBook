@@ -871,7 +871,7 @@ table.preds td .good { color: var(--success); font-weight: 600; }
 
 /* ── Protocol V2 additions ── */
 .v2-box{border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-top:14px;background:var(--surface-2)}
-.v2-box h4{margin:0 0 8px;font-size:0.95rem;color:var(--c1-ink)}
+.v2-box h3,.v2-box h4{margin:0 0 8px;font-size:0.95rem;color:var(--c1-ink)}
 .v2-box ul,.v2-box ol{margin:6px 0;padding-left:20px}
 .v2-box li{font-size:0.92rem;line-height:1.65;margin-bottom:4px}
 .v2-lvl{display:block;font-weight:600;color:var(--c0);font-size:0.9rem;margin-top:8px}
@@ -947,7 +947,7 @@ tfmot = tensorflow-model-optimization, gói optional cài bằng requirements-qa
     </div>
 
     <div class="v2-box v2-goals">
-      <h4>🎓 Mục tiêu bài học (§16.2)</h4>
+      <h3>🎓 Mục tiêu bài học (§16.2)</h3>
       <ul>
         <li><strong>Hiểu</strong> tại sao script 18 phải train <em>hai</em> vòng (base 2 epochs rồi QAT 2 epochs) dù cùng một <code>build_mnist_model()</code> 784→128→10 với 101,770 params, và QAT khác gì 3 đường đi PTQ của lab 08/09.</li>
         <li><strong>Giải thích được</strong> cơ chế fake quantization (<code>q = clamp(round(w/s), -127, 127)</code>, <code>s = max(|w|)/127</code>) và straight-through estimator — vì sao forward làm tròn mà gradient vẫn truyền ngược qua layer Dense.</li>
@@ -1022,7 +1022,106 @@ quantize_model(base_model) ── chèn fake-quant (round + STE, ±127, s=max|w|
       thông báo rõ ràng thay vì chạy sai âm thầm. Giữ môi trường chính không đổi;
       tạo venv riêng nếu cần bộ phiên bản khác.
     </div>
-  </div>
+  <h3 style="margin-top:26px">Socratic questions — 9 tầng đào sâu</h3>
+    <div class="socratic">
+      <details class="soc">
+        <summary><span class="soc-tier">T1</span> Quantization là gì, và vì sao 32-bit → 8-bit lại giúp deployment?</summary>
+        <div class="soc-a">
+          <strong>Quantization = biểu diễn lại số bằng ít bit hơn.</strong> FP32 dùng
+          4 byte/weight, INT8 dùng 1 byte → model nhỏ 4× (101,770 params:
+          397.5 KiB → 99.4 KiB), memory bandwidth giảm, thường nhanh hơn trên
+          hardware có đơn vị INT8. Đổi lại: độ chính xác biểu diễn số giảm — đó
+          là cái giá phải quản lý.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T2</span> QAT và PTQ khác nhau ở “thời điểm” nào?</summary>
+        <div class="soc-a">
+          <strong>PTQ quantize sau khi train</strong> (lab 08/09): nhanh, không tốn
+          train thêm, nhưng weights chưa từng chịu rounding. <strong>QAT quantize
+          trong lúc train</strong> (lab 18): model thấy fake-quant mỗi forward pass
+          → weights được tối ưu cho INT8. Thời điểm quyết định ai “chịu trách nhiệm”
+          về accuracy: PTQ đổ cho phép làm tròn, QAT trả bằng compute để tránh nó.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T3</span> Vì sao round() không khác biệt được, và STE giải quyết thế nào?</summary>
+        <div class="soc-a">
+          <strong>Gradient của round gần như everywhere = 0</strong> (bậc thang) →
+          backprop không học được gì. STE (straight-through estimator) giả vờ
+          round là identity khi truyền gradient ngược: forward vẫn làm tròn
+          (mô phỏng INT8), backward cho gradient đi thẳng qua. Đây là “mẹo” làm
+          QAT khả thi, không phải định lý toán — nó hoạt động tốt thực tế trên
+          hầu hết layer convolution/dense.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T4</span> <code>quantize_model()</code> thay đổi số lượng parameter của model không?</summary>
+        <div class="soc-a">
+          <strong>Không.</strong> Nó chèn fake-quant ops (min/max/scale/round) vào
+          graph, còn weights vẫn là variables FP32 với cùng shape: 784×128+128 +
+          128×10+10 = <strong>101,770 params</strong> (hidden_units=128). Dung lượng
+          INT8 thật chỉ xuất hiện sau bước convert TFLite. QAT mua accuracy, không
+          mua dung lượng — dung lượng đến từ PTQ-convert.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T5</span> Full INT8 PTQ cần calibration, còn QAT thì không — vì sao?</summary>
+        <div class="soc-a">
+          <strong>PTQ không “biết” activation range trước.</strong> Nó phải chạy
+          representative dataset để đo min/max activation rồi mới ấn scale
+          (lab 09). QAT mô phỏng quantization ngay trong training, nên các ngưỡng
+          này được xác định và “đối mặt” trong suốt 2 epochs QAT — không cần
+          bộ dữ liệu calibration riêng. Đây là lý do QAT thường robust hơn với
+          dữ liệu lệch distribution.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T6</span> Script cố định những hyperparameters nào, và vì sao cố định?</summary>
+        <div class="soc-a">
+          <strong>seed=42, sample_size=12000, epochs=2 (×2 giai đoạn), batch_size=128,
+          validation_split=0.1, hidden_units=128 (default của common.py), optimizer=adam.</strong>
+          Cố định để lab tái lập được và để QAT-vs-PTQ so sánh công bằng — cùng
+          dữ liệu, cùng seed, chỉ khác “có fake-quant hay không”. Muốn experiment
+          riêng: thay các giá trị này nhưng giữ nguyên seed giữa các nhánh so sánh.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T7</span> Nếu chạy gặp “versions are not compatible”, bạn làm gì — và không làm gì?</summary>
+        <div class="soc-a">
+          <strong>Làm:</strong> đọc message, tạo venv riêng với TensorFlow/Keras 2
+          tương thích tfmot (≥0.8.1), cài lại <code>requirements-qat.txt</code>,
+          chạy lại script. <strong>Không làm:</strong> nâng cấp TensorFlow trong
+          môi trường chính chỉ vì lab optional (có thể phá lab 01–17 đang chạy
+          tốt), cũng không comment đoạn try/except để “cho qua” — script chủ
+          đích fail-fast để bạn biết mình đang ở nhánh nào.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T8</span> Vì sao lưu <code>.keras</code> mà script không convert TFLite luôn?</summary>
+        <div class="soc-a">
+          <strong>Phân tách trách nhiệm.</strong> Script 18 chứng minh <em>QAT train
+          được</em> và artifact Keras là đầu ra trung gian để kiểm chứng accuracy
+          trong Python. Việc convert (FP32/dynamic-range/full INT8) thuộc lab 08–09,
+          nơi có bộ so sánh inference cố định. Gộp lại sẽ trộn hai câu hỏi:
+          “QAT học tốt không?” và “TFLite convert đúng không?” — tách ra thì
+          lỗi dễ khoanh vùng hơn.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T9</span> Khi nào QAT đáng trả giá so với PTQ trong production?</summary>
+        <div class="soc-a">
+          <strong>Chạy PTQ trước (lab 08/09).</strong> Nếu accuracy INT8 giữ đủ
+          ngân sách của bạn → PTQ (0 extra train). Nếu rơi dưới ngưỡng → QAT
+          trả 2 epochs (hoặc nhiều hơn với model lớn) để lấy lại. QAT càng đáng
+          khi: model nhạy cảm với rounding, không có dữ liệu calibration representative,
+          hoặc phải deploy INT8 lặp đi lặp lại (train once, convert nhiều lần).
+          Luôn đo trên thiết bị mục tiêu — README §5 nhấn mạnh đánh đổi
+          accuracy/latency/kích thước chỉ có ý nghĩa khi đo thật.
+        </div>
+      </details>
+    </div>
+    </div>
 </section>
 
 <section class="band section" id="implementation">
@@ -1073,14 +1172,23 @@ base_model.fit(x_train, y_train, epochs=<span class="tok-n">2</span>, batch_size
                validation_split=<span class="tok-n">0.1</span>, verbose=<span class="tok-n">2</span>)
 
 <span class="tok-c"># Wrap toàn bộ model bằng fake-quant nodes</span>
-qat_model = tfmot.quantization.keras.quantize_model(base_model)
+<span class="tok-k">try</span>:
+    qat_model = tfmot.quantization.keras.quantize_model(base_model)
+<span class="tok-k">except</span> Exception <span class="tok-k">as</span> exc:
+    <span class="tok-k">raise</span> SystemExit(
+        <span class="tok-s">"The installed TensorFlow/Keras and tensorflow-model-optimization versions "</span>
+        <span class="tok-s">"are not compatible. Use a mutually supported TensorFlow/Keras 2 environment. "</span>
+        <span class="tok-s">f"Details: {type(exc).__name__}: {exc}"</span>
+    ) <span class="tok-k">from</span> exc
 qat_model.compile(optimizer=<span class="tok-s">"adam"</span>,
                   loss=<span class="tok-s">"sparse_categorical_crossentropy"</span>,
                   metrics=[<span class="tok-s">"accuracy"</span>])
 qat_model.fit(x_train, y_train, epochs=<span class="tok-n">2</span>, batch_size=<span class="tok-n">128</span>,
               validation_split=<span class="tok-n">0.1</span>, verbose=<span class="tok-n">2</span>)
 loss, accuracy = qat_model.evaluate(x_test, y_test, verbose=<span class="tok-n">0</span>)
-qat_model.save(ARTIFACTS / <span class="tok-s">"mnist_qat.keras"</span>)
+out = ARTIFACTS / <span class="tok-s">"mnist_qat.keras"</span>
+out.parent.mkdir(parents=<span class="tok-k">True</span>, exist_ok=<span class="tok-k">True</span>)
+qat_model.save(out)
 print(<span class="tok-s">f"QAT test accuracy: {accuracy:.4f}; saved: {out}"</span>)</pre>
     </div>
 
@@ -1132,6 +1240,7 @@ python -m pip install -r requirements.txt</pre>
       <span class="eyebrow">Experiment — Interactive Lab</span>
     </div>
     <h2>Quantization trade-off explorer</h2>
+    <p class="run-label-row" style="margin:6px 0 10px"><span class="run-label" data-run="NOT RUN IN BUILD ENVIRONMENT" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid;color:#b91c1c;background:#fdecec;margin-right:6px">NOT RUN IN BUILD ENVIRONMENT</span><span class="run-label" data-run="ILLUSTRATIVE" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid;color:#a16207;background:#fdf3e0;margin-right:6px">ILLUSTRATIVE</span></p>
     <p class="intro prose">
       Chọn <code>quantization scheme</code> và kéo <code>hidden_units</code>
       để xem số weights, dung lượng weights FP32/INT8 và yêu cầu calibration
@@ -1534,109 +1643,7 @@ python -m pip install -r requirements.txt</pre>
         (kèm fake-quant), không phải artifact INT8 cuối; TF Serving (lab 04–07)
         cần SavedModel nếu deploy lên server.
       </div>
-    </div>
-
-    <h3 style="margin-top:26px">Socratic questions — 9 tầng đào sâu</h3>
-    <div class="socratic">
-      <details class="soc">
-        <summary><span class="soc-tier">T1</span> Quantization là gì, và vì sao 32-bit → 8-bit lại giúp deployment?</summary>
-        <div class="soc-a">
-          <strong>Quantization = biểu diễn lại số bằng ít bit hơn.</strong> FP32 dùng
-          4 byte/weight, INT8 dùng 1 byte → model nhỏ 4× (101,770 params:
-          397.5 KiB → 99.4 KiB), memory bandwidth giảm, thường nhanh hơn trên
-          hardware có đơn vị INT8. Đổi lại: độ chính xác biểu diễn số giảm — đó
-          là cái giá phải quản lý.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T2</span> QAT và PTQ khác nhau ở “thời điểm” nào?</summary>
-        <div class="soc-a">
-          <strong>PTQ quantize sau khi train</strong> (lab 08/09): nhanh, không tốn
-          train thêm, nhưng weights chưa từng chịu rounding. <strong>QAT quantize
-          trong lúc train</strong> (lab 18): model thấy fake-quant mỗi forward pass
-          → weights được tối ưu cho INT8. Thời điểm quyết định ai “chịu trách nhiệm”
-          về accuracy: PTQ đổ cho phép làm tròn, QAT trả bằng compute để tránh nó.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T3</span> Vì sao round() không khác biệt được, và STE giải quyết thế nào?</summary>
-        <div class="soc-a">
-          <strong>Gradient của round gần như everywhere = 0</strong> (bậc thang) →
-          backprop không học được gì. STE (straight-through estimator) giả vờ
-          round là identity khi truyền gradient ngược: forward vẫn làm tròn
-          (mô phỏng INT8), backward cho gradient đi thẳng qua. Đây là “mẹo” làm
-          QAT khả thi, không phải định lý toán — nó hoạt động tốt thực tế trên
-          hầu hết layer convolution/dense.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T4</span> <code>quantize_model()</code> thay đổi số lượng parameter của model không?</summary>
-        <div class="soc-a">
-          <strong>Không.</strong> Nó chèn fake-quant ops (min/max/scale/round) vào
-          graph, còn weights vẫn là variables FP32 với cùng shape: 784×128+128 +
-          128×10+10 = <strong>101,770 params</strong> (hidden_units=128). Dung lượng
-          INT8 thật chỉ xuất hiện sau bước convert TFLite. QAT mua accuracy, không
-          mua dung lượng — dung lượng đến từ PTQ-convert.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T5</span> Full INT8 PTQ cần calibration, còn QAT thì không — vì sao?</summary>
-        <div class="soc-a">
-          <strong>PTQ không “biết” activation range trước.</strong> Nó phải chạy
-          representative dataset để đo min/max activation rồi mới ấn scale
-          (lab 09). QAT mô phỏng quantization ngay trong training, nên các ngưỡng
-          này được xác định và “đối mặt” trong suốt 2 epochs QAT — không cần
-          bộ dữ liệu calibration riêng. Đây là lý do QAT thường robust hơn với
-          dữ liệu lệch distribution.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T6</span> Script cố định những hyperparameters nào, và vì sao cố định?</summary>
-        <div class="soc-a">
-          <strong>seed=42, sample_size=12000, epochs=2 (×2 giai đoạn), batch_size=128,
-          validation_split=0.1, hidden_units=128 (default của common.py), optimizer=adam.</strong>
-          Cố định để lab tái lập được và để QAT-vs-PTQ so sánh công bằng — cùng
-          dữ liệu, cùng seed, chỉ khác “có fake-quant hay không”. Muốn experiment
-          riêng: thay các giá trị này nhưng giữ nguyên seed giữa các nhánh so sánh.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T7</span> Nếu chạy gặp “versions are not compatible”, bạn làm gì — và không làm gì?</summary>
-        <div class="soc-a">
-          <strong>Làm:</strong> đọc message, tạo venv riêng với TensorFlow/Keras 2
-          tương thích tfmot (≥0.8.1), cài lại <code>requirements-qat.txt</code>,
-          chạy lại script. <strong>Không làm:</strong> nâng cấp TensorFlow trong
-          môi trường chính chỉ vì lab optional (có thể phá lab 01–17 đang chạy
-          tốt), cũng không comment đoạn try/except để “cho qua” — script chủ
-          đích fail-fast để bạn biết mình đang ở nhánh nào.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T8</span> Vì sao lưu <code>.keras</code> mà script không convert TFLite luôn?</summary>
-        <div class="soc-a">
-          <strong>Phân tách trách nhiệm.</strong> Script 18 chứng minh <em>QAT train
-          được</em> và artifact Keras là đầu ra trung gian để kiểm chứng accuracy
-          trong Python. Việc convert (FP32/dynamic-range/full INT8) thuộc lab 08–09,
-          nơi có bộ so sánh inference cố định. Gộp lại sẽ trộn hai câu hỏi:
-          “QAT học tốt không?” và “TFLite convert đúng không?” — tách ra thì
-          lỗi dễ khoanh vùng hơn.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T9</span> Khi nào QAT đáng trả giá so với PTQ trong production?</summary>
-        <div class="soc-a">
-          <strong>Chạy PTQ trước (lab 08/09).</strong> Nếu accuracy INT8 giữ đủ
-          ngân sách của bạn → PTQ (0 extra train). Nếu rơi dưới ngưỡng → QAT
-          trả 2 epochs (hoặc nhiều hơn với model lớn) để lấy lại. QAT càng đáng
-          khi: model nhạy cảm với rounding, không có dữ liệu calibration representative,
-          hoặc phải deploy INT8 lặp đi lặp lại (train once, convert nhiều lần).
-          Luôn đo trên thiết bị mục tiêu — README §5 nhấn mạnh đánh đổi
-          accuracy/latency/kích thước chỉ có ý nghĩa khi đo thật.
-        </div>
-      </details>
-    </div>
-
-    <h3 style="margin-top:26px">Mini project</h3>
+    </div><h3 style="margin-top:26px">Mini project</h3>
     <div class="card" style="background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:18px; box-shadow:var(--shadow);">
       <p style="font-size:0.95rem; margin-bottom:10px;">
         <strong>A/B/C showdown: PTQ vs QAT trên cùng một seed.</strong>
@@ -1645,7 +1652,7 @@ python -m pip install -r requirements.txt</pre>
         <li>Nhánh A: train FP32 (lab 01, <code>--seed 42 --sample-size 12000 --epochs 2</code>) → convert dynamic-range (lab 08)</li>
         <li>Nhánh B: cùng model FP32 đó → convert full INT8 với representative dataset (lab 09)</li>
         <li>Nhánh C: chạy script 18 (QAT) → convert TFLite INT8 từ <code>mnist_qat.keras</code></li>
-        <li>Bảng so sánh 3 nhánh: test accuracy FP32 vs INT8, kích thước file, số bước train (0 / 0 / 340)</li>
+        <li>Bảng so sánh 3 nhánh: test accuracy FP32 vs INT8, kích thước file, số bước train (170 / 0 / 340)</li>
         <li>Kết luận bằng 1 câu: nhánh nào thắng cho target device của bạn, và vì sao</li>
         <li>Bonus: lặp lại với <code>sample_size</code> khác (6000) để xem QAT có cần data nhiều hơn PTQ không</li>
       </ul>

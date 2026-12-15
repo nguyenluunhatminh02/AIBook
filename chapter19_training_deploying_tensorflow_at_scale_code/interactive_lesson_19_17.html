@@ -5,6 +5,7 @@
 <title>Distributed Keras Tuner</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='4' cy='4' r='2' fill='%231f77b4'/><circle cx='12' cy='5' r='2' fill='%23ff7f0e'/><circle cx='8' cy='12' r='2' fill='%232ca02c'/><path d='M4 4 L8 12 L12 5' stroke='%231f77b4' stroke-width='1.2' fill='none'/></svg>">
 <meta name="claude:search" content="Trang tương tác Lesson 19.17 về Distributed Keras Tuner: tuner phân tán, hyperparameter search chia sẻ giữa nhiều worker, kiến trúc oracle - worker, KERASTUNER_TUNER_ID, KERASTUNER_ORACLE_IP, KERASTUNER_ORACLE_PORT, RandomSearch objective val_accuracy, max_trials=8, hidden_units 64-256 step 64, learning_rate 1e-4 den 1e-2 sampling log, seed_everything 42, MNIST 12000 mau batch 128. Hay con goi la bai Keras Tuner distributed, bai phan tan hyperparameter tuner, lesson 19.17.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
 <style>
@@ -942,6 +943,8 @@ search space = không gian hyperparameter được thử.</div>
       <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Single worker</em>: 24 epochs tuần tự, và README cảnh báo “Không chạy single worker nếu mục tiêu là distributed experiment”. <em>Không cấu hình env</em>: script thoát ngay với <code>Missing distributed Keras Tuner environment variables: KERASTUNER_TUNER_ID, KERASTUNER_ORACLE_IP, KERASTUNER_ORACLE_PORT</code>.</span></div>
     </div>
 
+    <h3 style="margin-top:26px">Tổng quan nội dung bài học</h3>
+
 <div class="v2-box v2-goals">
   <h4>🎓 Mục tiêu bài học (§16.2)</h4>
   <ul>
@@ -1019,7 +1022,104 @@ search space = không gian hyperparameter được thử.</div>
       end-to-end tại đây; README ghi rõ Keras Tuner cần nhiều worker process/máy và đủ 3 biến
       <code>KERASTUNER_*</code> trên mỗi worker.
     </div>
-  </div>
+  <h3 style="margin-top:26px">Socratic questions — 9 tầng đào sâu</h3>
+    <div class="socratic">
+      <details class="soc">
+        <summary><span class="soc-tier">T1 Why</span> Vì sao cần một tiến trình oracle thay vì mỗi worker tự search?</summary>
+        <div class="soc-a">
+          <strong>Oracle tập trung state search:</strong> biết trial nào đã chạy, <code>val_accuracy</code>
+          nào tốt nhất, và phát trial kế tiếp cho worker rảnh. Nếu mỗi worker tự RandomSearch,
+          hai máy có thể thử cùng bộ <code>hidden_units</code>/<code>learning_rate</code> (trùng việc)
+          và kết quả phân tán ở nhiều file, không có “best” duy nhất để in ra.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T2 What</span> Ba biến KERASTUNER_* lần lượt dùng để làm gì?</summary>
+        <div class="soc-a">
+          <strong><code>KERASTUNER_TUNER_ID</code></strong>: tên riêng của worker (phải unique).<br>
+          <strong><code>KERASTUNER_ORACLE_IP</code></strong>: IP của tiến trình oracle.<br>
+          <strong><code>KERASTUNER_ORACLE_PORT</code></strong>: cổng oracle để worker kết nối.<br>
+          Cả ba được script đọc ngay đầu <code>main()</code>; thiếu cái nào cũng
+          <code>SystemExit</code> kèm đúng tên biến còn thiếu.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T3 How</span> Làm sao hai máy cùng thấy một bộ kết quả thống nhất?</summary>
+        <div class="soc-a">
+          <strong>Qua oracle + thư mục chung.</strong> Worker báo cáo <code>val_accuracy</code>
+          về oracle qua <code>KERASTUNER_ORACLE_IP:PORT</code>; tuner cũng ghi vào
+          <code>outputs/keras_tuner/mnist_distributed</code>. Về mặt dữ liệu, hai máy phải
+          cùng <code>load_mnist(sample_size=12000)</code> và <code>seed_everything(42)</code>
+          để trial nào cũng train trên cùng 12.000 mẫu với cùng seed.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T4 What if</span> Nếu chạy thiếu KERASTUNER_ORACLE_PORT thì chuyện gì xảy ra?</summary>
+        <div class="soc-a">
+          <strong>Script thoát ngay trước khi import tuner search.</strong> List comprehension
+          bắt key thiếu và raise
+          <code>SystemExit("Missing distributed Keras Tuner environment variables: KERASTUNER_ORACLE_PORT")</code>
+          (hoặc cả 2 biến IP/port nếu thiếu cả hai). Đây là fail-fast có chủ đích —
+          tránh chạy half-distributed rồi kết quả sai lặng lẽ.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T5 Trade-offs</span> Thêm worker mang lại gì và đánh đổi gì khi max_trials=8 cố định?</summary>
+        <div class="soc-a">
+          <strong>Lợi:</strong> wall-clock giảm — 2 worker ≈ 4 trial/máy thay vì 8 trial tuần tự;
+          4 worker ≈ 2 trial/máy.<br>
+          <strong>Đánh đổi:</strong> độ phức tạp cấu hình (IP/port/firewall, deploy cùng code),
+          oracle thành nút bottleneck duy nhất, và <strong>không tăng độ khám phá</strong> —
+          8 trial vẫn 8 trial. Muốn khám phá sâu hơn phải tăng <code>max_trials</code>
+          hoặc mở rộng search space, không phải thêm máy.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T6 Failure</span> Kịch bản nào làm distributed search cho kết quả sai thay vì chỉ lỗi?</summary>
+        <div class="soc-a">
+          <strong>Lỗi âm thầm nguy hiểm nhất: worker lệch nhau.</strong> Một máy chạy code cũ
+          (không có <code>Rescaling(1/255)</code>), hoặc seed khác 42, hoặc sample_size khác
+          12000 → <code>val_accuracy</code> của trial không so sánh được, tuner chọn “best”
+          sai. Trùng <code>tuner_id</code> cũng khiến hai tiến trình tranh chấp trial.
+          Lỗi to (sai IP/port) thì sập ngay — dễ phát hiện hơn nhiều.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T7 Verification</span> Làm sao chứng minh search thật sự phân tán?</summary>
+        <div class="soc-a">
+          <strong>Chạy 2 terminal với <code>tuner_id</code> khác nhau, cùng oracle IP/port</strong>
+          và quan sát: cả hai tiến trình cùng in tiến trình search, file
+          <code>outputs/keras_tuner/mnist_distributed</code> được ghi chung, tổng trial
+          dừng ở <code>max_trials=8</code> chứ không phải 8 + 8 = 16. Nếu mỗi tiến trình
+          tự chạy đủ 8 trial riêng biệt thì chúng chưa nối vào cùng oracle.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T8 Connection</span> Bài này nối với bài nào khác trong chapter 19?</summary>
+        <div class="soc-a">
+          <strong>Bài 19.16 (Vertex AI Hyperparameter Tuning)</strong> cùng bài toán tuning
+          nhưng managed: Bayesian optimization thay RandomSearch, <code>parameter_spec</code>
+          thay <code>hp.Int/hp.Float</code>, và Vertex quản lý trial thay oracle tự host.<br>
+          <strong>Bài 19.18 (Quantization-aware training)</strong> là bước sau khi đã có
+          hyperparameter tốt — model được train lại với awareness về lượng tử hóa trước khi deploy.<br>
+          Các bài siblings <strong>19.12 (MultiWorkerMirrored)</strong> dùng <code>TF_CONFIG</code>
+          cho training distributed — cùng ý tưởng “nhiều tiến trình, một định danh cluster”
+          nhưng phân tán <em>gradient</em>, không phân tán <em>trial</em>.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T9 Application</span> Áp dụng distributed tuner cho bài toán khác thì đổi gì?</summary>
+        <div class="soc-a">
+          <strong>Giữ nguyên khuôn:</strong> guard 3 biến, <code>RandomSearch(objective=...)</code>,
+          <code>directory/project_name</code> riêng. <strong>Đổi:</strong> (1) data loader —
+          CIFAR-10 với Input (32, 32, 3); (2) search space — thêm
+          <code>hp.Float("dropout", 0.1, 0.5)</code>, nới <code>hidden_units</code> tới 512;
+          (3) <code>max_trials</code> theo ngân sách (16–32 cho không gian rộng hơn);
+          (4) chạy 4 máy thật với <code>tuner_id</code> worker-0..3, cùng oracle IP/port.
+        </div>
+      </details>
+    </div>
+    </div>
 </section>
 
 <section class="band section" id="implementation">
@@ -1127,6 +1227,7 @@ Best hyperparameters: {'hidden_units': &lt;64|128|192|256&gt;, 'learning_rate': 
       <span class="eyebrow">Experiment — Interactive Lab</span>
     </div>
     <h2>Worker allocation explorer</h2>
+    <p class="run-label-row" style="margin:6px 0 10px"><span class="run-label" data-run="NOT RUN IN BUILD ENVIRONMENT" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid;color:#b91c1c;background:#fdecec;margin-right:6px">NOT RUN IN BUILD ENVIRONMENT</span><span class="run-label" data-run="LIVE IN BROWSER" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid;color:#0a7d33;background:#e6f6ec;margin-right:6px">LIVE IN BROWSER</span></p>
     <p class="intro prose">
       Chọn <strong>số worker</strong> (1/2/4) và kéo <strong>max_trials</strong> (2–8)
       để xem 8 trials được phân bổ vào các vòng như nào, tổng epochs và optimizer
@@ -1344,7 +1445,8 @@ Best hyperparameters: {'hidden_units': &lt;64|128|192|256&gt;, 'learning_rate': 
       <button class="reveal-btn" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
       <div class="answer" id="a3" hidden>
         <strong>LR trải 2 orders of magnitude (1e-4 → 1e-2).</strong> Trên log scale,
-        1e-4, 1e-3, 1e-2 cách đều nhau; trên linear thì 1e-2 dồn về phía 0.
+        1e-4, 1e-3, 1e-2 cách đều nhau; trên linear thì 1e-4 và 1e-3 chỉ nằm trong
+        ~9% dưới cùng của khoảng [1e-4, 1e-2], còn ~91% mẫu dồn về phía 1e-2.
         Log sampling giúp RandomSearch phân bố đều — cùng lý do bài 19.16
         dùng <code>DoubleParameterSpec(scale="log")</code>.
       </div>
@@ -1380,107 +1482,7 @@ Best hyperparameters: {'hidden_units': &lt;64|128|192|256&gt;, 'learning_rate': 
         (lab 16/20). Nếu muốn Bayesian managed thay vì RandomSearch tự host,
         chuyển sang Vertex AI Hyperparameter Tuning — bài 19.16.
       </div>
-    </div>
-
-    <h3 style="margin-top:26px">Socratic questions — 9 tầng đào sâu</h3>
-    <div class="socratic">
-      <details class="soc">
-        <summary><span class="soc-tier">T1 Why</span> Vì sao cần một tiến trình oracle thay vì mỗi worker tự search?</summary>
-        <div class="soc-a">
-          <strong>Oracle tập trung state search:</strong> biết trial nào đã chạy, <code>val_accuracy</code>
-          nào tốt nhất, và phát trial kế tiếp cho worker rảnh. Nếu mỗi worker tự RandomSearch,
-          hai máy có thể thử cùng bộ <code>hidden_units</code>/<code>learning_rate</code> (trùng việc)
-          và kết quả phân tán ở nhiều file, không có “best” duy nhất để in ra.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T2 What</span> Ba biến KERASTUNER_* lần lượt dùng để làm gì?</summary>
-        <div class="soc-a">
-          <strong><code>KERASTUNER_TUNER_ID</code></strong>: tên riêng của worker (phải unique).<br>
-          <strong><code>KERASTUNER_ORACLE_IP</code></strong>: IP của tiến trình oracle.<br>
-          <strong><code>KERASTUNER_ORACLE_PORT</code></strong>: cổng oracle để worker kết nối.<br>
-          Cả ba được script đọc ngay đầu <code>main()</code>; thiếu cái nào cũng
-          <code>SystemExit</code> kèm đúng tên biến còn thiếu.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T3 How</span> Làm sao hai máy cùng thấy một bộ kết quả thống nhất?</summary>
-        <div class="soc-a">
-          <strong>Qua oracle + thư mục chung.</strong> Worker báo cáo <code>val_accuracy</code>
-          về oracle qua <code>KERASTUNER_ORACLE_IP:PORT</code>; tuner cũng ghi vào
-          <code>outputs/keras_tuner/mnist_distributed</code>. Về mặt dữ liệu, hai máy phải
-          cùng <code>load_mnist(sample_size=12000)</code> và <code>seed_everything(42)</code>
-          để trial nào cũng train trên cùng 12.000 mẫu với cùng seed.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T4 What if</span> Nếu chạy thiếu KERASTUNER_ORACLE_PORT thì chuyện gì xảy ra?</summary>
-        <div class="soc-a">
-          <strong>Script thoát ngay trước khi import tuner search.</strong> List comprehension
-          bắt key thiếu và raise
-          <code>SystemExit("Missing distributed Keras Tuner environment variables: KERASTUNER_ORACLE_PORT")</code>
-          (hoặc cả 2 biến IP/port nếu thiếu cả hai). Đây là fail-fast có chủ đích —
-          tránh chạy half-distributed rồi kết quả sai lặng lẽ.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T5 Trade-offs</span> Thêm worker mang lại gì và đánh đổi gì khi max_trials=8 cố định?</summary>
-        <div class="soc-a">
-          <strong>Lợi:</strong> wall-clock giảm — 2 worker ≈ 4 trial/máy thay vì 8 trial tuần tự;
-          4 worker ≈ 2 trial/máy.<br>
-          <strong>Đánh đổi:</strong> độ phức tạp cấu hình (IP/port/firewall, deploy cùng code),
-          oracle thành nút bottleneck duy nhất, và <strong>không tăng độ khám phá</strong> —
-          8 trial vẫn 8 trial. Muốn khám phá sâu hơn phải tăng <code>max_trials</code>
-          hoặc mở rộng search space, không phải thêm máy.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T6 Failure</span> Kịch bản nào làm distributed search cho kết quả sai thay vì chỉ lỗi?</summary>
-        <div class="soc-a">
-          <strong>Lỗi âm thầm nguy hiểm nhất: worker lệch nhau.</strong> Một máy chạy code cũ
-          (không có <code>Rescaling(1/255)</code>), hoặc seed khác 42, hoặc sample_size khác
-          12000 → <code>val_accuracy</code> của trial không so sánh được, tuner chọn “best”
-          sai. Trùng <code>tuner_id</code> cũng khiến hai tiến trình tranh chấp trial.
-          Lỗi to (sai IP/port) thì sập ngay — dễ phát hiện hơn nhiều.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T7 Verification</span> Làm sao chứng minh search thật sự phân tán?</summary>
-        <div class="soc-a">
-          <strong>Chạy 2 terminal với <code>tuner_id</code> khác nhau, cùng oracle IP/port</strong>
-          và quan sát: cả hai tiến trình cùng in tiến trình search, file
-          <code>outputs/keras_tuner/mnist_distributed</code> được ghi chung, tổng trial
-          dừng ở <code>max_trials=8</code> chứ không phải 8 + 8 = 16. Nếu mỗi tiến trình
-          tự chạy đủ 8 trial riêng biệt thì chúng chưa nối vào cùng oracle.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T8 Connection</span> Bài này nối với bài nào khác trong chapter 19?</summary>
-        <div class="soc-a">
-          <strong>Bài 19.16 (Vertex AI Hyperparameter Tuning)</strong> cùng bài toán tuning
-          nhưng managed: Bayesian optimization thay RandomSearch, <code>parameter_spec</code>
-          thay <code>hp.Int/hp.Float</code>, và Vertex quản lý trial thay oracle tự host.<br>
-          <strong>Bài 19.18 (Quantization-aware training)</strong> là bước sau khi đã có
-          hyperparameter tốt — model được train lại với awareness về lượng tử hóa trước khi deploy.<br>
-          Các bài siblings <strong>19.12 (MultiWorkerMirrored)</strong> dùng <code>TF_CONFIG</code>
-          cho training distributed — cùng ý tưởng “nhiều tiến trình, một định danh cluster”
-          nhưng phân tán <em>gradient</em>, không phân tán <em>trial</em>.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T9 Application</span> Áp dụng distributed tuner cho bài toán khác thì đổi gì?</summary>
-        <div class="soc-a">
-          <strong>Giữ nguyên khuôn:</strong> guard 3 biến, <code>RandomSearch(objective=...)</code>,
-          <code>directory/project_name</code> riêng. <strong>Đổi:</strong> (1) data loader —
-          CIFAR-10 với Input (32, 32, 3); (2) search space — thêm
-          <code>hp.Float("dropout", 0.1, 0.5)</code>, nới <code>hidden_units</code> tới 512;
-          (3) <code>max_trials</code> theo ngân sách (16–32 cho không gian rộng hơn);
-          (4) chạy 4 máy thật với <code>tuner_id</code> worker-0..3, cùng oracle IP/port.
-        </div>
-      </details>
-    </div>
-
-    <h3 style="margin-top:26px">Mini project</h3>
+    </div><h3 style="margin-top:26px">Mini project</h3>
     <div class="qbox">
       <div class="q"><strong>Mini project:</strong> Distributed tuner cho CIFAR-10 với search space rộng hơn</div>
       <ul style="font-size:0.9rem; color:var(--muted); padding-left:1.2rem; margin:8px 0 0;">

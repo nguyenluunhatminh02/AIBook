@@ -32,10 +32,12 @@ def fit_lle(X, k=10):
 
 def neighbor_overlap(X, Z, k=10):
     """Mean fraction of each point's k nearest neighbors retained after embedding."""
-    nn_x = NearestNeighbors(n_neighbors=k + 1).fit(X)
-    nn_z = NearestNeighbors(n_neighbors=k + 1).fit(Z)
-    ix = nn_x.kneighbors(return_distance=False)[:, 1:]
-    iz = nn_z.kneighbors(return_distance=False)[:, 1:]
+    # kneighbors() with X=None (default query = training data) already excludes
+    # the point itself, so asking for k neighbors returns exactly the k true NNs.
+    nn_x = NearestNeighbors(n_neighbors=k).fit(X)
+    nn_z = NearestNeighbors(n_neighbors=k).fit(Z)
+    ix = nn_x.kneighbors(return_distance=False)
+    iz = nn_z.kneighbors(return_distance=False)
     values = [len(set(a).intersection(b)) / k for a, b in zip(ix, iz)]
     return float(np.mean(values))
 

@@ -33,6 +33,7 @@ def main():
     parser.add_argument('--episodes', type=int, default=350)
     parser.add_argument('--target-sync', type=int, default=20)
     parser.add_argument('--seed', type=int, default=42)
+    parser.add_argument('--save', default='outputs/dqn_fixed_target.keras')
     args = parser.parse_args()
     tf = require_tensorflow(); set_seed(args.seed)
     env = make_env('CartPole-v1')
@@ -60,8 +61,8 @@ def main():
                 print(f'episode={episode+1:4d} mean_return_10={np.mean(returns[-10:]):.1f} epsilon={epsilon:.3f}')
     finally:
         env.close()
-    online.save('outputs/dqn_fixed_target.keras')
-    print('Saved outputs/dqn_fixed_target.keras')
+    online.save(args.save)
+    print(f'Saved fixed-target DQN to {args.save}')
 
 
 if __name__ == '__main__':

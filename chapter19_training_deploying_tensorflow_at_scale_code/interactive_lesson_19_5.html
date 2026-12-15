@@ -1,3 +1,5 @@
+<!doctype html>
+<html lang="vi">
 <meta charset="utf-8">
 <title>TF Serving REST Client</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='3' width='12' height='10' rx='2' fill='%231f77b4'/><circle cx='5' cy='8' r='1.5' fill='%23fff'/><circle cx='8' cy='8' r='1.5' fill='%23fff'/><circle cx='11' cy='8' r='1.5' fill='%23fff'/></svg>">
@@ -1033,7 +1035,94 @@ images [3,28,28,1]                              │
       Nhưng với payload lớn (ảnh độ phân giải cao, batch lớn) hoặc latency quan trọng,
       consider gRPC (Protocol Buffers + HTTP/2) — bài 19.6 sẽ đi sâu.
     </div>
-  </div>
+  <h3 style="margin-top:26px">Socratic questions — hiểu sâu hơn</h3>
+    <div class="socratic">
+      <details class="soc">
+        <summary><span class="soc-tier">Why</span> Tại sao TF Serving cần tách riêng thành server thay vì load model trực tiếp trong app?</summary>
+        <div class="soc-a">
+          <strong>Tách biệt concerns:</strong> App chỉ lo business logic, TF Serving lo inference.
+          <strong>Scale độc lập:</strong> Có thể scale TF Serving horizontally (nhiều replicas) mà không cần redeploy app.
+          <strong>Update dễ dàng:</strong> Update model bằng cách đổi SavedModel trong model repository, TF Serving tự reload — app không cần restart.
+          <strong>Language-agnostic:</strong> App viết bằng bất kỳ ngôn ngữ nào cũng gọi được qua REST/gRPC.
+        </div>
+      </details>
+
+      <details class="soc">
+        <summary><span class="soc-tier">What</span> Signature <code>serving_default</code> là gì và tại sao cần specify trong payload?</summary>
+        <div class="soc-a">
+          <strong>Signature = interface của model:</strong> Định nghĩa input/output tensor names và shapes.
+          <strong>serving_default:</strong> Tên mặc định khi export SavedModel. Một model có thể có nhiều signatures (ví dụ: <code>predict</code>, <code>embed</code>).
+          <strong>Specify trong payload:</strong> Để TF Serving biết dùng signature nào → biết input tensor name (<code>inputs</code>) và output tensor name (<code>outputs</code>).
+        </div>
+      </details>
+
+      <details class="soc">
+        <summary><span class="soc-tier">How</span> Tại sao model có <code>Rescaling(1/255)</code> bên trong thì client gửi 0-255?</summary>
+        <div class="soc-a">
+          <strong>Preprocessing trong model:</strong> Khi export SavedModel, preprocessing layers (như Rescaling) được đóng gói cùng model.
+          <strong>Consistency:</strong> Client không cần biết model cần normalize thế nào — chỉ gửi raw data, model tự xử lý.
+          <strong>Tránh double normalization:</strong> Nếu client chia 255 rồi gửi, model lại chia 255 nữa → pixel values thành 0-0.0039 → model dự đoán sai.
+        </div>
+      </details>
+
+      <details class="soc">
+        <summary><span class="soc-tier">What if</span> Batch size ảnh hưởng thế nào đến latency và throughput?</summary>
+        <div class="soc-a">
+          <strong>Latency:</strong> Batch lớn → thời gian xử lý mỗi request lâu hơn (phải inference nhiều ảnh cùng lúc).
+          <strong>Throughput:</strong> Batch lớn → tổng số ảnh xử lý được mỗi giây cao hơn (GPU/CPU tận dụng tốt hơn, giảm overhead per-image).
+          <strong>Trade-off:</strong> Tìm sweet spot bằng benchmark với workload thực. Thường 8-32 cho CPU, 32-128 cho GPU.
+        </div>
+      </details>
+
+      <details class="soc">
+        <summary><span class="soc-tier">Trade-offs</span> Tại sao REST dùng JSON còn gRPC dùng Protocol Buffers?</summary>
+        <div class="soc-a">
+          <strong>JSON:</strong> Text format, human-readable, dễ debug, mọi ngôn ngữ đều parse được. Nhưng verbose (nhiều overhead: quotes, commas, field names lặp lại).
+          <strong>Protocol Buffers:</strong> Binary format, compact (1-2× nhỏ hơn JSON), fast parse. Nhưng không readable, cần .proto file để define schema.
+          <strong>Choice:</strong> REST/JSON cho simplicity và compatibility. gRPC/Protobuf cho performance và efficiency.
+        </div>
+      </details>
+
+      <details class="soc">
+        <summary><span class="soc-tier">Failure</span> Làm sao để handle khi TF Serving chưa sẵn sàng (đang load model)?</summary>
+        <div class="soc-a">
+          <strong>Check status trước:</strong> Gọi <code>GET /v1/models/{model_name}</code> để check model status. Nếu status là <code>AVAILABLE</code> → sẵn sàng.
+          <strong>Retry logic:</strong> Nếu nhận 503 (Service Unavailable) hoặc timeout, retry với exponential backoff (wait 1s, 2s, 4s, 8s...).
+          <strong>Health check:</strong> Trong production, dùng health check endpoint hoặc readiness probe (Kubernetes) để chỉ route traffic khi server ready.
+        </div>
+      </details>
+
+      <details class="soc">
+        <summary><span class="soc-tier">Verification</span> Tại sao cần set timeout cho HTTP request?</summary>
+        <div class="soc-a">
+          <strong>Trong production:</strong> TF Serving có thể load model chậm (chục giây với model lớn)
+hoặc block dưới tải — không timeout thì client treo vô hạn, connection pool cạn kiệt.
+          Set timeout ~30s (<code>curl --max-time</code>, tham số timeout của client lib)
+          → fail fast, retry hoặc circuit breaker thay vì backlog. <strong>Kiểm chứng:</strong>
+          gửi request ngay khi model chưa load xong, đo thời gian trả về lỗi — phải
+          đúng bằng timeout đã set, không treo.</div>
+      </details>
+
+      <details class="soc">
+        <summary><span class="soc-tier">Connection</span>TF Serving nối với những bài nào trong chương 19?</summary>
+        <div class="soc-a">19_6 đi sâu <strong>gRPC</strong> (cùng port 8500, binary Protocol Buffers) —
+        bài này mới chỉ so sánh ở mức khái niệm; 19_8 (<strong>TFLite conversion</strong>) giảm model
+        để chạy trên mobile/embedded — khi đó client không gọi TF Serving mà gọi interpreter cục bộ;
+        19_tfjs mang model lên <strong>trình duyệt</strong> qua TensorFlow.js — cùng bài toán "serve model"
+        nhưng ở đầu bên kia của pipeline.</div>
+      </details>
+
+      <details class="soc">
+        <summary><span class="soc-tier">Application</span>Deploy TF Serving lên production thật cần gì?</summary>
+        <div class="soc-a">(1) <strong>Export SavedModel</strong> (<code>model.save()</code>), đặt vào
+        <code>/models/&lt;name&gt;/&lt;version&gt;</code>); (2) Chạy <code>docker run -p 8501:8501
+        tensorflow/serving</code>; (3) Versioning: TF Serving tự chuyển version, giữ version cũ để
+        rollback; (4) Đặt <strong>timeout + health check</strong> (liveness/readiness probe) cho
+        Kubernetes; (5) Monitor latency p99, error rate; (6) Chọn REST hay gRPC theo bảng so sánh
+        trên — web client thì REST, service nội bộ thì gRPC.</div>
+      </details>
+    </div>
+    </div>
 </section>
 
 <section class="band section" id="implementation">
@@ -1138,6 +1227,7 @@ Probabilities:
       <span class="eyebrow">Experiment — Interactive Visualization</span>
     </div>
     <h2>REST client demo — thay đổi batch size và xem payload</h2>
+    <p class="run-label-row" style="margin:6px 0 10px"><span class="run-label" data-run="ILLUSTRATIVE" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #a16207;color:#a16207;background:#fdf3e0;margin-right:6px">ILLUSTRATIVE</span></p>
     <p class="intro prose">
       Lab này mô phỏng REST client: chọn batch size (1/3/8 ảnh), xem JSON payload
       được gửi đi và response nhận về. Không cần TF Serving thật — chỉ minh họa
@@ -1381,97 +1471,7 @@ Probabilities:
       <div class="q"><strong>Q6:</strong> Lỗi thường gặp khi gửi numpy array trực tiếp trong JSON payload là gì?</div>
       <button class="reveal-btn" data-answer="a6">Xem đáp án</button>
       <div class="answer" id="a6" hidden>TypeError: numpy array không thể serialize thành JSON trực tiếp. Phải dùng .tolist() để convert sang Python list trước</div>
-    </div>
-
-    <h3 style="margin-top:26px">Socratic questions — hiểu sâu hơn</h3>
-    <div class="socratic">
-      <details class="soc">
-        <summary><span class="soc-tier">Why</span> Tại sao TF Serving cần tách riêng thành server thay vì load model trực tiếp trong app?</summary>
-        <div class="soc-a">
-          <strong>Tách biệt concerns:</strong> App chỉ lo business logic, TF Serving lo inference.
-          <strong>Scale độc lập:</strong> Có thể scale TF Serving horizontally (nhiều replicas) mà không cần redeploy app.
-          <strong>Update dễ dàng:</strong> Update model bằng cách đổi SavedModel trong model repository, TF Serving tự reload — app không cần restart.
-          <strong>Language-agnostic:</strong> App viết bằng bất kỳ ngôn ngữ nào cũng gọi được qua REST/gRPC.
-        </div>
-      </details>
-
-      <details class="soc">
-        <summary><span class="soc-tier">What</span> Signature <code>serving_default</code> là gì và tại sao cần specify trong payload?</summary>
-        <div class="soc-a">
-          <strong>Signature = interface của model:</strong> Định nghĩa input/output tensor names và shapes.
-          <strong>serving_default:</strong> Tên mặc định khi export SavedModel. Một model có thể có nhiều signatures (ví dụ: <code>predict</code>, <code>embed</code>).
-          <strong>Specify trong payload:</strong> Để TF Serving biết dùng signature nào → biết input tensor name (<code>inputs</code>) và output tensor name (<code>outputs</code>).
-        </div>
-      </details>
-
-      <details class="soc">
-        <summary><span class="soc-tier">How</span> Tại sao model có <code>Rescaling(1/255)</code> bên trong thì client gửi 0-255?</summary>
-        <div class="soc-a">
-          <strong>Preprocessing trong model:</strong> Khi export SavedModel, preprocessing layers (như Rescaling) được đóng gói cùng model.
-          <strong>Consistency:</strong> Client không cần biết model cần normalize thế nào — chỉ gửi raw data, model tự xử lý.
-          <strong>Tránh double normalization:</strong> Nếu client chia 255 rồi gửi, model lại chia 255 nữa → pixel values thành 0-0.0039 → model dự đoán sai.
-        </div>
-      </details>
-
-      <details class="soc">
-        <summary><span class="soc-tier">What if</span> Batch size ảnh hưởng thế nào đến latency và throughput?</summary>
-        <div class="soc-a">
-          <strong>Latency:</strong> Batch lớn → thời gian xử lý mỗi request lâu hơn (phải inference nhiều ảnh cùng lúc).
-          <strong>Throughput:</strong> Batch lớn → tổng số ảnh xử lý được mỗi giây cao hơn (GPU/CPU tận dụng tốt hơn, giảm overhead per-image).
-          <strong>Trade-off:</strong> Tìm sweet spot bằng benchmark với workload thực. Thường 8-32 cho CPU, 32-128 cho GPU.
-        </div>
-      </details>
-
-      <details class="soc">
-        <summary><span class="soc-tier">Trade-offs</span> Tại sao REST dùng JSON còn gRPC dùng Protocol Buffers?</summary>
-        <div class="soc-a">
-          <strong>JSON:</strong> Text format, human-readable, dễ debug, mọi ngôn ngữ đều parse được. Nhưng verbose (nhiều overhead: quotes, commas, field names lặp lại).
-          <strong>Protocol Buffers:</strong> Binary format, compact (1-2× nhỏ hơn JSON), fast parse. Nhưng không readable, cần .proto file để define schema.
-          <strong>Choice:</strong> REST/JSON cho simplicity và compatibility. gRPC/Protobuf cho performance và efficiency.
-        </div>
-      </details>
-
-      <details class="soc">
-        <summary><span class="soc-tier">Failure</span> Làm sao để handle khi TF Serving chưa sẵn sàng (đang load model)?</summary>
-        <div class="soc-a">
-          <strong>Check status trước:</strong> Gọi <code>GET /v1/models/{model_name}</code> để check model status. Nếu status là <code>AVAILABLE</code> → sẵn sàng.
-          <strong>Retry logic:</strong> Nếu nhận 503 (Service Unavailable) hoặc timeout, retry với exponential backoff (wait 1s, 2s, 4s, 8s...).
-          <strong>Health check:</strong> Trong production, dùng health check endpoint hoặc readiness probe (Kubernetes) để chỉ route traffic khi server ready.
-        </div>
-      </details>
-
-      <details class="soc">
-        <summary><span class="soc-tier">Verification</span> Tại sao cần set timeout cho HTTP request?</summary>
-        <div class="soc-a">
-          <strong>Trong production:</strong> TF Serving có thể load model chậm (chục giây với model lớn)
-hoặc block dưới tải — không timeout thì client treo vô hạn, connection pool cạn kiệt.
-          Set timeout ~30s (<code>curl --max-time</code>, tham số timeout của client lib)
-          → fail fast, retry hoặc circuit breaker thay vì backlog. <strong>Kiểm chứng:</strong>
-          gửi request ngay khi model chưa load xong, đo thời gian trả về lỗi — phải
-          đúng bằng timeout đã set, không treo.</div>
-      </details>
-
-      <details class="soc">
-        <summary><span class="soc-tier">Connection</span>TF Serving nối với những bài nào trong chương 19?</summary>
-        <div class="soc-a">19_6 đi sâu <strong>gRPC</strong> (cùng port 8500, binary Protocol Buffers) —
-        bài này mới chỉ so sánh ở mức khái niệm; 19_8 (<strong>TFLite conversion</strong>) giảm model
-        để chạy trên mobile/embedded — khi đó client không gọi TF Serving mà gọi interpreter cục bộ;
-        19_tfjs mang model lên <strong>trình duyệt</strong> qua TensorFlow.js — cùng bài toán "serve model"
-        nhưng ở đầu bên kia của pipeline.</div>
-      </details>
-
-      <details class="soc">
-        <summary><span class="soc-tier">Application</span>Deploy TF Serving lên production thật cần gì?</summary>
-        <div class="soc-a">(1) <strong>Export SavedModel</strong> (<code>model.save()</code>), đặt vào
-        <code>/models/&lt;name&gt;/&lt;version&gt;</code>); (2) Chạy <code>docker run -p 8501:8501
-        tensorflow/serving</code>; (3) Versioning: TF Serving tự chuyển version, giữ version cũ để
-        rollback; (4) Đặt <strong>timeout + health check</strong> (liveness/readiness probe) cho
-        Kubernetes; (5) Monitor latency p99, error rate; (6) Chọn REST hay gRPC theo bảng so sánh
-        trên — web client thì REST, service nội bộ thì gRPC.</div>
-      </details>
-    </div>
-
-    <div class="qbox" style="border-left:3px solid var(--c1)">
+    </div><div class="qbox" style="border-left:3px solid var(--c1)">
       <p class="q">
         <strong>Mini project:</strong> export một model MNIST đã train thành SavedModel, chạy
         TF Serving bằng Docker, rồi: (1) curl POST batch 1/3/8 — đo payload size thực và
@@ -1687,3 +1687,4 @@ try {
 boxes.forEach(b => b.addEventListener("change", updateProgress));
 updateProgress();
 </script>
+</html>

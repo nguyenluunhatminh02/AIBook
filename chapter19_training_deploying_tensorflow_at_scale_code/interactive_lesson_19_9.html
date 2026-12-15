@@ -939,13 +939,56 @@ x_dequant = (q - zero_point) * scale
 <ul class="vars">
 <li><strong>Top-1 agreement</strong> ∈ [0, 1]: tỷ lệ ảnh mà cả hai cùng dự đoán class giống nhau. 1.0 = hoàn toàn giống</li>
 <li><strong>Mean abs diff</strong> ∈ [0, 1]: trung bình chênh lệch probability. Càng nhỏ càng tốt. FP32 TFLite ≈ 0.0 (cùng precision); full INT8 thường < 0.05</li>
-<li>Bài này: FP32 agreement ~1.0, dynamic-range ~0.98, full INT8 ~0.95 (số liệu minh họa từ script docs)</li>
+<li>Bài này: FP32 agreement 1.0, dynamic-range 0.96875, full INT8 0.9375 (số liệu từ script docs)</li>
 </ul>
 
 <div class="defn" style="border-left-color:var(--c1)">
 <strong>Thực hành:</strong> Khi deploy TFLite, luôn chạy lab 09 để verify agreement trước khi ship. Nếu full INT8 agreement < 0.9, thử dynamic-range hoặc giảm calibration size. Representative dataset phải khớp distribution thật (nếu train trên MNIST, calibration cũng phải là MNIST).
 </div>
+<h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+<p class="intro prose" style="margin-bottom:0">
+Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+</p>
+
+<div class="socratic">
+<details class="soc"><summary><span class="soc-tier">Why</span>Tại sao cần so sánh Keras và TFLite trước khi deploy?</summary>
+<div class="soc-a">Vì quantization làm mất thông tin (làm tròn float32 → INT8) → có thể giảm accuracy. So sánh để <strong>verify</strong> model quantized vẫn đủ tốt cho application. Nếu không verify, có thể ship model sai mà không biết (ví dụ: full INT8 agreement 0.7 → 30% ảnh dự đoán sai khác với Keras). <strong>Tự kiểm chứng:</strong> chạy lab 09 với 3 variant, so agreement — nếu < 0.9 thì cẩn thận.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">What</span>Bản chất của quantization là gì?</summary>
+<div class="soc-a"><strong>Lượng tử hóa</strong>: đổi từ precision cao (float32, 32-bit) sang precision thấp (INT8, 8-bit) bằng công thức <code>q = round(x / scale + zero_point)</code>. Ý tưởng: giảm kích thước model (4×) và tăng tốc inference (INT8 ops nhanh hơn float32 trên nhiều device). Trade-off: mất thông tin do làm tròn → accuracy giảm. <strong>Scale</strong> = bước nhảy, <strong>zero_point</strong> = giá trị INT8 tương ứng với float 0.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify dequantize đúng?</summary>
+<div class="soc-a">So output dequantized với Keras trên cùng input: (1) probability phải gần giống (mean abs diff < 0.05); (2) argmax phải khớp hầu hết (top-1 agreement > 0.9); (3) nếu khác nhiều → bug trong dequantize (thường là quên trừ zero_point hoặc nhân sai scale). <strong>Bài này:</strong> FP32 agreement 1.0 (exact), full INT8 agreement 0.94 (do quantization error, không phải bug).</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">What if</span>Nếu tăng calibration size từ 200 lên 1000 thì agreement tăng bao nhiêu?</summary>
+<div class="soc-a">Thường <strong>tăng nhẹ</strong> (ví dụ 0.94 → 0.95) vì representative dataset cover distribution tốt hơn → scale/zero-point chính xác hơn. Nhưng không đảm bảo tăng nhiều — nếu model đã well-calibrated với 200 ảnh, thêm 800 ảnh không giúp ích. <strong>Trade-off:</strong> calibration time tăng 5× nhưng accuracy chỉ tăng 1%. Thực tế: 200-500 ảnh thường đủ. Luôn đo trên validation set, không chỉ calibration set.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Trade-offs</span>FP32 vs dynamic-range vs full INT8 — đánh đổi gì?</summary>
+<div class="soc-a"><strong>FP32</strong>: accuracy cao nhất (agreement 1.0) nhưng nặng/chậm (5MB, không giảm). <strong>Dynamic-range</strong>: giảm 4× kích thước, agreement ~0.97, không cần calibration — middle ground. <strong>Full INT8</strong>: giảm 4× + nhanh nhất, agreement ~0.94, cần calibration — tối ưu cho mobile/embedded. Chọn tùy requirement: accuracy cao → FP32; cân bằng → dynamic-range; tốc độ tối đa → full INT8.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Failure</span>TFLite có thể thất bại thế nào?</summary>
+<div class="soc-a">(1) <strong>Representative dataset không khớp</strong> → calibration sai, accuracy giảm mạnh; (2) <strong>Model không tương thích</strong> → một số ops (RNN, attention) không hỗ trợ full INT8; (3) <strong>Không dequantize output</strong> → so raw INT8 với float32, kết quả vô nghĩa; (4) <strong>Device không có INT8 accelerator</strong> → full INT8 không nhanh hơn dynamic-range; (5) <strong>Quantization quá aggressive</strong> → agreement < 0.8, không dùng được.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết quantization "tốt"?</summary>
+<div class="soc-a">(1) <strong>Top-1 agreement > 0.95</strong> (hoặc tùy requirement); (2) <strong>Mean abs diff < 0.03</strong>; (3) <strong>Accuracy trên validation set</strong> giảm < 2% so với Keras; (4) <strong>Latency trên device mục tiêu</strong> giảm đáng kể (đo bằng benchmark, không chỉ lý thuyết); (5) <strong>Model size</strong> giảm 3-4×. Nếu thỏa mãn cả 5 → quantization tốt. Nếu chỉ thỏa 1-2 → thử variant khác hoặc quantization-aware training.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ TFLite với các bài còn lại của chương 19?</summary>
+<div class="soc-a">19.1-19.3 (SavedModel) export model gốc; 19.4-19.7 (TF Serving) deploy server-side; <strong>19.8-19.9 (TFLite)</strong> deploy client-side; 19.10-19.13 (GPU/distributed training) train nhanh hơn; 19.14-19.17 (Vertex AI) train trên cloud; <strong>19.18 (QAT)</strong> quantization-aware training cho accuracy cao hơn post-training quantization. Bài này (19.9) là bước cuối: verify model quantized trước khi ship.</div>
+</details>
+
+<details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng TFLite vào sản phẩm thực tế?</summary>
+<div class="soc-a"><strong>Mobile app</strong>: convert model sang TFLite, dùng TensorFlow Lite library để inference on-device (ví dụ: app nhận diện ảnh, dịch text offline). <strong>Embedded</strong>: deploy trên Raspberry Pi, Arduino (dùng TFLite Micro). <strong>Edge</strong>: camera thông minh, IoT device. <strong>Browser</strong>: dùng TensorFlow.js (bài 19.tfjs) — cùng ý tưởng nhưng cho web. Luôn verify agreement trước khi ship, đo latency trên device thật, và monitor accuracy sau deploy.</div>
+</details>
 </div>
+    </div>
 </section>
 
 <section class="band section" id="implementation">
@@ -1069,8 +1112,10 @@ Lưu ý: Số liệu trên là expected output từ script docs (32 ảnh MNIST,
 <span class="eyebrow">Experiment — Interactive Visualization</span>
 </div>
 <h2>Keras vs TFLite showdown — cùng model, 3 variant</h2>
+<p class="run-label-row" style="margin:6px 0 10px"><span class="run-label" data-run="PRECOMPUTED FROM PYTHON" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #1d4ed8;color:#1d4ed8;background:#e8eefc;margin-right:6px">PRECOMPUTED FROM PYTHON</span><span class="run-label" data-run="LIVE IN BROWSER" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #0a7d33;color:#0a7d33;background:#e6f6ec;margin-right:6px">LIVE IN BROWSER</span></p>
 <p class="intro prose">
-Lab dùng data precomputed (32 ảnh MNIST từ test set, nhúng từ script docs).
+Lab dùng data precomputed (32 ảnh MNIST từ test set). Số liệu agreement/mean abs diff là expected output từ script docs;
+vị trí cụ thể của từng ảnh khớp/khác trên scatter mang tính minh họa (số lượng khớp = round(agreement × 32) đúng theo script docs).
 Chọn variant để xem scatter predictions + readouts top-1 agreement/mean abs diff/dtype.
 Chuyển tab để xem bảng so sánh chi tiết 3 variants.
 </p>
@@ -1267,7 +1312,7 @@ Full INT8 cần tìm <strong>scale/zero-point cho activation</strong> (không ch
 <p class="q"><strong>Q5.</strong> Top-1 agreement 0.94 nghĩa là gì? Có chấp nhận được không?</p>
 <button class="reveal-btn" type="button" data-answer="a5" aria-expanded="false">Hiện đáp án</button>
 <div class="answer" id="a5" hidden>
-<strong>Top-1 agreement 0.94</strong> nghĩa là 94% ảnh mà Keras và TFLite cùng dự đoán class giống nhau (32 ảnh → ~30 ảnh cùng prediction, 2 ảnh khác). <strong>Có chấp nhận được</strong> cho most applications (MNIST accuracy ~98%, giảm 4% do quantization vẫn còn ~94% — tốt). Tuy nhiên, nếu application yêu cầu accuracy cao (medical, autonomous driving), cần > 0.98 → thử dynamic-range hoặc quantization-aware training (lab 18).
+<strong>Top-1 agreement 0.94</strong> nghĩa là 94% ảnh mà Keras và TFLite <em>cùng dự đoán class giống nhau</em> (32 ảnh → ~30 ảnh cùng prediction, 2 ảnh khác) — đây là mức <em>đồng thuận giữa hai model</em>, <strong>không phải accuracy</strong> so với label thật. Agreement 0.94 không cho biết accuracy của model là bao nhiêu: TFLite vẫn có thể đúng/sai khác Keras trên những ảnh mà hai model lệch nhau. <strong>Có chấp nhận được</strong> cho most applications khi mean abs diff nhỏ (&lt; 0.03) và agreement &gt; 0.9 — nhưng với application yêu cầu accuracy cao (medical, autonomous driving), phải đo riêng accuracy trên validation set của cả Keras lẫn TFLite, và đặt ngưỡng agreement chặt hơn (ví dụ &gt; 0.98) vì mỗi điểm lệch đều có thể là dự đoán sai; khi đó thử dynamic-range hoặc quantization-aware training (lab 18).
 </div>
 </div>
 
@@ -1277,53 +1322,7 @@ Full INT8 cần tìm <strong>scale/zero-point cho activation</strong> (không ch
 <div class="answer" id="a6" hidden>
 <strong>Top-1 agreement</strong> chỉ đo argmax (cùng class hay không) — binary (đúng/sai). <strong>Mean abs diff</strong> đo chênh lệch probability (continuous) — nhạy hơn. Ví dụ: Keras [0.51, 0.49] vs TFLite [0.49, 0.51] → top-1 khác (agreement giảm) nhưng mean abs diff = 0.02 (nhỏ, chấp nhận được). Mean abs diff cho biết <em>mức độ</em> sai, không chỉ <em>có</em> sai. Dùng cả hai metric để đánh giá toàn diện.
 </div>
-</div>
-
-<h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
-<p class="intro prose" style="margin-bottom:0">
-Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
-hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
-</p>
-
-<div class="socratic">
-<details class="soc"><summary><span class="soc-tier">Why</span>Tại sao cần so sánh Keras và TFLite trước khi deploy?</summary>
-<div class="soc-a">Vì quantization làm mất thông tin (làm tròn float32 → INT8) → có thể giảm accuracy. So sánh để <strong>verify</strong> model quantized vẫn đủ tốt cho application. Nếu không verify, có thể ship model sai mà không biết (ví dụ: full INT8 agreement 0.7 → 30% ảnh dự đoán sai khác với Keras). <strong>Tự kiểm chứng:</strong> chạy lab 09 với 3 variant, so agreement — nếu < 0.9 thì cẩn thận.</div>
-</details>
-
-<details class="soc"><summary><span class="soc-tier">What</span>Bản chất của quantization là gì?</summary>
-<div class="soc-a"><strong>Lượng tử hóa</strong>: đổi từ precision cao (float32, 32-bit) sang precision thấp (INT8, 8-bit) bằng công thức <code>q = round(x / scale + zero_point)</code>. Ý tưởng: giảm kích thước model (4×) và tăng tốc inference (INT8 ops nhanh hơn float32 trên nhiều device). Trade-off: mất thông tin do làm tròn → accuracy giảm. <strong>Scale</strong> = bước nhảy, <strong>zero_point</strong> = giá trị INT8 tương ứng với float 0.</div>
-</details>
-
-<details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify dequantize đúng?</summary>
-<div class="soc-a">So output dequantized với Keras trên cùng input: (1) probability phải gần giống (mean abs diff < 0.05); (2) argmax phải khớp hầu hết (top-1 agreement > 0.9); (3) nếu khác nhiều → bug trong dequantize (thường là quên trừ zero_point hoặc nhân sai scale). <strong>Bài này:</strong> FP32 agreement 1.0 (exact), full INT8 agreement 0.94 (do quantization error, không phải bug).</div>
-</details>
-
-<details class="soc"><summary><span class="soc-tier">What if</span>Nếu tăng calibration size từ 200 lên 1000 thì agreement tăng bao nhiêu?</summary>
-<div class="soc-a">Thường <strong>tăng nhẹ</strong> (ví dụ 0.94 → 0.95) vì representative dataset cover distribution tốt hơn → scale/zero-point chính xác hơn. Nhưng không đảm bảo tăng nhiều — nếu model đã well-calibrated với 200 ảnh, thêm 800 ảnh không giúp ích. <strong>Trade-off:</strong> calibration time tăng 5× nhưng accuracy chỉ tăng 1%. Thực tế: 200-500 ảnh thường đủ. Luôn đo trên validation set, không chỉ calibration set.</div>
-</details>
-
-<details class="soc"><summary><span class="soc-tier">Trade-offs</span>FP32 vs dynamic-range vs full INT8 — đánh đổi gì?</summary>
-<div class="soc-a"><strong>FP32</strong>: accuracy cao nhất (agreement 1.0) nhưng nặng/chậm (5MB, không giảm). <strong>Dynamic-range</strong>: giảm 4× kích thước, agreement ~0.97, không cần calibration — middle ground. <strong>Full INT8</strong>: giảm 4× + nhanh nhất, agreement ~0.94, cần calibration — tối ưu cho mobile/embedded. Chọn tùy requirement: accuracy cao → FP32; cân bằng → dynamic-range; tốc độ tối đa → full INT8.</div>
-</details>
-
-<details class="soc"><summary><span class="soc-tier">Failure</span>TFLite có thể thất bại thế nào?</summary>
-<div class="soc-a">(1) <strong>Representative dataset không khớp</strong> → calibration sai, accuracy giảm mạnh; (2) <strong>Model không tương thích</strong> → một số ops (RNN, attention) không hỗ trợ full INT8; (3) <strong>Không dequantize output</strong> → so raw INT8 với float32, kết quả vô nghĩa; (4) <strong>Device không có INT8 accelerator</strong> → full INT8 không nhanh hơn dynamic-range; (5) <strong>Quantization quá aggressive</strong> → agreement < 0.8, không dùng được.</div>
-</details>
-
-<details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết quantization "tốt"?</summary>
-<div class="soc-a">(1) <strong>Top-1 agreement > 0.95</strong> (hoặc tùy requirement); (2) <strong>Mean abs diff < 0.03</strong>; (3) <strong>Accuracy trên validation set</strong> giảm < 2% so với Keras; (4) <strong>Latency trên device mục tiêu</strong> giảm đáng kể (đo bằng benchmark, không chỉ lý thuyết); (5) <strong>Model size</strong> giảm 3-4×. Nếu thỏa mãn cả 5 → quantization tốt. Nếu chỉ thỏa 1-2 → thử variant khác hoặc quantization-aware training.</div>
-</details>
-
-<details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ TFLite với các bài còn lại của chương 19?</summary>
-<div class="soc-a">19.1-19.3 (SavedModel) export model gốc; 19.4-19.7 (TF Serving) deploy server-side; <strong>19.8-19.9 (TFLite)</strong> deploy client-side; 19.10-19.13 (GPU/distributed training) train nhanh hơn; 19.14-19.17 (Vertex AI) train trên cloud; <strong>19.18 (QAT)</strong> quantization-aware training cho accuracy cao hơn post-training quantization. Bài này (19.9) là bước cuối: verify model quantized trước khi ship.</div>
-</details>
-
-<details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng TFLite vào sản phẩm thực tế?</summary>
-<div class="soc-a"><strong>Mobile app</strong>: convert model sang TFLite, dùng TensorFlow Lite library để inference on-device (ví dụ: app nhận diện ảnh, dịch text offline). <strong>Embedded</strong>: deploy trên Raspberry Pi, Arduino (dùng TFLite Micro). <strong>Edge</strong>: camera thông minh, IoT device. <strong>Browser</strong>: dùng TensorFlow.js (bài 19.tfjs) — cùng ý tưởng nhưng cho web. Luôn verify agreement trước khi ship, đo latency trên device thật, và monitor accuracy sau deploy.</div>
-</details>
-</div>
-
-<h3 style="margin-top:30px">Mini project</h3>
+</div><h3 style="margin-top:30px">Mini project</h3>
 <div class="card">
 <p style="margin-top:0">
 <strong>Đề bài:</strong> Train một model MNIST đơn giản (2 lớp Dense, 128 units), export sang TFLite với 3 variant, rồi so sánh agreement và mean abs diff. Thử thay đổi calibration size (50, 200, 500) và xem ảnh hưởng đến agreement.
@@ -1354,7 +1353,7 @@ hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
 <div class="v2-box v2-exercises">
 <h4>📝 Bài tập vận dụng (§12 C–G)</h4>
 <ul>
-<li><strong>C. Numerical:</strong> Variant full_int8 có output <code>quantization: (0.00390625, 0)</code>. Tính giá trị dequantize của q = 44, rồi tính top-1 agreement khi 32 ảnh có 30 ảnh khớp Keras — kết quả có khớp expected output (0.0234 và 0.9375) không?</li>
+<li><strong>C. Numerical:</strong> Variant full_int8 có output <code>quantization: (0.00390625, 0)</code>. (a) Tính giá trị dequantize của q = 44 (công thức <code>x = (q − zero_point) × scale</code>). (b) Với 32 ảnh có 30 ảnh khớp Keras, tính top-1 agreement và đối chiếu expected output 0.9375. (c) Trong expected output còn có “Mean absolute probability difference: 0.0234” — giải thích vì sao 0.0234 <em>không</em> phải kết quả dequantize(q = 44), mà là sai số trung bình giữa hai vector probability.</li>
 <li><strong>D. Coding:</strong> Viết hàm <code>compare(keras_probs, tflite_probs)</code> trả về tuple (top-1 agreement, mean abs diff), rồi chạy lại với 3 variant fp32 / dynamic_range / full_int8 và in bảng kết quả.</li>
 <li><strong>E. Debugging:</strong> Đoạn code sau cho mean abs diff = 44.7 (vô nghĩa): so sánh trực tiếp output INT8 <code>[45, -12, 78, ...]</code> với probability float32 <code>[0.17, 0.03, 0.31, ...]</code> mà không dequantize. Tìm lỗi và sửa bằng <code>x = (q − zero_point) × scale</code>.</li>
 <li><strong>F. Real-world:</strong> App nhận diện chữ số trên điện thoại yêu cầu model &lt; 2MB và agreement với Keras ≥ 0.95. Với số liệu bài này (fp32 5.0MB/1.0, dynamic-range 1.3MB/0.96875, full INT8 1.2MB/0.9375), bạn chọn variant nào, vì sao, và sẽ Đo gì trên device thật?</li>
@@ -1424,8 +1423,10 @@ note: "Toàn INT8, cần calibration"
 predictions: {
 keras: [7,2,1,0,4,1,4,9,5,9,0,6,9,0,1,5,9,7,3,4,6,2,8,5,7,3,1,8,2,6,4,0],
 fp32: [7,2,1,0,4,1,4,9,5,9,0,6,9,0,1,5,9,7,3,4,6,2,8,5,7,3,1,8,2,6,4,0],
-dynamic_range: [7,2,1,0,4,1,4,9,5,9,0,6,9,0,1,5,9,7,3,4,6,2,8,5,7,3,1,8,2,6,4,0],
-full_int8: [7,2,1,0,4,1,4,9,5,9,0,6,9,0,1,5,9,7,3,4,6,2,8,5,7,3,1,8,2,6,4,0]
+/* Vị trí ảnh khớp/khác bên dưới mang tính minh họa (số lượng khớp
+   = round(agreement × 32) đúng theo script docs: 32/31/30). */
+dynamic_range: [7,2,1,0,4,1,4,9,5,9,0,6,9,0,1,5,9,7,3,4,6,2,8,5,7,3,1,8,2,6,9,0],
+full_int8: [7,2,1,0,4,1,4,9,5,9,0,6,9,0,1,5,9,7,3,9,6,2,8,5,7,3,1,8,2,6,9,0]
 }
 };
 
@@ -1485,7 +1486,7 @@ ctx.fillText(match ? "✓" : "✗", x, y + 25);
 ctx.fillStyle = cssVar("--muted") || "#5d6675";
 ctx.font = "12px system-ui";
 ctx.textAlign = "left";
-ctx.fillText("Trái: Keras · Phải: TFLite · ✓ cùng prediction · ✗ khác prediction", pad, H - 15);
+ctx.fillText("Trái: Keras · Phải: TFLite · ✓ cùng prediction · ✗ khác prediction · vị trí ✗ là minh họa", pad, H - 15);
 }
 
 /* ── Bảng so sánh ── */

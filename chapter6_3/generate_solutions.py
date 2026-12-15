@@ -154,16 +154,20 @@ def main() -> None:
     unpruned = trees["max_depth_None"]
     depth3 = trees["max_depth_3"]
     msl40 = trees["min_samples_leaf_40"]
+    # Note: trees dict uses full-data tree (m_full), while holdout rows use train-fitted tree (m)
+    # README/notebook report 50 leaves from train tree; full-data tree has 68 leaves
+    unpruned_train = [r for r in rows if r["config"]=="max_depth_None"][0]
     print(
         f"\nKey: unpruned train={unpruned['train_acc']} test={unpruned['test_acc']} "
-        f"leaves={unpruned['n_leaves']}"
+        f"leaves={unpruned_train['n_leaves']} (train tree) / {unpruned['n_leaves']} (full-data tree)"
     )
     print(
         f"     depth=3 train={depth3['train_acc']} test={depth3['test_acc']}"
     )
+    msl40_train = [r for r in rows if r["config"]=="min_samples_leaf_40"][0]
     print(
         f"     msl=40 train={msl40['train_acc']} test={msl40['test_acc']} "
-        f"leaves={msl40['n_leaves']}"
+        f"leaves={msl40_train['n_leaves']} (train tree) / {msl40['n_leaves']} (full-data tree)"
     )
 
     # points for browser scatter

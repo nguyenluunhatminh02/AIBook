@@ -13,7 +13,7 @@ Practical code package based on Chapter 17 of *Hands-On Machine Learning with Sc
 | 17.5 | GAN, DCGAN, experience replay, conditional DCGAN extension | `lessons/lesson_17_5_gan_dcgan.py` |
 | 17.5b | Progressive growing and StyleGAN components (fade-in, minibatch stddev, equalized dense, pixelwise norm, AdaIN, noise injection) | `lessons/lesson_17_5_gan_variants.py` |
 | 17.6 | DDPM forward/reverse diffusion and time-conditioned noise predictor | `lessons/lesson_17_6_ddpm.py` |
-| 17.7 | Code-oriented end-of-chapter exercises 10–12 | `lessons/lesson_17_7_exercises.py` |
+| 17.7 | Code-oriented end-of-chapter exercises 10 and 12 (exercise 11 VAE generation is in 17.4) | `lessons/lesson_17_7_exercises.py` |
 
 Each lesson has a Jupyter notebook under `notebooks/`; the additional StyleGAN/Progressive-GAN component demo has its own notebook. Shared code lives in `common.py`.
 
@@ -22,7 +22,6 @@ Each lesson has a Jupyter notebook under `notebooks/`; the additional StyleGAN/P
 Recommended: Python 3.10–3.12. The examples use TensorFlow/Keras, NumPy, and Matplotlib. A CPU run is possible with the reduced defaults; a GPU is helpful for GAN and DDPM training.
 
 ```bash
-unzip chapter17_complete.zip
 cd chapter17_complete
 python3 -m venv .venv
 source .venv/bin/activate

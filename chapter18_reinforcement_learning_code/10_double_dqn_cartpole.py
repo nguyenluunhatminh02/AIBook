@@ -38,6 +38,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--episodes', type=int, default=350)
     parser.add_argument('--seed', type=int, default=42)
+    parser.add_argument('--save', default='outputs/double_dqn_cartpole.keras')
     args = parser.parse_args()
     tf = require_tensorflow(); set_seed(args.seed)
     env = make_env('CartPole-v1')
@@ -65,8 +66,8 @@ def main():
                 print(f'episode={episode+1:4d} mean_return_10={np.mean(returns[-10:]):.1f} epsilon={epsilon:.3f}')
     finally:
         env.close()
-    online.save('outputs/double_dqn_cartpole.keras')
-    print('Saved outputs/double_dqn_cartpole.keras')
+    online.save(args.save)
+    print(f'Saved Double DQN to {args.save}')
 
 
 if __name__ == '__main__':

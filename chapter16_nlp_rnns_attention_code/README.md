@@ -24,7 +24,7 @@ This package contains independent, runnable teaching labs aligned with Chapter 1
 | `13_huggingface_transformers_pipeline.py` | Hugging Face API | `pipeline`, tokenizer, pretrained model loading |
 | `14_finetune_distilbert_imdb.py` | Fine-tuning | DistilBERT + IMDb + `Trainer` (PyTorch backend) |
 | `15_vision_transformer_fashion_mnist.py` | ViT companion lab | Image patches, position embeddings, encoder blocks |
-| `16_clip_image_text_search.py` | CLIP companion lab | Joint image/text embeddings, text-to-image ranking |
+| `16_clip_image_text_search.py` | CLIP companion lab | Joint image/text embeddings, image-to-text ranking |
 | `17_sequence_classification_with_attention.py` | Attention classifier | Self-attention and mask-aware pooling |
 
 `common.py` contains shared helpers to download the Shakespeare corpus and the English–Spanish sentence-pair data.
@@ -36,8 +36,7 @@ Recommended: Python 3.10–3.12. TensorFlow training labs need TensorFlow 2.x. H
 ### Setup (Linux)
 
 ```bash
-unzip chapter16_nlp_rnns_attention_code.zip
-cd chapter16_nlp_rnns_attention
+cd chapter16_nlp_rnns_attention_code
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip

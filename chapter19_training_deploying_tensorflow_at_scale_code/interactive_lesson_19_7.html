@@ -955,7 +955,113 @@ model repository = kho chứa model (thư mục chứa các version).</div>
       chuyển traffic hoàn toàn), dùng <code>--model_config_file</code> với
       <code>model_version_policy { specific { versions: 1 versions: 2 } }</code>.
     </div>
-  </div>
+  <h3 style="margin-top:32px">9 tầng Socratic — hiểu sâu từ gốc</h3>
+    <div class="socratic" id="socratic">
+      <details class="soc">
+        <summary><span class="soc-tier">T1 · First principles</span> Tại sao cần versioning trong ML serving?</summary>
+        <div class="soc-a">
+          Vì model liên tục được cải thiện (retrain với data mới, tuning hyperparameters).
+          Mỗi lần train ra một model khác nhau → cần đánh số version để phân biệt.
+          Versioning cho phép <strong>so sánh</strong> model cũ vs mới, <strong>rollback</strong> khi model mới có vấn đề,
+          và <strong>reproduce</strong> prediction (biết prediction được tạo bởi model version nào).
+          Không có versioning = không kiểm soát được quality, không thể debug, không thể audit.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T2 · Mechanism</span> TF Serving biết version nào là "latest" như thế nào?</summary>
+        <div class="soc-a">
+          TF Serving đọc tên thư mục trong model repository. Mỗi thư mục có tên là số (1, 2, 3...).
+          Server parse tên thư mục thành integer, chọn số lớn nhất = latest version.
+          Nếu có config file (<code>model_config_file</code>), server dùng <code>version_policy</code> để chọn version
+          (ví dụ: chỉ serve versions trong range [1, 5], hoặc chỉ serve version cụ thể).
+          Mặc định (không có policy): serve chỉ version lớn nhất = max(version numbers), version cũ tự unload —
+          muốn serve nhiều version cùng lúc phải set <code>model_version_policy</code> (specific) trong model config.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T3 · Compare</span> Explicit version endpoint khác latest endpoint như thế nào?</summary>
+        <div class="soc-a">
+          <strong>Latest endpoint</strong> (<code>/models/{name}:predict</code>): server tự chọn version mới nhất.
+          Client không cần biết version number. Phù hợp production ổn định, luôn muốn dùng version mới.
+          <strong>Explicit endpoint</strong> (<code>/models/{name}/versions/{v}:predict</code>): client chỉ định version.
+          Client cần hardcode version number. Dùng để test/so sánh versions, A/B testing, debug.
+          Explicit cho phép <strong>kiểm soát chính xác</strong> version nào được dùng — quan trọng khi cần reproduce bug hoặc validate model mới.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T4 · Edge cases</span> Điều gì xảy ra nếu version mới có accuracy thấp hơn version cũ?</summary>
+        <div class="soc-a">
+          Nếu dùng <strong>latest endpoint</strong>: server tự động serve version mới → accuracy giảm, user nhận kết quả kém hơn.
+          Đây là lý do cần <strong>test version mới trước khi rollout</strong>: dùng explicit endpoint để compare accuracy trên test set.
+          Nếu accuracy giảm → không rollout, giữ version cũ.
+          Nếu đã rollout và phát hiện accuracy giảm → rollback ngay (rename version mới thành disabled).
+          Monitor accuracy trong production (so sánh với baseline) để phát hiện sớm.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T5 · Trade-offs</span> Rollback bằng rename thư mục có hạn chế gì?</summary>
+        <div class="soc-a">
+          <strong>Ưu điểm</strong>: đơn giản, nhanh (chỉ cần <code>mv</code> command), zero-downtime (server tự reload).
+          <strong>Hạn chế</strong>: (1) Cần giữ version cũ trong repository → tốn disk space.
+          (2) Rollback thủ công (người phải rename) → chậm nếu không có automation.
+          (3) Không có "undo" cho rename (phải rename lại để restore version mới).
+          (4) Không phù hợp nếu cần rollback nhiều versions cùng lúc (phải rename từng cái).
+          Production thường dùng automation: monitoring system tự động rollback khi error rate &gt; threshold.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T6 · Production</span> Làm thế nào để automate rollout/rollback trong CI/CD pipeline?</summary>
+        <div class="soc-a">
+          CI/CD pipeline: (1) Train model → export SavedModel với version number tự động tăng.
+          (2) Upload model mới lên cloud storage (S3, GCS).
+          (3) CI/CD tool (Jenkins, GitHub Actions) copy model vào model repository.
+          (4) TF Serving tự load version mới.
+          (5) Automated test: gửi test requests → verify accuracy/latency.
+          (6) Nếu test pass: chuyển traffic sang version mới (update load balancer).
+          (7) Nếu test fail: tự động rollback (rename version mới thành disabled).
+          (8) Monitor production: nếu error rate &gt; threshold → tự động rollback.
+          Tools: Prometheus + Grafana để monitor, custom script để automate rollback.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T7 · Scale</span> TF Serving với nhiều replicas (scale-out) ảnh hưởng thế nào đến versioning?</summary>
+        <div class="soc-a">
+          Khi có nhiều replicas (ví dụ 2 TF Serving containers sau Nginx load balancer):
+          mỗi replica poll model repository độc lập → có thể load version mới ở thời điểm khác nhau.
+          <strong>Vấn đề</strong>: trong lúc rollout, replica A đã load version 2, replica B vẫn ở version 1.
+          Request từ user có thể hit replica A (version 2) hoặc replica B (version 1) → inconsistent behavior.
+          <strong>Giải pháp</strong>: (1) Rolling update: update từng replica một, chờ replica trước ổn định rồi update replica sau.
+          (2) Blue-green deployment: 2 sets of replicas (blue = version 1, green = version 2), switch traffic bằng load balancer.
+          (3) Canary release: 5% traffic sang green (version 2), 95% vẫn ở blue (version 1).
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T8 · Alternatives</span> Ngoài TF Serving, còn cách nào khác để quản lý model versions?</summary>
+        <div class="soc-a">
+          <strong>Kubernetes + Seldon/TFServing</strong>: dùng Kubernetes deployment, rolling update, rollback bằng <code>kubectl rollout undo</code>.
+          <strong>AWS SageMaker</strong>: endpoint versioning, traffic splitting giữa versions, automatic rollback.
+          <strong>Google Vertex AI</strong>: model versioning, traffic split, automatic rollback, integrated with CI/CD.
+          <strong>MLflow</strong>: model registry, version tracking, stage transitions (Staging → Production).
+          <strong>Kubeflow</strong>: model serving trên Kubernetes, versioning, A/B testing.
+          Mỗi tool có trade-offs: TF Serving đơn giản nhất (self-hosted), cloud tools (SageMaker, Vertex) tiện nhưng tốn phí,
+          Kubernetes-based (Seldon, Kubeflow) phức tạp nhưng flexible.
+        </div>
+      </details>
+      <details class="soc">
+        <summary><span class="soc-tier">T9 · Meta</span> Bài học này dạy ta điều gì về MLOps nói chung?</summary>
+        <div class="soc-a">
+          Versioning không chỉ cho code (Git) mà còn cho <strong>model</strong> và <strong>data</strong>.
+          MLOps = DevOps + model management: versioning, testing, deployment, monitoring, rollback.
+          Bài này dạy: (1) <strong>Automate</strong> mọi thứ (rollout, rollback, monitoring).
+          (2) <strong>Test trước khi deploy</strong> (explicit endpoint để validate model mới).
+          (3) <strong>Keep it simple</strong> (TF Serving: chỉ cần rename thư mục để rollback).
+          (4) <strong>Monitor continuously</strong> (accuracy, latency, error rate).
+          (5) <strong>Have a rollback plan</strong> (luôn giữ version cũ, automate rollback).
+          MLOps không phải là "deploy xong rồi quên" — mà là "deploy, monitor, iterate, rollback khi cần".
+        </div>
+      </details>
+    </div>
+    </div>
 </section>
 
 <section class="band section" id="implementation">
@@ -1068,6 +1174,7 @@ python scripts/05_tfserving_rest_client.py</pre>
       <span class="eyebrow">Experiment — Interactive Visualization</span>
     </div>
     <h2>Version showdown — so sánh explicit vs latest</h2>
+    <p class="run-label-row" style="margin:6px 0 10px"><span class="run-label" data-run="ILLUSTRATIVE" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #a16207;color:#a16207;background:#fdf3e0;margin-right:6px">ILLUSTRATIVE</span></p>
     <p class="intro prose">
       Lab mô phỏng TF Serving với 2 versions (v1 và v2). Chọn version để
       xem metadata, status, và predict endpoint. Chuyển sang bảng so sánh
@@ -1330,116 +1437,7 @@ python scripts/05_tfserving_rest_client.py</pre>
         (4) Verify server đã rollback về version cũ (query status endpoint).
         <strong>Gợi ý:</strong> Dùng <code>requests</code> để gọi API, <code>os.rename</code> để rename thư mục, <code>time.sleep</code> để chờ server reload.
       </p>
-    </div>
-
-    <h3 style="margin-top:32px">9 tầng Socratic — hiểu sâu từ gốc</h3>
-    <div class="socratic" id="socratic">
-      <details class="soc">
-        <summary><span class="soc-tier">T1 · First principles</span> Tại sao cần versioning trong ML serving?</summary>
-        <div class="soc-a">
-          Vì model liên tục được cải thiện (retrain với data mới, tuning hyperparameters).
-          Mỗi lần train ra một model khác nhau → cần đánh số version để phân biệt.
-          Versioning cho phép <strong>so sánh</strong> model cũ vs mới, <strong>rollback</strong> khi model mới có vấn đề,
-          và <strong>reproduce</strong> prediction (biết prediction được tạo bởi model version nào).
-          Không có versioning = không kiểm soát được quality, không thể debug, không thể audit.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T2 · Mechanism</span> TF Serving biết version nào là "latest" như thế nào?</summary>
-        <div class="soc-a">
-          TF Serving đọc tên thư mục trong model repository. Mỗi thư mục có tên là số (1, 2, 3...).
-          Server parse tên thư mục thành integer, chọn số lớn nhất = latest version.
-          Nếu có config file (<code>model_config_file</code>), server dùng <code>version_policy</code> để chọn version
-          (ví dụ: chỉ serve versions trong range [1, 5], hoặc chỉ serve version cụ thể).
-          Mặc định (không có policy): serve chỉ version lớn nhất = max(version numbers), version cũ tự unload —
-          muốn serve nhiều version cùng lúc phải set <code>model_version_policy</code> (specific) trong model config.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T3 · Compare</span> Explicit version endpoint khác latest endpoint như thế nào?</summary>
-        <div class="soc-a">
-          <strong>Latest endpoint</strong> (<code>/models/{name}:predict</code>): server tự chọn version mới nhất.
-          Client không cần biết version number. Phù hợp production ổn định, luôn muốn dùng version mới.
-          <strong>Explicit endpoint</strong> (<code>/models/{name}/versions/{v}:predict</code>): client chỉ định version.
-          Client cần hardcode version number. Dùng để test/so sánh versions, A/B testing, debug.
-          Explicit cho phép <strong>kiểm soát chính xác</strong> version nào được dùng — quan trọng khi cần reproduce bug hoặc validate model mới.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T4 · Edge cases</span> Điều gì xảy ra nếu version mới có accuracy thấp hơn version cũ?</summary>
-        <div class="soc-a">
-          Nếu dùng <strong>latest endpoint</strong>: server tự động serve version mới → accuracy giảm, user nhận kết quả kém hơn.
-          Đây là lý do cần <strong>test version mới trước khi rollout</strong>: dùng explicit endpoint để compare accuracy trên test set.
-          Nếu accuracy giảm → không rollout, giữ version cũ.
-          Nếu đã rollout và phát hiện accuracy giảm → rollback ngay (rename version mới thành disabled).
-          Monitor accuracy trong production (so sánh với baseline) để phát hiện sớm.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T5 · Trade-offs</span> Rollback bằng rename thư mục có hạn chế gì?</summary>
-        <div class="soc-a">
-          <strong>Ưu điểm</strong>: đơn giản, nhanh (chỉ cần <code>mv</code> command), zero-downtime (server tự reload).
-          <strong>Hạn chế</strong>: (1) Cần giữ version cũ trong repository → tốn disk space.
-          (2) Rollback thủ công (người phải rename) → chậm nếu không có automation.
-          (3) Không có "undo" cho rename (phải rename lại để restore version mới).
-          (4) Không phù hợp nếu cần rollback nhiều versions cùng lúc (phải rename từng cái).
-          Production thường dùng automation: monitoring system tự động rollback khi error rate &gt; threshold.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T6 · Production</span> Làm thế nào để automate rollout/rollback trong CI/CD pipeline?</summary>
-        <div class="soc-a">
-          CI/CD pipeline: (1) Train model → export SavedModel với version number tự động tăng.
-          (2) Upload model mới lên cloud storage (S3, GCS).
-          (3) CI/CD tool (Jenkins, GitHub Actions) copy model vào model repository.
-          (4) TF Serving tự load version mới.
-          (5) Automated test: gửi test requests → verify accuracy/latency.
-          (6) Nếu test pass: chuyển traffic sang version mới (update load balancer).
-          (7) Nếu test fail: tự động rollback (rename version mới thành disabled).
-          (8) Monitor production: nếu error rate &gt; threshold → tự động rollback.
-          Tools: Prometheus + Grafana để monitor, custom script để automate rollback.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T7 · Scale</span> TF Serving với nhiều replicas (scale-out) ảnh hưởng thế nào đến versioning?</summary>
-        <div class="soc-a">
-          Khi có nhiều replicas (ví dụ 2 TF Serving containers sau Nginx load balancer):
-          mỗi replica poll model repository độc lập → có thể load version mới ở thời điểm khác nhau.
-          <strong>Vấn đề</strong>: trong lúc rollout, replica A đã load version 2, replica B vẫn ở version 1.
-          Request từ user có thể hit replica A (version 2) hoặc replica B (version 1) → inconsistent behavior.
-          <strong>Giải pháp</strong>: (1) Rolling update: update từng replica một, chờ replica trước ổn định rồi update replica sau.
-          (2) Blue-green deployment: 2 sets of replicas (blue = version 1, green = version 2), switch traffic bằng load balancer.
-          (3) Canary release: 5% traffic sang green (version 2), 95% vẫn ở blue (version 1).
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T8 · Alternatives</span> Ngoài TF Serving, còn cách nào khác để quản lý model versions?</summary>
-        <div class="soc-a">
-          <strong>Kubernetes + Seldon/TFServing</strong>: dùng Kubernetes deployment, rolling update, rollback bằng <code>kubectl rollout undo</code>.
-          <strong>AWS SageMaker</strong>: endpoint versioning, traffic splitting giữa versions, automatic rollback.
-          <strong>Google Vertex AI</strong>: model versioning, traffic split, automatic rollback, integrated with CI/CD.
-          <strong>MLflow</strong>: model registry, version tracking, stage transitions (Staging → Production).
-          <strong>Kubeflow</strong>: model serving trên Kubernetes, versioning, A/B testing.
-          Mỗi tool có trade-offs: TF Serving đơn giản nhất (self-hosted), cloud tools (SageMaker, Vertex) tiện nhưng tốn phí,
-          Kubernetes-based (Seldon, Kubeflow) phức tạp nhưng flexible.
-        </div>
-      </details>
-      <details class="soc">
-        <summary><span class="soc-tier">T9 · Meta</span> Bài học này dạy ta điều gì về MLOps nói chung?</summary>
-        <div class="soc-a">
-          Versioning không chỉ cho code (Git) mà còn cho <strong>model</strong> và <strong>data</strong>.
-          MLOps = DevOps + model management: versioning, testing, deployment, monitoring, rollback.
-          Bài này dạy: (1) <strong>Automate</strong> mọi thứ (rollout, rollback, monitoring).
-          (2) <strong>Test trước khi deploy</strong> (explicit endpoint để validate model mới).
-          (3) <strong>Keep it simple</strong> (TF Serving: chỉ cần rename thư mục để rollback).
-          (4) <strong>Monitor continuously</strong> (accuracy, latency, error rate).
-          (5) <strong>Have a rollback plan</strong> (luôn giữ version cũ, automate rollback).
-          MLOps không phải là "deploy xong rồi quên" — mà là "deploy, monitor, iterate, rollback khi cần".
-        </div>
-      </details>
-    </div>
-
-    <div class="v2-box v2-exercises">
+    </div><div class="v2-box v2-exercises">
       <h4>📝 Bài tập vận dụng (§12 C–G)</h4>
       <ul>
         <li><strong>C. Numerical:</strong> Script monitor gửi 100 requests mỗi 10 giây tới <code>/versions/2:predict</code>, đếm 7 request fail. Tính error rate, so với threshold 5% của mini project, và viết đúng lệnh <code>mv</code> để rollback. Với canary release 5–10%, tổng 400 requests/giây thì bao nhiêu requests sang version 2 và bao nhiêu ở version 1 (đối chiếu 90–95% trong Best practices)?</li>

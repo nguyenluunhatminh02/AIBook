@@ -927,7 +927,7 @@ sampling = quá trình sinh mẫu từ noise.</div>
 </div>
 
     <div class="frame" role="note" aria-label="Vấn đề thực tế">
-      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">GAN sinh ảnh đẹp nhưng training unstable (mode collapse, oscillator); VAE blur vì Gaussian assumption. Làm sao có generative model ổn định, likelihood-based, và sampling chất lượng cao?</span></div>
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">GAN sinh ảnh đẹp nhưng training unstable (mode collapse, oscillation); VAE blur vì Gaussian assumption. Làm sao có generative model ổn định, likelihood-based, và sampling chất lượng cao?</span></div>
       <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">Diffusion (DDPM) là backbone của Stable Diffusion, DALL·E, Imagen. Hiểu schedule + reverse step = hiểu được mọi bản downstream; sửa được bug sampling và giải thích được vì sao T lớn thì chậm.</span></div>
       <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">GAN: adversarial loss, không likelihood, dễ unstable. VAE: ELBO + KL, sample blur. Denoising AE (17.3): học tái tạo từ noise nhưng không có generative sampling chain rõ ràng.</span></div>
       <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>GAN</em> không cho likelihood, training balance khó. <em>VAE</em> blur do reconstruction + KL trade-off. <em>DDPM</em> đổi lấy: ổn định + chất lượng cao, nhưng <strong>reverse cần T lần model call</strong> — T=4000 (book-scale) chậm hơn nhiều so với GAN 1-pass.</span></div>
@@ -983,7 +983,50 @@ sampling = quá trình sinh mẫu từ noise.</div>
       trong sách. Khi sampling chậm: giảm T (chất lượng↓) hoặc distill
       (DDIM, progressive distillation) — ngoài phạm vi bài này.
     </div>
-  </div>
+  <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao diffusion lại ổn định hơn GAN khi train?</summary>
+      <div class="soc-a">GAN: generator và discriminator đối kháng — equilibrium khó, mode collapse. DDPM: <strong>regression thuần</strong> — predict ε với Huber loss, không equilibrium, gradient ổn định. <strong>Tự kiểm chứng:</strong> train GAN 17.5 vs DDPM 17.6 cùng epochs — GAN loss oscillate, DDPM loss giảm smooth.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của reverse process là gì?</summary>
+      <div class="soc-a">Mô hình hóa p_θ(x_{t-1}|x_t) Gaussian với mean phụ thuộc ε_θ(x_t,t). Sampling = ancestral: từ N(0,I) lặp T bước. Mỗi bước "subtract noise đã predict + add một ít noise mới". Bài học: reverse <strong>không deterministic</strong> — z khác nhau → sample khác, giống VAE sampling.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify schedule đúng mà không cần train?</summary>
+      <div class="soc-a">(1) Chạy <code>tests/self_test.py</code> — shapes (T+1,), ᾱ monotone ↓, ᾱ_T &lt; 1e-5; (2) Lab: kéo t, đối chiếu với figure outputs/17_6_ddpm_cosine_schedule.png; (3) Tính t/T=0.5 → ᾱ≈0.494 cả T=200 và 4000. Không cần TF.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu bỏ time embedding thì sao?</summary>
+      <div class="soc-a">Model thấy x_t nhưng không biết mức nhiễu. Cùng x_t (ví dụ 50% signal) với T khác nhau / step khác nhau không phân biệt → phải average mọi t → dự đoán ε sai systematic. Sampling: mỗi step dùng cùng "average noise guess" → kết quả mờ hoặc không hội tụ. Đây là bug kinh điển khi port code.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>T lớn vs T nhỏ — đánh đổi gì?</summary>
+      <div class="soc-a"><strong>T lớn</strong>: reverse mượt (mỗi bước small change), quality ↑, cost = O(T) forward passes — T=4000 book-scale chậm. <strong>T nhỏ</strong>: nhanh nhưng mỗi bước large jump → artifacts. Production giải quyết bằng DDIM / progressive distill / consistency model (few-step) — cùng weights, sampling ít steps hơn.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>DDPM có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) Schedule sai (linear cho ảnh) → details mất; (2) Predict x̂₀ thay ε nhưng reverse formula vẫn của ε → sai; (3) Data không scale [−1,1] → brightness shift; (4) Quên z=0 ở t=1 → last step thêm noise; (5) Training t không uniform → model lệch certain timesteps; (6) U-Net không skip connection → blurry.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết samples "tốt"?</summary>
+      <div class="soc-a">(1) Visual grid — 17_6_generated_samples.png sau train; (2) FID / IS (cần reference set) — ngoài scope teaching; (3) Sanity: train loss ↓, val loss ↓; (4) Interpolation / different seeds cho diversity; (5) Đối chiếu paper: cùng schedule+T, samples cùng "style" quality. Bài này chưa claim FID — chỉ claim pipeline đúng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ DDPM với các bài còn lại của chương 17?</summary>
+      <div class="soc-a">17.1–17.3 AE/denoising AE: reconstruction, không generative chain. 17.4 VAE: latent sampling 1-pass, blur. 17.5 GAN: 1-pass, unstable. 17.6 DDPM: bridge — dùng U-Net-like (conv như 17.2), noise injection (như 17.3), nhưng objective = predict noise để reverse, không reconstruct. 17.7 exercises: tổng hợp.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng DDPM vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Text-to-image</strong>: Stable Diffusion = latent DDPM + CLIP; (2) <strong>Inpainting / edit</strong>: mask + conditional reverse; (3) <strong>Super-resolution</strong>: condition on low-res x_t; (4) <strong>Audio/molecule</strong>: same math, khác data modality. <strong>Production checklist:</strong> distill T → few steps, guidance scale tune, safety filter, GPU batch sampling.</div>
+      </details>
+    </div>
+    </div>
 </section>
 
 <section class="band section" id="implementation">
@@ -1090,6 +1133,7 @@ python lessons/lesson_17_6_ddpm.py --book-scale</pre>
     <div class="block-head">
       <span class="block-no">03</span>
       <span class="eyebrow">Experiment — Interactive Visualization</span>
+      <span data-run="precomputed" style="display:inline-block;margin-left:10px;padding:3px 10px;border-radius:999px;font-size:0.7rem;font-weight:700;letter-spacing:0.04em;background:#1d4ed8;color:#fff;vertical-align:middle;white-space:nowrap">PRECOMPUTED</span>
     </div>
     <h2>Cosine schedule explorer — kéo t, đọc ᾱ / β</h2>
     <p class="intro prose">
@@ -1196,11 +1240,11 @@ python lessons/lesson_17_6_ddpm.py --book-scale</pre>
     <div class="cards">
       <li>
         <div class="k"><span class="dot" style="background:var(--c0)"></span>Khi nào dùng DDPM</div>
-        <p>Need high sample quality + stable training (image, audio, video, molecule). Likelihood-style training (Huber on noise) không adversarial. Text-to-image / inpainting / super-resolution với guidance. Dataset vừa phải, GPU đủ cho T reverse steps.</p>
+        <p>Cần chất lượng mẫu cao + training ổn định (ảnh, âm thanh, video, phân tử). Likelihood-style training (Huber on noise) không adversarial. Text-to-image / inpainting / super-resolution với guidance. Dataset vừa phải, GPU đủ cho T reverse steps.</p>
       </li>
       <li>
         <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
-        <p>Latency critical (real-time 1-pass) → GAN/ distilled few-step. Very large resolution without latent space → latent diffusion required. Tiny model budget → VAE/denoising AE. Cần exact likelihood → continuous-time SDE/fLOW, không phải vanilla DDPM discrete chain.</p>
+        <p>Ưu tiên latency thấp (real-time 1-pass) → GAN/ distilled few-step. Độ phân giải rất lớn không dùng latent space → bắt buộc latent diffusion. Ngân sách model cực nhỏ → VAE/denoising AE. Cần exact likelihood → continuous-time SDE/flow, không phải vanilla DDPM discrete chain.</p>
       </li>
       <li>
         <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
@@ -1319,53 +1363,7 @@ python lessons/lesson_17_6_ddpm.py --book-scale</pre>
         <strong>GAN</strong>: generator 1-pass, adversarial loss, unstable.
         <strong>DDPM</strong>: multi-step Markov chain reverse, training = regression noise (Huber), stable; inference T passes — đổi quality/latency khác nhau.
       </div>
-    </div>
-
-    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
-    <p class="intro prose" style="margin-bottom:0">
-      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
-      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
-    </p>
-
-    <div class="socratic">
-      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao diffusion lại ổn định hơn GAN khi train?</summary>
-      <div class="soc-a">GAN: generator và discriminator đối kháng — equilibrium khó, mode collapse. DDPM: <strong>regression thuần</strong> — predict ε với Huber loss, không equilibrium, gradient ổn định. <strong>Tự kiểm chứng:</strong> train GAN 17.5 vs DDPM 17.6 cùng epochs — GAN loss oscillate, DDPM loss giảm smooth.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của reverse process là gì?</summary>
-      <div class="soc-a">Mô hình hóa p_θ(x_{t-1}|x_t) Gaussian với mean phụ thuộc ε_θ(x_t,t). Sampling = ancestral: từ N(0,I) lặp T bước. Mỗi bước "subtract noise đã predict + add một ít noise mới". Bài học: reverse <strong>không deterministic</strong> — z khác nhau → sample khác, giống VAE sampling.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify schedule đúng mà không cần train?</summary>
-      <div class="soc-a">(1) Chạy <code>tests/self_test.py</code> — shapes (T+1,), ᾱ monotone ↓, ᾱ_T &lt; 1e-5; (2) Lab: kéo t, đối chiếu với figure outputs/17_6_ddpm_cosine_schedule.png; (3) Tính t/T=0.5 → ᾱ≈0.494 cả T=200 và 4000. Không cần TF.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu bỏ time embedding thì sao?</summary>
-      <div class="soc-a">Model thấy x_t nhưng không biết mức nhiễu. Cùng x_t (ví dụ 50% signal) với T khác nhau / step khác nhau không phân biệt → phải average mọi t → dự đoán ε sai systematic. Sampling: mỗi step dùng cùng "average noise guess" → kết quả mờ hoặc không hội tụ. Đây là bug kinh điển khi port code.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>T lớn vs T nhỏ — đánh đổi gì?</summary>
-      <div class="soc-a"><strong>T lớn</strong>: reverse mượt (mỗi bước small change), quality ↑, cost = O(T) forward passes — T=4000 book-scale chậm. <strong>T nhỏ</strong>: nhanh nhưng mỗi bước large jump → artifacts. Production giải quyết bằng DDIM / progressive distill / consistency model (few-step) — cùng weights, sampling ít steps hơn.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Failure</span>DDPM có thể thất bại thế nào?</summary>
-      <div class="soc-a">(1) Schedule sai (linear cho ảnh) → details mất; (2) Predict x̂₀ thay ε nhưng reverse formula vẫn của ε → sai; (3) Data không scale [−1,1] → brightness shift; (4) Quên z=0 ở t=1 → last step thêm noise; (5) Training t không uniform → model lệch certain timesteps; (6) U-Net không skip connection → blurry.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết samples "tốt"?</summary>
-      <div class="soc-a">(1) Visual grid — 17_6_generated_samples.png sau train; (2) FID / IS (cần reference set) — ngoài scope teaching; (3) Sanity: train loss ↓, val loss ↓; (4) Interpolation / different seeds cho diversity; (5) Đối chiếu paper: cùng schedule+T, samples cùng "style" quality. Bài này chưa claim FID — chỉ claim pipeline đúng.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ DDPM với các bài còn lại của chương 17?</summary>
-      <div class="soc-a">17.1–17.3 AE/denoising AE: reconstruction, không generative chain. 17.4 VAE: latent sampling 1-pass, blur. 17.5 GAN: 1-pass, unstable. 17.6 DDPM: bridge — dùng U-Net-like (conv như 17.2), noise injection (như 17.3), nhưng objective = predict noise để reverse, không reconstruct. 17.7 exercises: tổng hợp.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng DDPM vào sản phẩm thực tế?</summary>
-      <div class="soc-a">(1) <strong>Text-to-image</strong>: Stable Diffusion = latent DDPM + CLIP; (2) <strong>Inpainting / edit</strong>: mask + conditional reverse; (3) <strong>Super-resolution</strong>: condition on low-res x_t; (4) <strong>Audio/molecule</strong>: same math, khác data modality. <strong>Production checklist:</strong> distill T → few steps, guidance scale tune, safety filter, GPU batch sampling.</div>
-      </details>
-    </div>
-
-    <div class="qbox" style="border-left:3px solid var(--c1)">
+    </div><div class="qbox" style="border-left:3px solid var(--c1)">
       <p class="q">
         <strong>Mini project:</strong> dùng <code>lessons/lesson_17_6_ddpm.py</code>
         — (1) chạy self_test và lab: đối chiếu ᾱ_T/2 ≈ 0.494 với figure;

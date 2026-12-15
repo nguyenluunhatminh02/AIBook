@@ -24,7 +24,7 @@ Các phần về **PipeDream** và **Pathways** được giải thích trong ch�
 Khuyến nghị Python 3.10–3.12 trong virtual environment. Hãy kiểm tra ma trận hỗ trợ TensorFlow theo hệ điều hành/Python/GPU của máy trước khi cài đặt.
 
 ```bash
-cd chapter19_training_deploying_tensorflow_at_scale
+cd chapter19_training_deploying_tensorflow_at_scale_code
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
@@ -68,6 +68,10 @@ python scripts/03_native_savedmodel_predict.py --version 1
 ## 3. Chạy TensorFlow Serving bằng Docker Compose
 
 Yêu cầu Docker Engine + Docker Compose plugin. Sau lab 01:
+
+> **CẢNH BÁO BẢO MẬT — CHỈ HỌC TẬP LOCAL, KHÔNG EXPOSE PUBLIC**
+>
+> Lệnh `docker compose up` bên dưới publish **REST :8501** và **gRPC :8500** ra host máy bạn **không có TLS, không có authentication**. Lab này **chỉ dành cho học tập trên máy local**. **Tuyệt đối không expose ra public internet** nếu chưa có **TLS, authentication và firewall**.
 
 ```bash
 docker compose up -d
@@ -126,6 +130,10 @@ python scripts/04_check_tfserving_status.py
 ### Mô phỏng scale-out với 2 TF Serving replicas
 
 Sau khi có model version 1:
+
+> **CẢNH BÁO BẢO MẬT — CHỈ HỌC TẬP LOCAL, KHÔNG EXPOSE PUBLIC**
+>
+> Lệnh `docker compose -f docker-compose.scale.yml up` bên dưới publish **nginx :8080** (chặn tới **REST :8501** / **gRPC :8500** của TF Serving) ra host máy bạn **không có TLS, không có authentication**. Lab này **chỉ dành cho học tập trên máy local**. **Tuyệt đối không expose ra public internet** nếu chưa có **TLS, authentication và firewall**.
 
 ```bash
 docker compose -f docker-compose.scale.yml up -d

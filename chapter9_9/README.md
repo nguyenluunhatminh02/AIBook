@@ -25,7 +25,7 @@ Bilingual, runnable lesson based on Chapter 9 of *Hands-On Machine Learning with
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install numpy scikit-learn matplotlib
+pip install numpy scikit-learn matplotlib jupyter
 python generate_solutions.py
 jupyter notebook lesson_9_9_dbscan.ipynb
 ```

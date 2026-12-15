@@ -1,3 +1,6 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
 <meta charset="utf-8">
 <title>18.7 Policy Network for CartPole</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='5' cy='8' r='3' fill='%231f77b4'/><circle cx='11' cy='8' r='3' fill='%23ff7f0e'/></svg>">
@@ -866,6 +869,8 @@ table.preds td .good { color: var(--success); font-weight: 600; }
   color: var(--muted);
 }
 </style>
+</head>
+<body>
 <header class="band topbar">
   <div class="wrap">
     <span class="tag">Bài 18.7</span>
@@ -972,7 +977,50 @@ inspect = kiểm tra, soi kỹ trước khi dùng.</div>
       Q-values; 18.15 (<code>14_actor_critic_cartpole.py</code>) nhân
       bản đầu policy + thêm state-value baseline.
     </div>
-  </div>
+  <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao CartPole policy cần mạng neural thay vì bảng π(a|s)?</summary>
+      <div class="soc-a">Vì observation là <strong>4 số liên tục</strong> (pos, vel, ang, angv) — không gian state vô hạn, bảng đếm tay chỉ lưu được state đã gặp (tabular 18.4 làm được với MDP 3 trạng thái ở 18.2-18.3 vì nó rời rạc). Neural network là <strong>function approximator</strong>: 31 tham số khái quát hóa cho mọi state. <strong>Tự kiểm chứng:</strong> nghĩ xem bảng policy cần bao nhiêu ô nếu mỗi chiều quantize 10 mức → 10⁴ = 10.000 ô, và đó mới là lưới thô.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất output của policy network là gì?</summary>
+      <div class="soc-a">Một <strong>phân phối xác suất trên action space</strong>, không phải action cứng: sigmoid cho binary (P(left) = σ(z), P(right) = 1 − P)), softmax cho multi (các P tổng bằng 1). Đây là <strong>stochastic policy</strong> — khác deterministic policy (trả về 1 action) và khác Q-network (trả về giá trị). Hành vi thực tế sinh ra bằng <em>sampling</em>: a ~ Bernoulli(P) hoặc a ~ Categorical(P).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao kiểm tra kiến trúc đúng trước khi train?</summary>
+      <div class="soc-a">(1) <code>model.summary()</code> — khớp Output Shape ((None, 4) → (None, 5) → (None, 1)) và param count (25 + 6 = 31); (2) forward một state mẫu với <code>training=False</code> — không crash, giá trị ∈ (0, 1); (3) đổi state → output đổi (mạng thật sự nhạy input, không phải hằng số); (4) với multi-head, kiểm tra softmax tổng bằng 1; (5) set seed rồi chạy 2 lần — cùng output nếu so sánh. Bài này làm đủ các bước đó qua script + lab.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu đổi sigmoid → softmax cho binary thì sao?</summary>
+      <div class="soc-a">Vẫn <strong>chạy được</strong> và biểu diễn cùng phân phối Bernoulli (2 logit, softmax qua hiệu logit), nhưng: (a) thêm 6 params thừa (12 vs 6 ở lớp cuối); (b) codepath đổi sang nhánh else, dễ quên khi debug; (c) output shape (None, 2) thay vì (None, 1) — mọi dòng downstream (sampling, logging P(left)) phải đổi theo. <strong>Kết luận:</strong> không sai ngữ nghĩa, sai tối ưu và tính rõ ràng — script chọn sigmoid đúng cho n_actions==2.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>5 hidden units — đánh đổi những gì?</summary>
+      <div class="soc-a">Đổi <strong>capacity ↔ minh bạch ↔ variance của gradient</strong>: (a) 5 units xấp xỉ được heuristic CartPole nhưng không dư thừa để overfit; (b) đủ nhỏ để mắt đọc được từng weight, lab vẽ được toàn bộ sơ đồ; (c) REINFORCE vốn high-variance — mạng nhỏ ít tham số = ít chiều gradient hơn, ổn định hơn với sample ít. Đổi sang task khó hơn (LunarLander 18.16, Atari 18.17) thì hidden/CNN phải lớn lên — trade-off lại tính theo task.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Mạng policy có thể sai những cách nào?</summary>
+      <div class="soc-a">(1) <strong>Activation sai head</strong> — sigmoid cho multi-action (P không tổng bằng 1), softmax thừa cho binary; (2) <strong>argmax khi train</strong> — mất gradient + exploration, REINFORCE không học; (3) <strong>không normalize/hiểu obs</strong> — CartPole 4 giá trị cùng thang nhưng nếu env khác có giá trị lớn thì gradient lệch; (4) <strong>không seed</strong> — không so sánh được 2 run; (5) <strong>kỳ vọng output chưa train là "tốt"</strong> — P từ init ngẫu nhiên không có nghĩa chính sách tốt; (6) <strong>confused semantic</strong> — đưa π vào loss Bellman như DQN.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết pipeline policy "đúng" trước khi mất 10 phút train?</summary>
+      <div class="soc-a">(1) Summary khớp kiến trúc kỳ vọng (4→5→1, 31 params); (2) forward mẫu chạy, output ∈ (0,1); (3) đảo state (ang âm ↔ dương) thì P đổi chiều tương ứng — lab cho thấy điều này; (4) với seed cố định, 2 lần forward giống hệt; (5) smoke test REINFORCE 1–2 episodes: loss tính được, gradient không NaN, reward log ra. Nếu 5 điều này qua, lỗi khi reward không lên nằm ở <em>thuật toán/learning rate</em>, không ở kiến trúc mạng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ bài này với các bài còn lại của chương 18?</summary>
+      <div class="soc-a">18.1-18.3 (agent loop, MDP, Bellman) cho "thế giới" mà policy sống; 18.4-18.5 (Q-learning, exploration) là cách <em>lại</em> học hành vi qua giá trị; 18.6 (discounted returns &amp; advantages) tạo tín hiệu обучения cho policy gradient; <strong>18.7 (bài này) xây π</strong>; 18.8 (REINFORCE) train π bằng chính tín hiệu 18.6; 18.9-18.14 (DQN và biến thể) đi nhánh value-based; 18.15 (Actor-Critic) = policy của bài này + value baseline; 18.16-18.18 (LunarLander, Atari, landscape) mở rộng observation/action space.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng policy network vào bài toán thực tế?</summary>
+      <div class="soc-a">(1) <strong>Discrete control nhỏ</strong> (bot game, switch logic): MLP sigmoid/softmax như bài này; (2) <strong>Continuous control</strong>: head Gaussian — output mean + log-std cho mỗi action dimension; (3) <strong>Observation là ảnh</strong>: CNN backbone thay MLP, head giữ nguyên; (4) <strong>Production</strong>: đóng băng weights sau train, serving qua <code>model.predict</code> (training=False), logging P để monitor drift. Nguyên tắc giữ nguyên: <em>đầu ra luôn là phân phối theo action space của bài toán</em>.</div>
+      </details>
+    </div>
+    </div>
 </section>
 
 <section class="band section" id="implementation">
@@ -1071,7 +1119,8 @@ P(action=left | sample state): <span class="dim">&lt;float — phụ thuộc ran
       <span class="eyebrow">Experiment — Interactive Visualization</span>
     </div>
     <h2>Policy inspector — đọc mạng trước khi train</h2>
-    <p class="intro prose">
+    <p class="run-label-row" style="margin:6px 0 10px"><span class="run-label" data-run="ILLUSTRATIVE" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid;color:#a16207;background:#fdf3e0;border-color:#a16207;margin-right:6px">ILLUSTRATIVE</span></p>
+        <p class="intro prose">
       Kéo 4 thanh slider để đổi observation (mặc định đúng sample của
       script: <code>[0.02, -0.01, 0.03, 0.01]</code>), xem hidden
       activations, logit z và P(action=left) đổi theo. Đổi output head
@@ -1311,53 +1360,7 @@ P(action=left | sample state): <span class="dim">&lt;float — phụ thuộc ran
       <div class="answer" id="a6" hidden>
         <strong>Giống:</strong> cùng MLP input 4 chiều → hidden ReLU, cùng inspect bằng model.summary(). <strong>Khác cốt lõi ở <em>ý nghĩa output</em>:</strong> policy network (18.7) trả về <em>phân phối xác suất</em> π(a|s) — 1 logit sigmoid hoặc n softmax; DQN (18.9) trả về <em>Q-values</em> — n số (hoặc 1 số mỗi action) không qua activation xác suất, chọn bằng argmax, học bằng Bellman target + replay buffer. Nhầm lẫn thường gặp: đưa Q-values vào softmax hay đưa π vào MSE với Bellman target — hai semantic khác nhau, hai loss khác nhau.
       </div>
-    </div>
-
-    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
-    <p class="intro prose" style="margin-bottom:0">
-      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
-      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
-    </p>
-
-    <div class="socratic">
-      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao CartPole policy cần mạng neural thay vì bảng π(a|s)?</summary>
-      <div class="soc-a">Vì observation là <strong>4 số liên tục</strong> (pos, vel, ang, angv) — không gian state vô hạn, bảng đếm tay chỉ lưu được state đã gặp (tabular 18.4 làm được với MDP 3 trạng thái ở 18.2-18.3 vì nó rời rạc). Neural network là <strong>function approximator</strong>: 31 tham số khái quát hóa cho mọi state. <strong>Tự kiểm chứng:</strong> nghĩ xem bảng policy cần bao nhiêu ô nếu mỗi chiều quantize 10 mức → 10⁴ = 10.000 ô, và đó mới là lưới thô.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất output của policy network là gì?</summary>
-      <div class="soc-a">Một <strong>phân phối xác suất trên action space</strong>, không phải action cứng: sigmoid cho binary (P(left) = σ(z), P(right) = 1 − P)), softmax cho multi (các P tổng bằng 1). Đây là <strong>stochastic policy</strong> — khác deterministic policy (trả về 1 action) và khác Q-network (trả về giá trị). Hành vi thực tế sinh ra bằng <em>sampling</em>: a ~ Bernoulli(P) hoặc a ~ Categorical(P).</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao kiểm tra kiến trúc đúng trước khi train?</summary>
-      <div class="soc-a">(1) <code>model.summary()</code> — khớp Output Shape ((None, 4) → (None, 5) → (None, 1)) và param count (25 + 6 = 31); (2) forward một state mẫu với <code>training=False</code> — không crash, giá trị ∈ (0, 1); (3) đổi state → output đổi (mạng thật sự nhạy input, không phải hằng số); (4) với multi-head, kiểm tra softmax tổng bằng 1; (5) set seed rồi chạy 2 lần — cùng output nếu so sánh. Bài này làm đủ các bước đó qua script + lab.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu đổi sigmoid → softmax cho binary thì sao?</summary>
-      <div class="soc-a">Vẫn <strong>chạy được</strong> và biểu diễn cùng phân phối Bernoulli (2 logit, softmax qua hiệu logit), nhưng: (a) thêm 6 params thừa (12 vs 6 ở lớp cuối); (b) codepath đổi sang nhánh else, dễ quên khi debug; (c) output shape (None, 2) thay vì (None, 1) — mọi dòng downstream (sampling, logging P(left)) phải đổi theo. <strong>Kết luận:</strong> không sai ngữ nghĩa, sai tối ưu và tính rõ ràng — script chọn sigmoid đúng cho n_actions==2.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>5 hidden units — đánh đổi những gì?</summary>
-      <div class="soc-a">Đổi <strong>capacity ↔ minh bạch ↔ variance của gradient</strong>: (a) 5 units xấp xỉ được heuristic CartPole nhưng không dư thừa để overfit; (b) đủ nhỏ để mắt đọc được từng weight, lab vẽ được toàn bộ sơ đồ; (c) REINFORCE vốn high-variance — mạng nhỏ ít tham số = ít chiều gradient hơn, ổn định hơn với sample ít. Đổi sang task khó hơn (LunarLander 18.16, Atari 18.17) thì hidden/CNN phải lớn lên — trade-off lại tính theo task.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Failure</span>Mạng policy có thể sai những cách nào?</summary>
-      <div class="soc-a">(1) <strong>Activation sai head</strong> — sigmoid cho multi-action (P không tổng bằng 1), softmax thừa cho binary; (2) <strong>argmax khi train</strong> — mất gradient + exploration, REINFORCE không học; (3) <strong>không normalize/hiểu obs</strong> — CartPole 4 giá trị cùng thang nhưng nếu env khác có giá trị lớn thì gradient lệch; (4) <strong>không seed</strong> — không so sánh được 2 run; (5) <strong>kỳ vọng output chưa train là "tốt"</strong> — P từ init ngẫu nhiên không có nghĩa chính sách tốt; (6) <strong>confused semantic</strong> — đưa π vào loss Bellman như DQN.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết pipeline policy "đúng" trước khi mất 10 phút train?</summary>
-      <div class="soc-a">(1) Summary khớp kiến trúc kỳ vọng (4→5→1, 31 params); (2) forward mẫu chạy, output ∈ (0,1); (3) đảo state (ang âm ↔ dương) thì P đổi chiều tương ứng — lab cho thấy điều này; (4) với seed cố định, 2 lần forward giống hệt; (5) smoke test REINFORCE 1–2 episodes: loss tính được, gradient không NaN, reward log ra. Nếu 5 điều này qua, lỗi khi reward không lên nằm ở <em>thuật toán/learning rate</em>, không ở kiến trúc mạng.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ bài này với các bài còn lại của chương 18?</summary>
-      <div class="soc-a">18.1-18.3 (agent loop, MDP, Bellman) cho "thế giới" mà policy sống; 18.4-18.5 (Q-learning, exploration) là cách <em>lại</em> học hành vi qua giá trị; 18.6 (discounted returns &amp; advantages) tạo tín hiệu обучения cho policy gradient; <strong>18.7 (bài này) xây π</strong>; 18.8 (REINFORCE) train π bằng chính tín hiệu 18.6; 18.9-18.14 (DQN và biến thể) đi nhánh value-based; 18.15 (Actor-Critic) = policy của bài này + value baseline; 18.16-18.18 (LunarLander, Atari, landscape) mở rộng observation/action space.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng policy network vào bài toán thực tế?</summary>
-      <div class="soc-a">(1) <strong>Discrete control nhỏ</strong> (bot game, switch logic): MLP sigmoid/softmax như bài này; (2) <strong>Continuous control</strong>: head Gaussian — output mean + log-std cho mỗi action dimension; (3) <strong>Observation là ảnh</strong>: CNN backbone thay MLP, head giữ nguyên; (4) <strong>Production</strong>: đóng băng weights sau train, serving qua <code>model.predict</code> (training=False), logging P để monitor drift. Nguyên tắc giữ nguyên: <em>đầu ra luôn là phân phối theo action space của bài toán</em>.</div>
-      </details>
-    </div>
-
-    <div class="qbox" style="border-left:3px solid var(--c1)">
+    </div><div class="qbox" style="border-left:3px solid var(--c1)">
       <p class="q">
         <strong>Mini project:</strong> dùng
         <code>06_policy_network_cartpole.py</code> + <code>07_reinforce_cartpole.py</code> —
@@ -1631,7 +1634,7 @@ window.addEventListener("error", function (e) {
     if (key === "2") {
       msg = "Nhánh mặc định của script: Dense(1, sigmoid) → P(action=left) = σ(z). Kéo slider ang: cọc nghiêng phải (dương) làm P(left) giảm — chính sách demo đẩy theo hướng nghiêng. 31 params khớp model.summary().";
     } else if (key === "3") {
-      msg = "Nhánh else: Dense(3, softmax), tổng 3 params head → tổng mạng 43. Các P cộng bằng 1 — thử đổi state rồi cộng tay 3 số để kiểm chứng.";
+      msg = "Nhánh else: Dense(3, softmax), 18 params head → tổng mạng 43. Các P cộng bằng 1 — thử đổi state rồi cộng tay 3 số để kiểm chứng.";
     } else {
       msg = "Nhánh else với n_actions=4: Dense(4, softmax), head 24 params → tổng 49. Cùng hidden 5 số, chỉ lớp cuối đổi — đây là điểm script muốn bạn soi.";
     }
@@ -1703,3 +1706,6 @@ try {
 boxes.forEach(b => b.addEventListener("change", updateProgress));
 updateProgress();
 </script>
+
+</body>
+</html>

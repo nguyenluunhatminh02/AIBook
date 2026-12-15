@@ -38,7 +38,7 @@ pip install matplotlib
 | `10_fashion_mnist_custom_training_loop.py` | Chapter exercise-style custom loop | Manual Fashion MNIST training and validation, metrics and test evaluation |
 | `11_tf_function_training_epoch.py` | TF Function + Custom Training Loop | Compiles a complete training epoch using `@tf.function` |
 
-All scripts write generated model files to `outputs/` relative to the current working directory. Run commands from this folder.
+Scripts that save model artifacts write them to `outputs/` relative to the current working directory: labs `02`, `05`, `06`, `07`, `08`, `10`, and `11`. Labs `00`, `01`, `03`, `04`, and `09` only print results and do not write files. Run commands from this folder.
 
 ## Suggested order
 

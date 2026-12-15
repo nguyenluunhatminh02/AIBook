@@ -42,7 +42,7 @@ def activation_curves(output_path: Path) -> None:
 def get_initializer(activation: str) -> str:
     if activation == "selu":
         return "lecun_normal"
-    if activation in {"relu", "leaky_relu", "elu", "swish", "gelu"}:
+    if activation in {"relu", "elu", "swish", "gelu"}:
         return "he_normal"
     return "glorot_uniform"
 

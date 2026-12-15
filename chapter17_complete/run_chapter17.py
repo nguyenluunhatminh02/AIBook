@@ -35,7 +35,7 @@ def main():
         run(args.train_limit, args.epochs, args.batch_size)
     elif args.lesson == "17.5":
         from lessons.lesson_17_5_gan_dcgan import run
-        run(args.mode, args.train_limit, args.epochs, 32, replay_capacity=args.replay_capacity)
+        run(args.mode, args.train_limit, args.epochs, args.batch_size, replay_capacity=args.replay_capacity)
     elif args.lesson == "17.6":
         from lessons.lesson_17_6_ddpm import run
         run(args.train_limit, args.epochs, min(args.batch_size, 32), args.timesteps)

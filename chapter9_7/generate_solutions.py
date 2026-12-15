@@ -157,7 +157,7 @@ def main() -> None:
     solutions = {
         "meta": {
             "dataset": "load_digits()",
-            "split": "1400 train / 378 test (first 1400 shuffled)",
+            "split": "1400 train / 397 test (first 1400 shuffled)",
             "n_train": len(X_train),
             "n_test": len(X_test),
             "n_features": X_train.shape[1],

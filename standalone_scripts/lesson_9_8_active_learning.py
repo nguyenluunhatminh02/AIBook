@@ -9,10 +9,14 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 import matplotlib.pyplot as plt
 import numpy as np
+
+OUTPUT_DIR = Path(__file__).resolve().parent / "outputs"
+OUTPUT_DIR.mkdir(exist_ok=True)
 from sklearn.datasets import load_digits
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score
@@ -122,7 +126,7 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=25)
     parser.add_argument("--rounds", type=int, default=6)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--output", default="/mnt/data/lesson_9_8_active_learning.png")
+    parser.add_argument("--output", default=str(OUTPUT_DIR / "lesson_9_8_active_learning.png"))
     args = parser.parse_args()
 
     if args.initial <= 0 or args.batch_size <= 0 or args.rounds < 0:

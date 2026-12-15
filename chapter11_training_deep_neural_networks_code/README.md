@@ -7,7 +7,7 @@ A runnable study pack aligned to Chapter 11 of *Hands-On Machine Learning with S
 This chapter addresses the problems that arise when training deeper neural networks: vanishing/exploding gradients, limited labeled data, slow optimization, and overfitting. The scripts cover the chapter's main techniques:
 
 - Gradient flow diagnostics and initialization: Glorot/Xavier, He/Kaiming, and LeCun.
-- Activation functions: sigmoid, tanh, ReLU, Leaky ReLU concepts, ELU, SELU, Swish, and GELU.
+- Activation functions: sigmoid, tanh, ReLU, ELU, SELU, Swish, and GELU.
 - Batch Normalization and gradient clipping.
 - Reusing pretrained layers (transfer learning), unsupervised pretraining, and an autoencoder-based example.
 - Faster optimizers: Momentum, Nesterov, AdaGrad, RMSprop, Adam, Nadam, and AdamW.

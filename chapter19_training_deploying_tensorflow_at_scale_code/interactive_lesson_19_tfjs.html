@@ -1041,7 +1041,50 @@ user chọn ảnh → createObjectURL → &lt;img id="preview"&gt;   (pixels sta
       mobile/embedded; bài này là inference <em>trong browser</em>. Cùng
       một câu hỏi "đặt inference ở đâu" — ba đáp án, ba đánh đổi khác nhau.
     </div>
-  </div>
+  <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc code mới.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao inference trong browser lại khả thi, trong khi vài năm trước không làm được?</summary>
+      <div class="soc-a">Browser có <strong>WebGL (và WebGPU)</strong> cho tính toán song song trên GPU — TensorFlow.js dùng backend này để chạy tensor ops. Cộng thêm pretrained model nhỏ gọn (MobileNet) và CDN phân phối weights, nên gánh nặng "mang model + compute vào trang web" đã giảm. <strong>Tự kiểm chứng:</strong> mở demo, mở DevTools Network — thấy 2 script CDN + weights tải về, rồi classify chạy không có request nào sang server khác.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất pipeline 3 bước trong app.js là gì?</summary>
+      <div class="soc-a"><strong>(1) Load thư viện</strong>: 2 thẻ <code>&lt;script&gt;</code> CDN nạp <code>tfjs</code> + <code>mobilenet</code> (global <code>mobilenet</code>). <strong>(2) Load model</strong>: <code>await mobilenet.load()</code> → object classifier pretrained, async nên có trạng thái loading/error. <strong>(3) Inference theo yêu cầu</strong>: mỗi lần chọn ảnh → <code>classify(img, 5)</code> → mảng <code>{className, probability}</code> → format chuỗi hiển thị. Model chỉ load 1 lần, inference nhiều lần.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify demo thật sự inference tại chỗ chứ không gọi server?</summary>
+      <div class="soc-a">(1) DevTools → Network: sau khi trang load xong, chọn ảnh và classify — <strong>không có request nào</strong> tới endpoint prediction; (2) Network offline (throttling: Offline) rồi chọn ảnh đã cache — vẫn classify được; (3) Đọc code: không có <code>fetch</code>/<code>XMLHttpRequest</code> nào trong app.js, chỉ có <code>mobilenet.load()</code> và <code>classify()</code>. Ba dấu hiệu cùng hướng → kết luận inference chạy local.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu CDN sập thì demo xảy ra chuyện gì?</summary>
+      <div class="soc-a"><code>mobilenet.load()</code> reject → nhánh <code>catch</code> trong <code>loadModel()</code> set status <code>"Could not load model: ${error.message}"</code>. Trang không crash — nhưng <code>classifier</code> vẫn null, mọi lần chọn ảnh đều dính guard <code>"Model is still loading. Try again in a moment."</code>. <strong>Bài học:</strong> luôn có 2 lớp xử lý lỗi (load fail + user action khi chưa ready), và message phải cho user biết bước nào hỏng. Production: self-host weights để không phụ thuộc CDN.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Đánh đổi browser vs TF Serving cụ thể ra sao?</summary>
+      <div class="soc-a"><strong>TFJS</strong>: zero server, privacy (ảnh không rời máy), deploy = đẩy file tĩnh — nhưng model bị giới hạn kích thước browser memory, không có versioning/rollback tập trung, mỗi client tự tải weights. <strong>TF Serving</strong>: quản trị được (repository version, replicas, REST/gRPC — bài 19.4–19.7) và dùng chung GPU — nhưng phải giữ server sống, ảnh đi qua network. Chọn theo: privacy + chi phí (browser) hay quy mô + vận hành (server).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>TFJS có thể thất bại thế nào trong production?</summary>
+      <div class="soc-a">(1) <strong>CDN/down-time</strong> → load fail, cần self-host fallback; (2) <strong><code>@latest</code> đổi version</strong> → API khác có thể hỏng demo giữa chừng (pin <code>@1.0.0</code> style); (3) <strong>browser khác WebGL</strong> hoặc GPU process bị kill → inference lỗi; (4) <strong>model quá lớn</strong> → RAM browser vượt hạn, tab bị kill; (5) <strong>Ảnh không phải ảnh</strong> / ảnh quá lớn → cần resize trước, <code>accept="image/*"</code> chỉ là gợi ý UI; (6) <strong>quên revokeObjectURL</strong> → leak khi dùng lâu. Luôn bọc <code>try/catch</code> quanh cả load lẫn classify như app.js.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết kết quả phân loại "đúng"?</summary>
+      <div class="soc-a">(1) <strong>Nhãn nhìn bằng mắt</strong> — chọn ảnh rõ ràng (mèo, xe) rồi so className top-1 với thực tế; (2) <strong>Đối chiếu chéo</strong> — cùng ảnh, chạy qua TFLite (bài 19.9) hoặc TF Serving (bài 19.5): cùng pretrained MobileNet thì top-1 nên khớp; (3) <strong>Đọc probability</strong> — top-1 quá sát top-2 nghĩa là model mơ hồ, cân nhắc hiển thị cảnh báo; (4) <strong>Đo latency</strong> bằng <code>performance.now()</code> quanh <code>classify()</code> để biết cảm giác user.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ bài này với các bài còn lại của chương 19?</summary>
+      <div class="soc-a">Chương 19 trả lời cùng một câu hỏi — <strong>inference/training đặt ở đâu để scale</strong>: 19.0–19.3 (environment, SavedModel, signature, native predict) là nền; 19.4–19.7 (TF Serving, REST, gRPC, rollout) là inference <em>trên server</em>; 19.8–19.9 (TFLite + quantization) là inference <em>on-device</em>; bài này (TFJS) là inference <em>trong browser</em>; 19.10–19.13 (GPU benchmark, Mirrored/MultiWorker/TPU) là <em>training quy mô</em>; 19.14–19.16 + 19.20–19.21 là Vertex AI cloud; 19.19 mô phỏng parallelism. TFJS khép phổ deploy: server → on-device → browser.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng TFJS vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Quick-check tool</strong>: trang nội bộ cho user thử model trước khi ký hợp đồng tích hợp server; (2) <strong>Privacy-first feature</strong>: lọc ảnh ngay trên máy (xóa ảnh nhạy cảm khỏi feed) trước khi gửi lên; (3) <strong>Offline-capable demo</strong>: sau lần đầu cache weights; (4) <strong>A/B so sánh model</strong>: nhúng 2 version CDN, thu thập top-1 chọn của user. <strong>Trong production:</strong> pin versions, self-host weights, log latency client, và chuyển sang TF Serving khi cần versioning + nhiều client (bài 19.7).</div>
+      </details>
+    </div>
+    </div>
 </section>
 
 <section class="band section" id="implementation">
@@ -1138,6 +1181,7 @@ Done. Inference ran in the browser.            <span class="dim"># classify xong
       <span class="eyebrow">Experiment — Interactive Visualization</span>
     </div>
     <h2>Browser pipeline simulator</h2>
+<p class="run-label-row" style="margin:6px 0 10px"><span class="run-label" data-run="ILLUSTRATIVE" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #a16207;color:#a16207;background:#fdf3e0;margin-right:6px">ILLUSTRATIVE</span></p>
     <p class="intro prose">
       Lab mô phỏng pipeline của <code>app.js</code>: chọn một scenario để
       xem status text <strong>nguyên văn theo code</strong>, và kéo slider
@@ -1388,53 +1432,7 @@ Done. Inference ran in the browser.            <span class="dim"># classify xong
       <div class="answer" id="a6" hidden>
         <strong>TFJS</strong>: privacy — ảnh không rời máy người dùng (hoặc demo không muốn giữ server). <strong>TF Serving</strong>: quy mô — nhiều client dùng chung model, cần versioning/rollback/replicas (bài 19.4–19.7). <strong>TFLite</strong>: on-device — app mobile/embedded chạy offline, cần latency thấp nhất với quantization (bài 19.8–19.9). Không có lựa chọn "đúng nhất" — chỉ có đánh đổi phù hợp yêu cầu.
       </div>
-    </div>
-
-    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
-    <p class="intro prose" style="margin-bottom:0">
-      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
-      hướng dẫn. Đây là cách một senior engineer học khi đọc code mới.
-    </p>
-
-    <div class="socratic">
-      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao inference trong browser lại khả thi, trong khi vài năm trước không làm được?</summary>
-      <div class="soc-a">Browser có <strong>WebGL (và WebGPU)</strong> cho tính toán song song trên GPU — TensorFlow.js dùng backend này để chạy tensor ops. Cộng thêm pretrained model nhỏ gọn (MobileNet) và CDN phân phối weights, nên gánh nặng "mang model + compute vào trang web" đã giảm. <strong>Tự kiểm chứng:</strong> mở demo, mở DevTools Network — thấy 2 script CDN + weights tải về, rồi classify chạy không có request nào sang server khác.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất pipeline 3 bước trong app.js là gì?</summary>
-      <div class="soc-a"><strong>(1) Load thư viện</strong>: 2 thẻ <code>&lt;script&gt;</code> CDN nạp <code>tfjs</code> + <code>mobilenet</code> (global <code>mobilenet</code>). <strong>(2) Load model</strong>: <code>await mobilenet.load()</code> → object classifier pretrained, async nên có trạng thái loading/error. <strong>(3) Inference theo yêu cầu</strong>: mỗi lần chọn ảnh → <code>classify(img, 5)</code> → mảng <code>{className, probability}</code> → format chuỗi hiển thị. Model chỉ load 1 lần, inference nhiều lần.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify demo thật sự inference tại chỗ chứ không gọi server?</summary>
-      <div class="soc-a">(1) DevTools → Network: sau khi trang load xong, chọn ảnh và classify — <strong>không có request nào</strong> tới endpoint prediction; (2) Network offline (throttling: Offline) rồi chọn ảnh đã cache — vẫn classify được; (3) Đọc code: không có <code>fetch</code>/<code>XMLHttpRequest</code> nào trong app.js, chỉ có <code>mobilenet.load()</code> và <code>classify()</code>. Ba dấu hiệu cùng hướng → kết luận inference chạy local.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu CDN sập thì demo xảy ra chuyện gì?</summary>
-      <div class="soc-a"><code>mobilenet.load()</code> reject → nhánh <code>catch</code> trong <code>loadModel()</code> set status <code>"Could not load model: ${error.message}"</code>. Trang không crash — nhưng <code>classifier</code> vẫn null, mọi lần chọn ảnh đều dính guard <code>"Model is still loading. Try again in a moment."</code>. <strong>Bài học:</strong> luôn có 2 lớp xử lý lỗi (load fail + user action khi chưa ready), và message phải cho user biết bước nào hỏng. Production: self-host weights để không phụ thuộc CDN.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Đánh đổi browser vs TF Serving cụ thể ra sao?</summary>
-      <div class="soc-a"><strong>TFJS</strong>: zero server, privacy (ảnh không rời máy), deploy = đẩy file tĩnh — nhưng model bị giới hạn kích thước browser memory, không có versioning/rollback tập trung, mỗi client tự tải weights. <strong>TF Serving</strong>: quản trị được (repository version, replicas, REST/gRPC — bài 19.4–19.7) và dùng chung GPU — nhưng phải giữ server sống, ảnh đi qua network. Chọn theo: privacy + chi phí (browser) hay quy mô + vận hành (server).</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Failure</span>TFJS có thể thất bại thế nào trong production?</summary>
-      <div class="soc-a">(1) <strong>CDN/down-time</strong> → load fail, cần self-host fallback; (2) <strong><code>@latest</code> đổi version</strong> → API khác có thể hỏng demo giữa chừng (pin <code>@1.0.0</code> style); (3) <strong>browser khác WebGL</strong> hoặc GPU process bị kill → inference lỗi; (4) <strong>model quá lớn</strong> → RAM browser vượt hạn, tab bị kill; (5) <strong>Ảnh không phải ảnh</strong> / ảnh quá lớn → cần resize trước, <code>accept="image/*"</code> chỉ là gợi ý UI; (6) <strong>quên revokeObjectURL</strong> → leak khi dùng lâu. Luôn bọc <code>try/catch</code> quanh cả load lẫn classify như app.js.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết kết quả phân loại "đúng"?</summary>
-      <div class="soc-a">(1) <strong>Nhãn nhìn bằng mắt</strong> — chọn ảnh rõ ràng (mèo, xe) rồi so className top-1 với thực tế; (2) <strong>Đối chiếu chéo</strong> — cùng ảnh, chạy qua TFLite (bài 19.9) hoặc TF Serving (bài 19.5): cùng pretrained MobileNet thì top-1 nên khớp; (3) <strong>Đọc probability</strong> — top-1 quá sát top-2 nghĩa là model mơ hồ, cân nhắc hiển thị cảnh báo; (4) <strong>Đo latency</strong> bằng <code>performance.now()</code> quanh <code>classify()</code> để biết cảm giác user.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ bài này với các bài còn lại của chương 19?</summary>
-      <div class="soc-a">Chương 19 trả lời cùng một câu hỏi — <strong>inference/training đặt ở đâu để scale</strong>: 19.0–19.3 (environment, SavedModel, signature, native predict) là nền; 19.4–19.7 (TF Serving, REST, gRPC, rollout) là inference <em>trên server</em>; 19.8–19.9 (TFLite + quantization) là inference <em>on-device</em>; bài này (TFJS) là inference <em>trong browser</em>; 19.10–19.13 (GPU benchmark, Mirrored/MultiWorker/TPU) là <em>training quy mô</em>; 19.14–19.16 + 19.20–19.21 là Vertex AI cloud; 19.19 mô phỏng parallelism. TFJS khép phổ deploy: server → on-device → browser.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng TFJS vào sản phẩm thực tế?</summary>
-      <div class="soc-a">(1) <strong>Quick-check tool</strong>: trang nội bộ cho user thử model trước khi ký hợp đồng tích hợp server; (2) <strong>Privacy-first feature</strong>: lọc ảnh ngay trên máy (xóa ảnh nhạy cảm khỏi feed) trước khi gửi lên; (3) <strong>Offline-capable demo</strong>: sau lần đầu cache weights; (4) <strong>A/B so sánh model</strong>: nhúng 2 version CDN, thu thập top-1 chọn của user. <strong>Trong production:</strong> pin versions, self-host weights, log latency client, và chuyển sang TF Serving khi cần versioning + nhiều client (bài 19.7).</div>
-      </details>
-    </div>
-
-    <div class="qbox" style="border-left:3px solid var(--c1)">
+    </div><div class="qbox" style="border-left:3px solid var(--c1)">
       <p class="q">
         <strong>Mini project:</strong> mở rộng <code>tfjs_demo/</code> —
         (1) thêm slider top-k (1..5) nối vào <code>classify(preview, k)</code> thay vì hardcode 5;

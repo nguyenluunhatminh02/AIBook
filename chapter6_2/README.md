@@ -10,8 +10,10 @@ và sự khác biệt giữa Gini impurity với Entropy.
 | File | Mô tả |
 | --- | --- |
 | `interactive_lesson_6_2.html` | Trang học tương tác 5 khối (Theory → Assessment) |
+| `lesson_6_2_cart_training.ipynb` | Notebook bài học CART (fit, export, visualize) |
 | `generate_solutions.py` | Sinh 119 root split candidates + 6 cây gini/entropy + biểu đồ |
 | `lesson_6_2_solutions.json` | Dữ liệu nhúng cho demo HTML (trình duyệt không `.fit()`) |
+| `requirements.txt` | Dependency cho `generate_solutions.py` (scikit-learn, matplotlib, pandas) |
 | `outputs/lesson_6_2_metrics.csv` | Bảng accuracy hold-out |
 | `outputs/01_root_split_candidates.png` | Top 10 root split theo impurity decrease |
 | `outputs/02_gini_vs_entropy.png` | So sánh cây gini vs entropy (depth=3) |
@@ -41,7 +43,7 @@ Dataset: Iris **4 features**, 150 mẫu, split 75/25 stratify seed 42.
 
 1. **CART exhaustive**: mỗi node thử mọi (feature, ngưỡng), chọn weighted
    impurity nhỏ nhất — greedy, không quay lui.
-2. **Weighted impurity**防止 split 1 mẫu luôn thắng: n_child/n_parent buộc
+2. **Weighted impurity** ngăn split 1 mẫu luôn thắng: n_child/n_parent buộc
    split phải cải thiện trên toàn bộ dữ liệu.
 3. **Gini hay Entropy** thường cho cùng cây — khác biệt chủ yếu là chi phí
    tính toán (Gini không có log).

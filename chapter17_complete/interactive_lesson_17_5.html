@@ -928,7 +928,7 @@ mode collapse = một mẫu lặp lại, mất diversity.</div>
 </div>
 
     <div class="frame" role="note" aria-label="Vấn đề thực tế">
-      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Muốn sinh ảnh Fashion-MNIST mới nhưng không có "đáp án pixel" để regression. Docstring bài viết rõ: GAN training không ổn định, kết quả đổi theo seed/hyperparameters — làm sao đào tạo và kiểm chứng được?</span></div>
+      <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">Muốn sinh ảnh Fashion-MNIST mới nhưng không có "đáp án pixel" để regression. Docstring bài viết rõ: GAN training không ổn định, kết quả đổi theo seed/siêu tham số — làm sao đào tạo và kiểm chứng được?</span></div>
       <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">GAN là chuẩn mực cho image synthesis, data augmentation, super-resolution (Exercise 7). Hiểu minimax + kiến trúc DCGAN → đọc được code generator/discriminator của mọi framework, và biết vì sao loss GAN không phải "càng thấp càng tốt".</span></div>
       <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Dense GAN (mode <code>dense</code>): MLP thuần — z(30) → 100 → 150 → 784 sigmoid → reshape 28×28. Discriminator cũng MLP (Flatten → 150 → 100 → 1). Chạy được nhưng bỏ qua cấu trúc không gian của ảnh.</span></div>
       <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>Dense</em> không có inductive bias của convolution → mẫu kém chất lượng hơn DCGAN. <em>D chỉ thấy fake mới nhất</em> → overfit G hiện tại, G oscillate. <em>Unconditional</em> không chọn được lớp. Sửa bằng: strided/transpose conv + BatchNorm (DCGAN), <em>replay buffer</em> (deque), <em>Embedding label</em> (conditional).</span></div>
@@ -974,7 +974,50 @@ mode collapse = một mẫu lặp lại, mất diversity.</div>
       overfit. GAN outcomes là stochastic — chạy 2 seed khác nhau và so
       <em>grid mẫu</em>, không so 1 run như ground truth.
     </div>
-  </div>
+  <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao GAN phải là hai mạng thay vì một mạng regression?</summary>
+      <div class="soc-a">Regression pixel-wise (MSE) trả về "trung bình mờ" của mọi khả năng. GAN thay thế loss pixel bằng <strong>loss do Discriminator học được</strong> — D tự phát hiện feature nào phân biệt thật/giả, G tối ưu để qua mắt D. Đây là <strong>adversarial training</strong>: objective (discriminator) được <em>học</em>, không cố định. <strong>Tự kiểm chứng:</strong> đọc code — không có MSE nào, chỉ <code>binary_crossentropy</code> trên nhãn real/fake.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của pha "misleading labels = ones" là gì?</summary>
+      <div class="soc-a">BCE(D(G(z)), 1) = −log D(G(z)) — G muốn D chấm fake là real với xác suất cao. Khi D perfect (D(fake)→0), loss này → ∞ (vanishing gradient cho G) — đó là lý thuyết, thực tế D không perfect nên gradient vẫn chảy. <strong>Tự kiểm chứng:</strong> trong <code>train_gan()</code>, so sánh labels của 2 step: step D dùng <code>concat([zeros, ones])</code>, step G dùng toàn <code>ones</code>.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Convolution thay MLP thay đổi gì về inductive bias?</summary>
+      <div class="soc-a">MLP (dense) coi 784 pixel là vector rời rạc — mất locality và translation structure. Convolution chia sẻ kernel theo không gian: G học "texture cục bộ" sinh dần 7×7→14×14→28×28; D học edges/textures thật. Strided conv downsampling thay pooling (giữ learnable), transpose conv upsampling thay interpolation. <strong>Tự kiểm chứng:</strong> đếm tham số — conv ít hơn MLP nhiều vì weight sharing; output shape lab cho thấy 7→14→28 mỗi stride=2.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu replay_capacity quá lớn (ví dụ 100000) thì gì xảy ra?</summary>
+      <div class="soc-a">deque maxlen lớn = giữ fake <em>rất cũ</em> — phân phối fake trong buffer lệch khỏi G hiện tại (G đã tiến hóa). D train trên "lịch sử cổ" → gradient cho G sai hướng hơn. Ngược lại capacity=0: D chỉ thấy fake mới nhất → overfit. Trade-off: capacity ≈ vài batch (300 ≈ 9×32) là điểm giữa README khuyến nghị. <strong>Tự kiểm chứng:</strong> kéo slider lab, so sánh "Fake giữ được≈" với batch size 32.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Dense vs DCGAN — đổi lấy gì?</summary>
+      <div class="soc-a">Dense: nhanh hơn, code ngắn, latent 30, dễ debug trên CPU — nhưng quality kém (không spatial bias). DCGAN: quality cao hơn (chuẩn DCGAN), nhiều hơn BN/conv layers, latent 100, cần scale tanh. Sách chọn DCGAN làm main example vì nó minh họa trọn bộ "how to design G/D for images". <strong>Tự kiểm chứng:</strong> chạy 2 mode cùng seed, so grid outputs/17_5_dense_samples.png vs 17_5_dcgan_samples.png.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Mode collapse xảy ra thế nào trong code này?</summary>
+      <div class="soc-a">Khi D quá mạnh: D(fake)→0 nhanh, gradient G biến mất (log(1−D(G(z))) saturated) → G ngừng cải thiện, chỉ lặp vài mẫu "D chưa học kịp". Exercise 8 liệt kê: mode collapse, oscillating losses, sensitivity to lr, unbalance G/D. <strong>Tự kiểm chứng:</strong> grid 25 mẫu — nếu nhiều ô giống hệt nhau → collapse; replay buffer + minibatch discrimination (17.5b có minibatch stddev) là thuốc đối chứng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết run GAN "tốt" mà không có accuracy?</summary>
+      <div class="soc-a">(1) <strong>Grid 25 mẫu</strong> — diversity + sharpness bằng mắt (docstring khuyến nghị); (2) <strong>history JSON</strong> — d_loss/g_loss trend không divergence, không plateau về 0 đơn điệu vô nghĩa; (3) <strong>seed sweep</strong> — 2-3 seed, mẫu nào cũng "okay" = robust; (4) <strong>FID/IS</strong> nếu cần metric (ngoài scope bài này); (5) đối chứng VAE/DDPM nếu cần likelihood. <strong>Không</strong> claim số điểm trong CHAPTER17_RESULTS vì training chưa chạy ở build env.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ GAN với các bài còn lại của chương 17?</summary>
+      <div class="soc-a">17.1-17.3 (autoencoders): representation learning, bottleneck — GAN bỏ ELBO, thay bằng adversarial. 17.4 (VAE): sample từ posterior với reparameterization — GAN sample z ~ N(0,I) trực tiếp, không encoder. 17.5b: progressive growing + StyleGAN blocks (mapping network, AdaIN — figure trong lab). 17.6 (DDPM): cosine schedule, reverse sampling — Exercise 9 so sánh. 17.7: Exercise 12 = conditional DCGAN trong bài này.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng GAN vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Data augmentation</strong> — sinh thêm mẫu train khi data hiếm (Exercise 7); (2) <strong>Super-resolution / inpainting</strong> — conditional GAN trên ảnh thật; (3) <strong>Style transfer / image-to-image</strong> — pix2pix lineage; (4) <strong>Privacy</strong> — sinh dữ liệu giả thay dữ liệu thật. <strong>Trong production:</strong> luôn có fallback (data thật vẫn là king), monitor diversity định kỳ, pin seed + version checkpoint <code>.keras</code> như code <code>gen.save(OUTPUTS / ...)</code>.</div>
+      </details>
+    </div>
+    </div>
 </section>
 
 <section class="band section" id="implementation">
@@ -1099,6 +1142,7 @@ outputs/17_5_dcgan_generator.keras  <span class="dim"># gen.save(...)</span>
       <span class="eyebrow">Experiment — Interactive Visualization</span>
     </div>
     <h2>Lab: chọn kiến trúc + kéo replay capacity</h2>
+    <p class="run-label-row" style="margin:6px 0 10px"><span class="run-label" data-run="NOT RUN IN BUILD ENVIRONMENT" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #b91c1c;color:#b91c1c;background:#fdecec;margin-right:6px">NOT RUN IN BUILD ENVIRONMENT</span></p>
     <p class="intro prose">
       Lab dùng <strong>constants lấy trực tiếp từ source</strong> (không có số
       loss bịa — training chưa chạy trong build env). Chọn kiến trúc để đọc
@@ -1248,7 +1292,7 @@ outputs/17_5_dcgan_generator.keras  <span class="dim"># gen.save(...)</span>
           (2) <strong>Mode collapse</strong> — D thắng quá nhanh, G lặp 1 mẫu (Exercise 8);
           (3) <strong>Quên scale data</strong> — tanh G nhưng data [0,1] → mẫu tối;
           (4) <strong>BN ở layer đầu D</strong> — vi phạm DCGAN rules;
-          (5) <strong>Tin 1 run</strong> — docstring: kết quả đổi theo seed/hyperparameters.
+          (5) <strong>Tin 1 run</strong> — docstring: kết quả đổi theo seed/siêu tham số.
         </p>
       </div>
       <div class="card">
@@ -1340,53 +1384,7 @@ outputs/17_5_dcgan_generator.keras  <span class="dim"># gen.save(...)</span>
       <div class="answer" id="a6" hidden>
         "GAN training is unstable and results vary by seed/hyperparameters. Start with small Fashion-MNIST subsets and monitor generated grids rather than expecting a guaranteed score." First run an toàn (README): <code>--train-limit 6000 --epochs 2</code> trên CPU, mode dense trước rồi dcgan; seed=42 cố định; so grid 25 mẫu giữa các run; thêm <code>--replay-capacity 300</code> nếu D overfit. Không claim sample-quality score — training chưa chạy trong build env (CHAPTER17_RESULTS.md).
       </div>
-    </div>
-
-    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
-    <p class="intro prose" style="margin-bottom:0">
-      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
-      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
-    </p>
-
-    <div class="socratic">
-      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao GAN phải là hai mạng thay vì một mạng regression?</summary>
-      <div class="soc-a">Regression pixel-wise (MSE) trả về "trung bình mờ" của mọi khả năng. GAN thay thế loss pixel bằng <strong>loss do Discriminator học được</strong> — D tự phát hiện feature nào phân biệt thật/giả, G tối ưu để qua mắt D. Đây là <strong>adversarial training</strong>: objective (discriminator) được <em>học</em>, không cố định. <strong>Tự kiểm chứng:</strong> đọc code — không có MSE nào, chỉ <code>binary_crossentropy</code> trên nhãn real/fake.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của pha "misleading labels = ones" là gì?</summary>
-      <div class="soc-a">BCE(D(G(z)), 1) = −log D(G(z)) — G muốn D chấm fake là real với xác suất cao. Khi D perfect (D(fake)→0), loss này → ∞ (vanishing gradient cho G) — đó là lý thuyết, thực tế D không perfect nên gradient vẫn chảy. <strong>Tự kiểm chứng:</strong> trong <code>train_gan()</code>, so sánh labels của 2 step: step D dùng <code>concat([zeros, ones])</code>, step G dùng toàn <code>ones</code>.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">How</span>Convolution thay MLP thay đổi gì về inductive bias?</summary>
-      <div class="soc-a">MLP (dense) coi 784 pixel là vector rời rạc — mất locality và translation structure. Convolution chia sẻ kernel theo không gian: G học "texture cục bộ" sinh dần 7×7→14×14→28×28; D học edges/textures thật. Strided conv downsampling thay pooling (giữ learnable), transpose conv upsampling thay interpolation. <strong>Tự kiểm chứng:</strong> đếm tham số — conv ít hơn MLP nhiều vì weight sharing; output shape lab cho thấy 7→14→28 mỗi stride=2.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu replay_capacity quá lớn (ví dụ 100000) thì gì xảy ra?</summary>
-      <div class="soc-a">deque maxlen lớn = giữ fake <em>rất cũ</em> — phân phối fake trong buffer lệch khỏi G hiện tại (G đã tiến hóa). D train trên "lịch sử cổ" → gradient cho G sai hướng hơn. Ngược lại capacity=0: D chỉ thấy fake mới nhất → overfit. Trade-off: capacity ≈ vài batch (300 ≈ 9×32) là điểm giữa README khuyến nghị. <strong>Tự kiểm chứng:</strong> kéo slider lab, so sánh "Fake giữ được≈" với batch size 32.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Dense vs DCGAN — đổi lấy gì?</summary>
-      <div class="soc-a">Dense: nhanh hơn, code ngắn, latent 30, dễ debug trên CPU — nhưng quality kém (không spatial bias). DCGAN: quality cao hơn (chuẩn DCGAN), nhiều hơn BN/conv layers, latent 100, cần scale tanh. Sách chọn DCGAN làm main example vì nó minh họa trọn bộ "how to design G/D for images". <strong>Tự kiểm chứng:</strong> chạy 2 mode cùng seed, so grid outputs/17_5_dense_samples.png vs 17_5_dcgan_samples.png.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Failure</span>Mode collapse xảy ra thế nào trong code này?</summary>
-      <div class="soc-a">Khi D quá mạnh: D(fake)→0 nhanh, gradient G biến mất (log(1−D(G(z))) saturated) → G ngừng cải thiện, chỉ lặp vài mẫu "D chưa học kịp". Exercise 8 liệt kê: mode collapse, oscillating losses, sensitivity to lr, unbalance G/D. <strong>Tự kiểm chứng:</strong> grid 25 mẫu — nếu nhiều ô giống hệt nhau → collapse; replay buffer + minibatch discrimination (17.5b có minibatch stddev) là thuốc đối chứng.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết run GAN "tốt" mà không có accuracy?</summary>
-      <div class="soc-a">(1) <strong>Grid 25 mẫu</strong> — diversity + sharpness bằng mắt (docstring khuyến nghị); (2) <strong>history JSON</strong> — d_loss/g_loss trend không divergence, không plateau về 0 đơn điệu vô nghĩa; (3) <strong>seed sweep</strong> — 2-3 seed, mẫu nào cũng "okay" = robust; (4) <strong>FID/IS</strong> nếu cần metric (ngoài scope bài này); (5) đối chứng VAE/DDPM nếu cần likelihood. <strong>Không</strong> claim số điểm trong CHAPTER17_RESULTS vì training chưa chạy ở build env.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ GAN với các bài còn lại của chương 17?</summary>
-      <div class="soc-a">17.1-17.3 (autoencoders): representation learning, bottleneck — GAN bỏ ELBO, thay bằng adversarial. 17.4 (VAE): sample từ posterior với reparameterization — GAN sample z ~ N(0,I) trực tiếp, không encoder. 17.5b: progressive growing + StyleGAN blocks (mapping network, AdaIN — figure trong lab). 17.6 (DDPM): cosine schedule, reverse sampling — Exercise 9 so sánh. 17.7: Exercise 12 = conditional DCGAN trong bài này.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng GAN vào sản phẩm thực tế?</summary>
-      <div class="soc-a">(1) <strong>Data augmentation</strong> — sinh thêm mẫu train khi data hiếm (Exercise 7); (2) <strong>Super-resolution / inpainting</strong> — conditional GAN trên ảnh thật; (3) <strong>Style transfer / image-to-image</strong> — pix2pix lineage; (4) <strong>Privacy</strong> — sinh dữ liệu giả thay dữ liệu thật. <strong>Trong production:</strong> luôn có fallback (data thật vẫn là king), monitor diversity định kỳ, pin seed + version checkpoint <code>.keras</code> như code <code>gen.save(OUTPUTS / ...)</code>.</div>
-      </details>
-    </div>
-
-    <div class="qbox" style="border-left:3px solid var(--c1)">
+    </div><div class="qbox" style="border-left:3px solid var(--c1)">
       <p class="q">
         <strong>Mini project:</strong> trong notebook/terminal —
         (1) chạy <code>--mode dense</code> và <code>--mode dcgan</code> cùng

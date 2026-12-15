@@ -24,6 +24,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python generate_solutions.py
 # mở interactive_lesson_7_1.html trong trình duyệt
+pip install notebook   # requirements.txt không gồm jupyter
 jupyter notebook lesson_7_1_voting_classifiers.ipynb   # hoặc chạy trong VS Code / Colab
 ```
 

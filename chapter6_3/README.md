@@ -11,8 +11,8 @@ dữ liệu nhiễu, và 5 tham số kiểm chế — `max_depth`, `min_samples_
 | --- | --- |
 | `interactive_lesson_6_3.html` | Trang học tương tác 5 khối, lab đổi param + vẽ boundary |
 | `lesson_6_3_regularization.ipynb` | Notebook tái hiện experiment: grid 24 config + CCP + boundary |
-| `generate_solutions.py` | Grid 21 config regularization + hold-out + biểu đồ |
-| `lesson_6_3_solutions.json` | 21 cây nhúng cho demo HTML |
+| `generate_solutions.py` | Grid 24 config regularization + hold-out + biểu đồ |
+| `lesson_6_3_solutions.json` | 24 cây nhúng cho demo HTML |
 | `outputs/lesson_6_3_metrics.csv` | Bảng train/test theo từng config |
 | `outputs/01_overfitting_noisy.png` | Boundary: overfit vs depth=3 vs msl=40 |
 | `outputs/02_regularization_grid.png` | Train/test accuracy theo depth và msl |
@@ -41,7 +41,7 @@ class_sep=0.8, seed=42)`, hold-out 75/25 stratify seed 42.
 | min_samples_leaf=40 | 85.3% | 80.8% | 8 |
 
 - Unrestricted: train 100% / test 80% — **gap 20 điểm** (overfit nặng).
-- **max_leaf_nodes=8 đạt test 88.0% tốt nhất** trong toàn bộ 21 config.
+- **max_leaf_nodes=8 đạt test 88.0% tốt nhất** trong toàn bộ 24 config.
 - `ccp_alpha=0.004177`: train 94.7% / test 84.0% (pruning hữu ích nhưng
   không beat best config trên dataset này).
 

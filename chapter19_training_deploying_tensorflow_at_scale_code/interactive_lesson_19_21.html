@@ -944,7 +944,7 @@ GCS = Google Cloud Storage (kho file trên Google Cloud).</div>
   <ul>
     <li><strong>Hiểu</strong> tại sao batch prediction thay thế việc gọi online endpoint hàng nghìn lần: input là file JSONL trên GCS, output trả về <code>gcs_destination_prefix</code>, chi phí tính theo job thay vì giữ endpoint sống.</li>
     <li><strong>Giải thích được</strong> vai trò từng tham số trong <code>model.batch_predict()</code> — <code>gcs_source</code>, <code>gcs_destination_prefix</code>, <code>instances_format="jsonl"</code>, <code>machine_type</code> mặc định <code>n1-standard-4</code>, <code>sync=True</code> — và cơ chế dry-run vs cờ <code>--execute</code>.</li>
-    <li><strong>Tự chạy/code được</strong>: chạy <code>--help</code>, chạy dry-run in plan ("DRY RUN: no batch prediction job was created."), validate dòng JSONL mẫu <code>{"instances": [[0, 0, 0, 0]]}</code>, và chỉ thêm <code>--execute</code> sau khi review data format lẫn cloud cost.</li>
+    <li><strong>Tự chạy/code được</strong>: chạy <code>--help</code>, chạy dry-run in plan ("DRY RUN: no batch prediction job was created."), validate dòng JSONL mẫu (JSON hợp lệ, có key <code>instances</code>, shape khớp serving signature <code>[None, 28, 28, 1]</code>), và chỉ thêm <code>--execute</code> sau khi review data format lẫn cloud cost.</li>
     <li><strong>Vận dụng vào</strong> bài toán scoring offline: chọn batch hay endpoint (bài 19.20) theo latency, dựng pipeline nightly với output prefix riêng mỗi lần chạy, và đối chiếu 20 prediction đầu với predict local.</li>
   </ul>
 </div>
@@ -1029,7 +1029,42 @@ Downstream (BigQuery/Spark) · giữ resource_name · dọn resource để khỏ
       Tức là: sai format JSONL → job fail; sai shape so với serving signature →
       inference lỗi. Luôn validate trước khi <code>--execute</code>.
     </div>
-  </div>
+  <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao lại cần batch prediction thay vì gọi endpoint nhiều lần?</summary>
+        <div class="soc-a"><strong>Gợi ý</strong>: Nghĩ về chi phí endpoint sống và giới hạn request. <strong>Trả lời</strong>: Endpoint tính phí khi deploy (idle cũng tính) và giới hạn QPS. Batch job chỉ chạy khi submit, scale theo machine-type, output tự động về GCS — phù hợp scoring hàng nghìn/millions record mà không cần real-time.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của file JSONL trong pipeline này là gì?</summary>
+        <div class="soc-a"><strong>Gợi ý</strong>: Nghĩ về streaming — mỗi dòng có tự chứa dữ liệu của nó không? <strong>Trả lời</strong>: JSONL = JSON Lines, mỗi dòng là một JSON object độc lập (một prediction instance). Không cần parse toàn bộ file mới đọc record cuối → stream được, chia shard được, append được. Vertex AI dùng <code>instances_format="jsonl"</code> để đọc theo dòng.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao xác định input JSONL của mình khớp serving signature?</summary>
+        <div class="soc-a"><strong>Gợi ý</strong>: Nhớ bài 19.02 inspect signature; MNIST trong chương này có Rescaling bên trong model. <strong>Trả lời</strong>: Inspect signature (<code>saved_model_cli</code> hoặc <code>02_inspect_savedmodel.py</code>) để biết key tên input và shape; test vài dòng JSONL qua endpoint predict (bài 19.20) trước; trong lab này model MNIST nhận float32 0–255 vì Rescaling nằm trong model — nhưng luôn đối chiếu với model cụ thể của bạn.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu thêm --execute nhưng input file không tồn tại trên GCS thì gì xảy ra?</summary>
+        <div class="soc-a"><strong>Gợi ý</strong>: Nghĩ về lúc nào Vertex AI validate input — trước hay sau khi tạo job? <strong>Trả lời</strong>: Job được submit rồi Vertex AI kiểm tra <code>gcs_source</code>; file thiếu/truy cập sai → job chuyển sang trạng thái fail (FAILED) và bạn xem lỗi trong console/job details. Tiền compute vẫn có thể phát sinh theo thời gian job sống. Đó là lý do dry-run + kiểm tra URI trước khi execute.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Batch prediction vs online endpoint — đánh đổi gì?</summary>
+        <div class="soc-a"><strong>Gợi ý</strong>: So latency, chi phí, độ phức tạp vận hành. <strong>Trả lời</strong>: Batch: rẻ theo job, scale lớn, nhưng không real-time và cần xử lý output từ GCS. Endpoint: trả lời tức thì, tích hợp dễ vào app, nhưng trả tiền endpoint idle và phải lo autoscaling/version. Chọn theo yêu cầu latency của sản phẩm, không theo thói quen kỹ thuật.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Batch job có thể thất bại thế nào?</summary>
+        <div class="soc-a"><strong>Gợi ý</strong>: Liệt kê theo từng tham số của script. <strong>Trả lời</strong>: (1) JSONL hỏng giữa dòng → parse error; (2) instance lệch serving signature → inference error; (3) sai project/model-id → model không tìm thấy; (4) thiếu quyền service account trên GCS → permission denied; (5) region của model khác region job; (6) machine-type không khả dụng trong region; (7) output prefix đã có dữ liệu cũ → khó phân biệt kết quả mới/cũ.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Meta</span>Làm sao biết batch job này đáng tin?</summary>
+        <div class="soc-a"><strong>Gợi ý</strong>: Nghĩ về reproducibility và kiểm chứng output. <strong>Trả lời</strong>: (1) Dry-run plan khớp ý định (đúng model/input/output); (2) So sánh vài prediction từ output JSONL với endpoint predict (bài 19.20) trên cùng instance — phải trùng; (3) Đếm số dòng output ≈ số dòng input; (4) Giữ resource_name của job để audit; (5) Script không tự tạo resource ngoài cờ --execute → hành vi dự đoán được.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Extend</span>Nếu input không phải JSONL mà là CSV hoặc BigQuery thì sao?</summary>
+        <div class="soc-a"><strong>Gợi ý</strong>: Nhìn tham số instances_format trong batch_predict. <strong>Trả lời</strong>: API hỗ trợ nhiều định dạng (csv, bigquery, tfrecord…) — đổi <code>instances_format</code> và <code>gcs_source</code>/bảng tương ứng. Script này cố định "jsonl" vì đó là định dạng phổ biến nhất cho instance JSON. Mở rộng: thêm argparse --instances-format, nhưng giữ dry-run guardrail.</div>
+      </details>
+      <details class="soc"><summary><span class="soc-tier">Real-world</span>Trong production, batch prediction chạy theo lịch như thế nào?</summary>
+        <div class="soc-a"><strong>Gợi ý</strong>: Nghĩ về orchestration — ai gọi script này mỗi đêm? <strong>Trả lời</strong>: Scheduler (Cloud Scheduler → Cloud Run/Function, hoặc Airflow/Dagster) trigger script vào giờ cố định; step trước ghi JSONL vào GCS, step này submit job, step sau validate output và ghi vào warehouse. Retry có giới hạn, alert khi job FAILED, và mọi job được dọn theo policy giữ dữ liệu để kiểm soát chi phí.</div>
+      </details>
+    </div>
+    </div>
 </section>
 
 <section class="band section" id="implementation">
@@ -1176,6 +1211,7 @@ Add --execute only after reviewing the data format and cloud cost.
       <span class="eyebrow">Experiment — Interactive Visualization</span>
     </div>
     <h2>Batch job planner — dựng lệnh, validate JSONL, preview output</h2>
+    <p class="run-label-row" style="margin:6px 0 10px"><span class="run-label" data-run="PRECOMPUTED FROM PYTHON" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #1d4ed8;color:#1d4ed8;background:#e8eefc;margin-right:6px">PRECOMPUTED FROM PYTHON</span></p>
     <p class="intro prose">
       Lab mô phỏng đúng logic của script (không tạo cloud resource). Điền tham số,
       bật/tắt <code>--execute</code>, dán một dòng JSONL mẫu — đọc bảng kết quả để xem
@@ -1232,14 +1268,15 @@ Add --execute only after reviewing the data format and cloud cost.
             <label for="fJsonl">1 dòng JSONL mẫu</label>
             <span class="c-value" id="jsonState">—</span>
           </div>
-          <textarea id="fJsonl" rows="3" style="width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);color:var(--fg);font-family:JetBrains Mono,monospace;font-size:0.8rem;resize:vertical">{"instances": [[0, 0, 0, 0]]}</textarea>
+          <textarea id="fJsonl" rows="3" style="width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);color:var(--fg);font-family:JetBrains Mono,monospace;font-size:0.8rem;resize:vertical">{"instances":[[[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]],[[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0],[0]]]]}</textarea>
 
           <p class="ctrl-note">
             <strong>project / model-id / input-uri / output-uri</strong>: sinh lệnh CLI theo
             tham số của script. <strong>--execute</strong>: tắt = dry-run plan, bật = mô phỏng
             nhánh tạo job thật (cảnh báo chi phí). <strong>JSONL</strong>: validator kiểm tra
-            dòng có parse được và có key <code>instances</code> — shape cuối cùng vẫn phải
-            khớp serving signature của model.
+            dòng có parse được, có key <code>instances</code> và shape mỗi instance là
+            <code>28×28×1</code> khớp serving signature <code>[None, 28, 28, 1]</code> —
+            sai shape sẽ báo "Sai shape" thay vì "Hợp lệ".
           </p>
         </div>
         <div class="readout">
@@ -1439,45 +1476,7 @@ Add --execute only after reviewing the data format and cloud cost.
       <div class="answer" id="a6" hidden>
         <strong>Theo latency và dữ liệu</strong>: real-time (trả lời trong ms, user đang chờ) → endpoint (bài 19.20). Dữ liệu đã nằm trên GCS, không khẩn cấp, volume lớn, cần output JSONL cho pipeline downstream → batch (bài 19.21). Endpoint đang chạy sẵn thì cũng có thể nhận bulk request, nhưng chi phí endpoint idle và limit throughput thường khiến batch rẻ hơn cho việc scoring hàng loạt.
       </div>
-    </div>
-
-    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
-    <p class="intro prose" style="margin-bottom:0">
-      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
-      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
-    </p>
-
-    <div class="socratic">
-      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao lại cần batch prediction thay vì gọi endpoint nhiều lần?</summary>
-        <div class="soc-a"><strong>Gợi ý</strong>: Nghĩ về chi phí endpoint sống và giới hạn request. <strong>Trả lời</strong>: Endpoint tính phí khi deploy (idle cũng tính) và giới hạn QPS. Batch job chỉ chạy khi submit, scale theo machine-type, output tự động về GCS — phù hợp scoring hàng nghìn/millions record mà không cần real-time.</div>
-      </details>
-      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của file JSONL trong pipeline này là gì?</summary>
-        <div class="soc-a"><strong>Gợi ý</strong>: Nghĩ về streaming — mỗi dòng có tự chứa dữ liệu của nó không? <strong>Trả lời</strong>: JSONL = JSON Lines, mỗi dòng là một JSON object độc lập (một prediction instance). Không cần parse toàn bộ file mới đọc record cuối → stream được, chia shard được, append được. Vertex AI dùng <code>instances_format="jsonl"</code> để đọc theo dòng.</div>
-      </details>
-      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao xác định input JSONL của mình khớp serving signature?</summary>
-        <div class="soc-a"><strong>Gợi ý</strong>: Nhớ bài 19.02 inspect signature; MNIST trong chương này có Rescaling bên trong model. <strong>Trả lời</strong>: Inspect signature (<code>saved_model_cli</code> hoặc <code>02_inspect_savedmodel.py</code>) để biết key tên input và shape; test vài dòng JSONL qua endpoint predict (bài 19.20) trước; trong lab này model MNIST nhận float32 0–255 vì Rescaling nằm trong model — nhưng luôn đối chiếu với model cụ thể của bạn.</div>
-      </details>
-      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu thêm --execute nhưng input file không tồn tại trên GCS thì gì xảy ra?</summary>
-        <div class="soc-a"><strong>Gợi ý</strong>: Nghĩ về lúc nào Vertex AI validate input — trước hay sau khi tạo job? <strong>Trả lời</strong>: Job được submit rồi Vertex AI kiểm tra <code>gcs_source</code>; file thiếu/truy cập sai → job chuyển sang trạng thái fail (FAILED) và bạn xem lỗi trong console/job details. Tiền compute vẫn có thể phát sinh theo thời gian job sống. Đó là lý do dry-run + kiểm tra URI trước khi execute.</div>
-      </details>
-      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Batch prediction vs online endpoint — đánh đổi gì?</summary>
-        <div class="soc-a"><strong>Gợi ý</strong>: So latency, chi phí, độ phức tạp vận hành. <strong>Trả lời</strong>: Batch: rẻ theo job, scale lớn, nhưng không real-time và cần xử lý output từ GCS. Endpoint: trả lời tức thì, tích hợp dễ vào app, nhưng trả tiền endpoint idle và phải lo autoscaling/version. Chọn theo yêu cầu latency của sản phẩm, không theo thói quen kỹ thuật.</div>
-      </details>
-      <details class="soc"><summary><span class="soc-tier">Failure</span>Batch job có thể thất bại thế nào?</summary>
-        <div class="soc-a"><strong>Gợi ý</strong>: Liệt kê theo từng tham số của script. <strong>Trả lời</strong>: (1) JSONL hỏng giữa dòng → parse error; (2) instance lệch serving signature → inference error; (3) sai project/model-id → model không tìm thấy; (4) thiếu quyền service account trên GCS → permission denied; (5) region của model khác region job; (6) machine-type không khả dụng trong region; (7) output prefix đã có dữ liệu cũ → khó phân biệt kết quả mới/cũ.</div>
-      </details>
-      <details class="soc"><summary><span class="soc-tier">Meta</span>Làm sao biết batch job này đáng tin?</summary>
-        <div class="soc-a"><strong>Gợi ý</strong>: Nghĩ về reproducibility và kiểm chứng output. <strong>Trả lời</strong>: (1) Dry-run plan khớp ý định (đúng model/input/output); (2) So sánh vài prediction từ output JSONL với endpoint predict (bài 19.20) trên cùng instance — phải trùng; (3) Đếm số dòng output ≈ số dòng input; (4) Giữ resource_name của job để audit; (5) Script không tự tạo resource ngoài cờ --execute → hành vi dự đoán được.</div>
-      </details>
-      <details class="soc"><summary><span class="soc-tier">Extend</span>Nếu input không phải JSONL mà là CSV hoặc BigQuery thì sao?</summary>
-        <div class="soc-a"><strong>Gợi ý</strong>: Nhìn tham số instances_format trong batch_predict. <strong>Trả lời</strong>: API hỗ trợ nhiều định dạng (csv, bigquery, tfrecord…) — đổi <code>instances_format</code> và <code>gcs_source</code>/bảng tương ứng. Script này cố định "jsonl" vì đó là định dạng phổ biến nhất cho instance JSON. Mở rộng: thêm argparse --instances-format, nhưng giữ dry-run guardrail.</div>
-      </details>
-      <details class="soc"><summary><span class="soc-tier">Real-world</span>Trong production, batch prediction chạy theo lịch như thế nào?</summary>
-        <div class="soc-a"><strong>Gợi ý</strong>: Nghĩ về orchestration — ai gọi script này mỗi đêm? <strong>Trả lời</strong>: Scheduler (Cloud Scheduler → Cloud Run/Function, hoặc Airflow/Dagster) trigger script vào giờ cố định; step trước ghi JSONL vào GCS, step này submit job, step sau validate output và ghi vào warehouse. Retry có giới hạn, alert khi job FAILED, và mọi job được dọn theo policy giữ dữ liệu để kiểm soát chi phí.</div>
-      </details>
-    </div>
-
-    <h3 style="margin-top:30px">Mini project</h3>
+    </div><h3 style="margin-top:30px">Mini project</h3>
     <div class="card">
       <h3 style="margin-top:0">Pipeline scoring offline end-to-end</h3>
       <p class="muted" style="font-size:0.9rem">
@@ -1590,11 +1589,30 @@ Add --execute only after reviewing the data format and cloud cost.
     catch (e) { out.reason = 'Không parse được JSON'; return out; }
     if (obj === null || typeof obj !== 'object') { out.reason = 'Không phải object/array JSON'; return out; }
     var hasInstances = Object.prototype.hasOwnProperty.call(obj, 'instances');
+    if (!hasInstances) {
+      out.ok = true;
+      out.status = 'Hợp lệ*';
+      out.reason = 'JSON hợp lệ nhưng thiếu key instances — cần khớp serving signature';
+      return out;
+    }
+    /* shape phải khớp serving signature [None, 28, 28, 1] của model MNIST (lab 01) */
+    var inst = obj.instances;
+    var shapeOk = Array.isArray(inst) && inst.length > 0 && inst.every(function(img){
+      return Array.isArray(img) && img.length === 28 && img.every(function(row){
+        return Array.isArray(row) && row.length === 28 && row.every(function(px){
+          return Array.isArray(px) && px.length === 1 && typeof px[0] === 'number';
+        });
+      });
+    });
+    if (!shapeOk) {
+      out.ok = false;
+      out.status = 'Sai shape';
+      out.reason = 'Có key instances nhưng shape phải là [N, 28, 28, 1] (mỗi instance 28×28×1) — khớp serving signature, nếu không job sẽ FAILED';
+      return out;
+    }
     out.ok = true;
-    out.status = hasInstances ? 'Hợp lệ' : 'Hợp lệ*';
-    out.reason = hasInstances
-      ? 'JSON hợp lệ, có key instances'
-      : 'JSON hợp lệ nhưng thiếu key instances — cần khớp serving signature';
+    out.status = 'Hợp lệ';
+    out.reason = 'JSON hợp lệ, có key instances, shape khớp [None, 28, 28, 1]';
     return out;
   }
 

@@ -9,6 +9,7 @@ def main():
     parser.add_argument('--episodes', type=int, default=500)
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--env-id', default='LunarLander-v3')
+    parser.add_argument('--save', default='outputs/lunarlander_reinforce.keras')
     args = parser.parse_args()
     tf = require_tensorflow(); set_seed(args.seed)
     try:
@@ -51,8 +52,8 @@ def main():
                 print(f'episode={episode+1:4d} mean_return_10={np.mean(recent[-10:]):.1f}')
     finally:
         env.close()
-    policy.save('outputs/lunarlander_reinforce.keras')
-    print('Saved outputs/lunarlander_reinforce.keras')
+    policy.save(args.save)
+    print(f'Saved {args.save}')
 
 
 if __name__ == '__main__':

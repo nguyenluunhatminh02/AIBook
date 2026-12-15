@@ -1,3 +1,6 @@
+<!doctype html>
+<html lang="vi">
+<head>
 <meta charset="utf-8">
 <title>Parallelism Concepts Demo — Data-parallel &amp; Pipeline</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='1' y='3' width='4' height='10' fill='%231f77b4'/><rect x='6' y='6' width='4' height='7' fill='%23ff7f0e'/><rect x='11' y='2' width='4' height='11' fill='%232ca02c'/></svg>">
@@ -875,6 +878,8 @@ table.preds td .good { color: var(--success); font-weight: 600; }
 .v2-diagram{background:var(--surface);border:1px dashed var(--line);border-radius:8px;padding:12px 14px;margin-top:12px;overflow-x:auto;font:12px/1.5 "JetBrains Mono",monospace;color:var(--fg);white-space:pre}
 .v2-mastery label{display:flex;gap:8px;align-items:flex-start;font-size:0.9rem;line-height:1.5;margin:5px 0;cursor:pointer}
 </style>
+</head>
+<body>
 <header class="band topbar">
   <div class="wrap">
     <span class="tag">Bài 19.19</span>
@@ -1018,7 +1023,50 @@ batch 1..6 ─► stage0(3.0) ─► stage1(2.0) ─► stage2(4.0) ─► [9.0 
       (2) <em>thời gian step bị bottleneck ở đâu?</em> (stage/replica chậm nhất, hay link mạng).
       Mô phỏng NumPy trong bài giúp trả lời 2 câu đó trước khi đụng tới cluster thật.
     </div>
-  </div>
+  <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao data-parallel cần đồng bộ gradient ở mỗi step?</summary>
+      <div class="soc-a">Vì mỗi replica chỉ thấy <strong>một shard</strong> — gradient của nó là gradient của <em>phần data đó</em>, không phải của toàn bộ. Nếu không gộp, N replica sẽ hội tụ về N model khác nhau, weight lệch nhau sau mỗi step. Đồng bộ (all-reduce mean) đảm bảo mọi replica bắt đầu step kế tiếp từ <strong>cùng một weight</strong> — đó là "data-parallel" chứ không phải "training N model". <strong>Tự kiểm chứng:</strong> trong Lab A, đổi sang sum và đọc ‖g‖ — magnitude lệch, step sẽ lệch.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của AllReduce là gì?</summary>
+      <div class="soc-a">AllReduce = <strong>reduce</strong> (ghép dữ liệu từ mọi node: ở đây là mean) rồi <strong>scatter</strong> kết quả về lại mọi node. Mọi replica nhận <em>cùng một</em> vector kết quả. Trong bài: 3 vector 4 chiều → <span class="mono">[-0.554, -1.065, 0.586, 0.467]</span> về cả 3 nơi. AllReduce có nhiều thuật toán (ring, tree) — bài này chỉ mô phỏng phần <em>toán học</em> (mean), không mô phỏng phần <em>network</em>.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao tính makespan của pipeline chính xác?</summary>
+      <div class="soc-a">Mô phỏng event-time: mỗi stage giữ <code>free_at[stage]</code> (lúc nào rảnh). Với từng batch, đi stage 0→1→2: <code>start = max(ready, free_at[stage])</code> — batch chờ cả khi nó chưa tới <em>và</em> khi stage còn bận. Makespan = completion time của batch cuối. Bài này: <span class="mono">[9.0, 13.0, 17.0, 21.0, 25.0, 29.0]</span> → 29.0. <strong>Tự kiểm chứng:</strong> đổi Lab B sang (3,3,3) và tự tính 9.0 + 5×3.0 = 24.0 trước khi nhìn bảng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu thêm batch thứ 7 vào pipeline (3,2,4) thì makespan là bao nhiêu?</summary>
+      <div class="soc-a">Sau fill, mỗi batch cách nhau đúng <strong>max(stage_times) = 4.0</strong>. Batch 7 hoàn thành lúc 29.0 + 4.0 = <strong>33.0</strong>. Công thức tổng quát: <code>makespan = sum(stage_times) + (batches − 1) × max(stage_times)</code> = 9.0 + 6×4.0 = 33.0. <strong>Trade-off:</strong> thêm batch làm utilization tốt hơn (ít bubble hơn tính theo tỉ lệ) nhưng thời gian tuyệt đối tăng — throughput steady-state không đổi.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Data-parallel vs pipeline-parallel — đổi lấy gì?</summary>
+      <div class="soc-a"><strong>Data-parallel</strong>: đơn giản, scale tốt, nhưng phải sync gradient mỗi step (communication) và global batch tăng theo N. <strong>Pipeline-parallel</strong>: mỗi device chỉ giữ 1 stage → giảm memory, nhưng có <strong>bubble</strong> lúc fill/drain và schedule phức tạp (1F1B, PipeDream...). Thực tế: dùng kết hợp. Chọn theo bottleneck của bạn — nếu GPU memory thiếu → pipeline; nếu communication mạng chậm → cân nhắc số replica.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Pipeline có thể hỏng thế nào?</summary>
+      <div class="soc-a">(1) <strong>Bottleneck một stage</strong> — stage 4.0 chặn cả dây, các stage khác idle (bài này: 2 stage chờ); (2) <strong>Stage không cân bằng</strong> — thêm compute vào stage nhanh chỉ lợi mỗi phần fill, muốn tăng tốc thật phải cắt stage chậm; (3) <strong>Bubble lớn</strong> — số batch quá nhỏ so với số stage, fill/drain chiếm phần lớn thời gian; (4) <strong>Không có backpressure</strong> — stage trước sản xuất quá nhanh làm tràn buffer; (5) <strong>Ostrich algorithm</strong> — tối ưu stage không phải bottleneck (Lab B: chỉnh stage 2.0 chỉ giảm makespan mỗi phần fill, không đổi throughput steady-state).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao tin mô phỏng NumPy phản ánh hệ thống thật?</summary>
+      <div class="soc-a">(1) <strong>Khớp output</strong> — chạy <code>19_parallelism_concepts_demo.py</code> và so từng số với trang này (29.0, mean [-0.554...]); (2) <strong>Đối chiếu TF thật</strong> — lab 11 chạy <code>MirroredStrategy</code> và so số step/time với baseline; (3) <strong>Đơn vị hóa</strong> — mô phỏng dùng "giây" giả định nhưng <em>tỉ lệ</em> (max vs sum) là đúng toán, bất chấp đơn vị; (4) <strong>Biết giới hạn</strong> — mô phỏng không có network latency, không có autograd — README nói rõ "conceptual simulator".</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ với các bài còn lại của chương 19?</summary>
+      <div class="soc-a"><strong>19.10</strong> (GPU benchmark) cho số liệu hiệu năng thật để so với intuition từ mô phỏng; <strong>19.11</strong> (<code>MirroredStrategy</code> vs <code>CentralStorageStrategy</code>) — Mirrored = data-parallel với gradient được đồng bộ (ý tưởng mean trong bài này), CentralStorage gom biến về 1 device; <strong>19.12</strong> (<code>MultiWorkerMirrored</code> + <code>TF_CONFIG</code>) — cùng mean nhưng qua mạng; <strong>19.13</strong> (TPU) — data-parallel ở quy mô chip; <strong>19.01–19.09</strong> (export, Serving, TFLite) là nửa "deploy" của chương — bài này nằm ở nửa "train at scale". README mục 6 chính là chỗ chạy lab này.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng hai khái niệm vào dự án thật?</summary>
+      <div class="soc-a">(1) <strong>Chọn strategy</strong>: 1 máy nhiều GPU → <code>MirroredStrategy</code>; nhiều máy → <code>MultiWorkerMirroredStrategy</code> với <code>TF_CONFIG</code> chuẩn; (2) <strong>Đo bottleneck trước</strong> — chạy benchmark (lab 10), đừng mua GPU theo cảm tính; (3) <strong>Cân bằng data pipeline</strong> — nếu <code>tf.data</code> preprocess chậm hơn train thì GPU chờ giống bubble pipeline; (4) <strong>Khi scale N</strong>: global batch = local × N, re-tune learning rate; (5) <strong>Giới hạn</strong>: mô phỏng này không thay được benchmark — dùng nó để <em>đặt câu hỏi đúng</em>, rồi đo thực tế. <strong>Sanity check:</strong> nếu không giải thích được vì sao makespan 29.0, bạn chưa sẵn sàng đọc code distributed thật.</div>
+      </details>
+    </div>
+    </div>
 </section>
 
 <section class="band section" id="implementation">
@@ -1045,10 +1093,10 @@ python scripts/19_parallelism_concepts_demo.py</pre>
 
     <ul class="files">
       <li><code>interactive_lesson_19_19.html</code><span>Trang bạn đang đọc — lab gradient averaging + pipeline timing</span></li>
-      <li><code>scripts/19_parallelism_concepts_demo.py</code><span>Script mô phỏng 2 khái niệm (40 dòng, NumPy thuần)</span></li>
+      <li><code>scripts/19_parallelism_concepts_demo.py</code><span>Script mô phỏng 2 khái niệm (39 dòng, NumPy thuần)</span></li>
       <li><code>requirements.txt</code><span><code>numpy&gt;=1.24</code> — phần duy nhất lab này dùng</span></li>
       <li><code>README.md</code><span>Mục 6 — GPU và distributed training, dòng lệnh chạy lab 19</span></li>
-      <li><code>lab_index.json</code><span>Mục <code>id: "19"</code> — "NumPy mô phỏng gradient averaging và pipeline stages"</span></li>
+      <li><code>lab_index.json</code><span>Mục <code>id: "19"</code> — "Data parallelism and pipeline-parallelism simulation"</span></li>
       <li><code>outputs/</code><span>Thư mục trống — lab này không sinh file, chỉ in ra console</span></li>
     </ul>
 
@@ -1117,6 +1165,7 @@ Steady-state throughput is constrained by the slowest stage.</pre>
       <span class="eyebrow">Experiment — Interactive Visualization</span>
     </div>
     <h2>Lab mô phỏng — tự tay gộp gradient &amp; tự tay chạy pipeline</h2>
+    <p class="run-label-row" style="margin:6px 0 10px"><span class="run-label" data-run="precomputed-from-python" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #1d4ed8;color:#1d4ed8;background:#e8eefc;margin-right:6px">PRECOMPUTED FROM PYTHON</span><span class="run-label" data-run="live-in-browser" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #0a7d33;color:#0a7d33;background:#e6f6ec;margin-right:6px">LIVE IN BROWSER</span></p>
     <p class="intro prose">
       Lab A cho bạn đổi <strong>số replica</strong> và <strong>cách gộp</strong>
       (mean vs sum) để thấy vì sao phải averaging. Lab B cho bạn kéo
@@ -1235,7 +1284,7 @@ Steady-state throughput is constrained by the slowest stage.</pre>
             <dt>Makespan</dt><dd class="good" id="valMakespan">—</dd>
             <dt>Throughput steady-state</dt><dd id="valThroughput">—</dd>
             <dt>Bottleneck</dt><dd id="valBottleneck">—</dd>
-            <dt>Bubble (stage rảnh)</dt><dd id="valBubble">—</dd>
+            <dt>Bubble — tổng idle của 3 stage trong makespan</dt><dd id="valBubble">—</dd>
           </dl>
           <p class="desc" id="pipeInterpret">—</p>
         </div>
@@ -1262,7 +1311,7 @@ Steady-state throughput is constrained by the slowest stage.</pre>
         <tbody>
           <tr><td class="mono">(3.0, 2.0, 4.0)</td><td class="num">6</td><td class="num good">29.0</td><td class="num">—</td><td class="muted">Mặc định script — bottleneck ở stage 2 (4.0)</td></tr>
           <tr><td class="mono">(3.0, 3.0, 3.0)</td><td class="num">6</td><td class="num good">24.0</td><td class="num good">−5.0</td><td class="muted">Cân bằng 3 stage — nhanh nhất cho tổng 9.0</td></tr>
-          <tr><td class="mono">(5.0, 1.0, 2.0)</td><td class="num">6</td><td class="num">33.0</td><td class="num">+4.0</td><td class="muted">Bottleneck đầu tiên — fill lâu nhất</td></tr>
+          <tr><td class="mono">(5.0, 1.0, 2.0)</td><td class="num">6</td><td class="num">33.0</td><td class="num">+4.0</td><td class="muted">Bottleneck đầu tiên — stage 0 nặng nhất (5.0), không phải fill lâu nhất (fill chỉ 8.0)</td></tr>
           <tr><td class="mono">(2.0, 4.0, 1.0)</td><td class="num">6</td><td class="num">27.0</td><td class="num good">−2.0</td><td class="muted">Bottleneck giữa — sum stage = 7.0 (nhỏ nhất)</td></tr>
         </tbody>
       </table>
@@ -1398,7 +1447,7 @@ Steady-state throughput is constrained by the slowest stage.</pre>
         <strong>Mean bằng chính gradient đó.</strong> Trung bình của N số giống hệt nhau chính là số đó.
         Hệ quả: thêm replica không thay đổi kết quả training, chỉ tốn thêm compute + communication.
         Đây là lý do data-parallel <em>phải</em> chia data (shard) — nếu shard trùng nhau thì redundancy vô nghĩa.
-        Xem Lab A case "identical gradients" trong phần Socratic bên dưới.
+        Tự kiểm chứng: trung bình của N số giống hệt nhau vẫn là chính số đó — mở Lab A, đổi N giữa 2/3/4 rồi so ‖g‖: giá trị thay đổi vì mỗi replica lấy mẫu khác nhau, không phải vì chúng trùng nhau.
       </div>
     </div>
 
@@ -1424,53 +1473,7 @@ Steady-state throughput is constrained by the slowest stage.</pre>
         Mô phỏng cho <em>intuition</em> (mean = gộp, bottleneck = stage chậm nhất); strategy cho <em>hiệu năng thật</em>.
         README khẳng định lab 19 là "mô phỏng ý tưởng, không tuyên bố triển khai đầy đủ" PipeDream/Pathways.
       </div>
-    </div>
-
-    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
-    <p class="intro prose" style="margin-bottom:0">
-      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
-      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
-    </p>
-
-    <div class="socratic">
-      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao data-parallel cần đồng bộ gradient ở mỗi step?</summary>
-      <div class="soc-a">Vì mỗi replica chỉ thấy <strong>một shard</strong> — gradient của nó là gradient của <em>phần data đó</em>, không phải của toàn bộ. Nếu không gộp, N replica sẽ hội tụ về N model khác nhau, weight lệch nhau sau mỗi step. Đồng bộ (all-reduce mean) đảm bảo mọi replica bắt đầu step kế tiếp từ <strong>cùng một weight</strong> — đó là "data-parallel" chứ không phải "training N model". <strong>Tự kiểm chứng:</strong> trong Lab A, đổi sang sum và đọc ‖g‖ — magnitude lệch, step sẽ lệch.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của AllReduce là gì?</summary>
-      <div class="soc-a">AllReduce = <strong>reduce</strong> (ghép dữ liệu từ mọi node: ở đây là mean) rồi <strong>scatter</strong> kết quả về lại mọi node. Mọi replica nhận <em>cùng một</em> vector kết quả. Trong bài: 3 vector 4 chiều → <span class="mono">[-0.554, -1.065, 0.586, 0.467]</span> về cả 3 nơi. AllReduce có nhiều thuật toán (ring, tree) — bài này chỉ mô phỏng phần <em>toán học</em> (mean), không mô phỏng phần <em>network</em>.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao tính makespan của pipeline chính xác?</summary>
-      <div class="soc-a">Mô phỏng event-time: mỗi stage giữ <code>free_at[stage]</code> (lúc nào rảnh). Với từng batch, đi stage 0→1→2: <code>start = max(ready, free_at[stage])</code> — batch chờ cả khi nó chưa tới <em>và</em> khi stage còn bận. Makespan = completion time của batch cuối. Bài này: <span class="mono">[9.0, 13.0, 17.0, 21.0, 25.0, 29.0]</span> → 29.0. <strong>Tự kiểm chứng:</strong> đổi Lab B sang (3,3,3) và tự tính 9.0 + 5×3.0 = 24.0 trước khi nhìn bảng.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu thêm batch thứ 7 vào pipeline (3,2,4) thì makespan là bao nhiêu?</summary>
-      <div class="soc-a">Sau fill, mỗi batch cách nhau đúng <strong>max(stage_times) = 4.0</strong>. Batch 7 hoàn thành lúc 29.0 + 4.0 = <strong>33.0</strong>. Công thức tổng quát: <code>makespan = sum(stage_times) + (batches − 1) × max(stage_times)</code> = 9.0 + 6×4.0 = 33.0. <strong>Trade-off:</strong> thêm batch làm utilization tốt hơn (ít bubble hơn tính theo tỉ lệ) nhưng thời gian tuyệt đối tăng — throughput steady-state không đổi.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Data-parallel vs pipeline-parallel — đổi lấy gì?</summary>
-      <div class="soc-a"><strong>Data-parallel</strong>: đơn giản, scale tốt, nhưng phải sync gradient mỗi step (communication) và global batch tăng theo N. <strong>Pipeline-parallel</strong>: mỗi device chỉ giữ 1 stage → giảm memory, nhưng có <strong>bubble</strong> lúc fill/drain và schedule phức tạp (1F1B, PipeDream...). Thực tế: dùng kết hợp. Chọn theo bottleneck của bạn — nếu GPU memory thiếu → pipeline; nếu communication mạng chậm → cân nhắc số replica.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Failure</span>Pipeline có thể hỏng thế nào?</summary>
-      <div class="soc-a">(1) <strong>Bottleneck một stage</strong> — stage 4.0 chặn cả dây, các stage khác idle (bài này: 2 stage chờ); (2) <strong>Stage không cân bằng</strong> — thêm compute vào stage nhanh chỉ lợi mỗi phần fill, muốn tăng tốc thật phải cắt stage chậm; (3) <strong>Bubble lớn</strong> — số batch quá nhỏ so với số stage, fill/drain chiếm phần lớn thời gian; (4) <strong>Không có backpressure</strong> — stage trước sản xuất quá nhanh làm tràn buffer; (5) <strong>Ostrich algorithm</strong> — tối ưu stage không phải bottleneck (Lab B: chỉnh stage 2.0 chỉ giảm makespan mỗi phần fill, không đổi throughput steady-state).</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao tin mô phỏng NumPy phản ánh hệ thống thật?</summary>
-      <div class="soc-a">(1) <strong>Khớp output</strong> — chạy <code>19_parallelism_concepts_demo.py</code> và so từng số với trang này (29.0, mean [-0.554...]); (2) <strong>Đối chiếu TF thật</strong> — lab 11 chạy <code>MirroredStrategy</code> và so số step/time với baseline; (3) <strong>Đơn vị hóa</strong> — mô phỏng dùng "giây" giả định nhưng <em>tỉ lệ</em> (max vs sum) là đúng toán, bất chấp đơn vị; (4) <strong>Biết giới hạn</strong> — mô phỏng không có network latency, không có autograd — README nói rõ "conceptual simulator".</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ với các bài còn lại của chương 19?</summary>
-      <div class="soc-a"><strong>19.10</strong> (GPU benchmark) cho số liệu hiệu năng thật để so với intuition từ mô phỏng; <strong>19.11</strong> (<code>MirroredStrategy</code> vs <code>CentralStorageStrategy</code>) — Mirrored = data-parallel với gradient được đồng bộ (ý tưởng mean trong bài này), CentralStorage gom biến về 1 device; <strong>19.12</strong> (<code>MultiWorkerMirrored</code> + <code>TF_CONFIG</code>) — cùng mean nhưng qua mạng; <strong>19.13</strong> (TPU) — data-parallel ở quy mô chip; <strong>19.00–19.09</strong> (export, Serving, TFLite) là nửa "deploy" của chương — bài này nằm ở nửa "train at scale". README mục 6 chính là chỗ chạy lab này.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng hai khái niệm vào dự án thật?</summary>
-      <div class="soc-a">(1) <strong>Chọn strategy</strong>: 1 máy nhiều GPU → <code>MirroredStrategy</code>; nhiều máy → <code>MultiWorkerMirroredStrategy</code> với <code>TF_CONFIG</code> chuẩn; (2) <strong>Đo bottleneck trước</strong> — chạy benchmark (lab 10), đừng mua GPU theo cảm tính; (3) <strong>Cân bằng data pipeline</strong> — nếu <code>tf.data</code> preprocess chậm hơn train thì GPU chờ giống bubble pipeline; (4) <strong>Khi scale N</strong>: global batch = local × N, re-tune learning rate; (5) <strong>Giới hạn</strong>: mô phỏng này không thay được benchmark — dùng nó để <em>đặt câu hỏi đúng</em>, rồi đo thực tế. <strong>Sanity check:</strong> nếu không giải thích được vì sao makespan 29.0, bạn chưa sẵn sàng đọc code distributed thật.</div>
-      </details>
-    </div>
-
-    <div class="qbox" style="border-left:3px solid var(--c1)">
+    </div><div class="qbox" style="border-left:3px solid var(--c1)">
       <p class="q">
         <strong>Mini project:</strong> dùng chính
         <code>19_parallelism_concepts_demo.py</code> làm nền —
@@ -1531,6 +1534,7 @@ Steady-state throughput is constrained by the slowest stage.</pre>
       <div><dt>pipeline stage</dt><dd>Một khâu riêng biệt trong chuỗi xử lý (mỗi stage 1 device/task). Bài này có 3 stage với duration (3.0, 2.0, 4.0).</dd></div>
       <div><dt>makespan</dt><dd>Thời điểm <em>batch cuối</em> hoàn thành toàn bộ pipeline — tổng thời gian end-to-end. Mặc định script: <strong>29.0</strong>.</dd></div>
       <div><dt>bottleneck</dt><dd>Stage chậm nhất — throughput steady-state = 1/max(stage_times). Tối ưu stage khác chỉ giảm makespan theo phần fill, không đổi throughput steady-state.</dd></div>
+      <div><dt>bubble</dt><dd>Thời gian một stage rảnh (idle) bên trong makespan. Tổng bubble = makespan × số stage − sum(stage) × số batch. Mặc định script: 29.0 × 3 − 9.0 × 6 = <strong>33.0</strong> đơn vị.</dd></div>
     </dl>
   </div>
 </section>
@@ -1771,7 +1775,10 @@ function drawPipe() {
   const maxSt = Math.max(...st);
   const sumSt = st.reduce((a, b) => a + b, 0);
   const bottleneckIdx = st.indexOf(maxSt);
-  const bubble = st.reduce((a, d) => a + (maxSt - d), 0) * batches;
+  /* Bubble = tổng thời gian rảnh của mọi stage bên trong makespan:
+     capacity = makespan × số stage; busy = sum(stage) × batches */
+  const busy = sumSt * batches;
+  const bubble = r.makespan * st.length - busy;
 
   $("valMakespan").textContent = fmt(r.makespan, 1);
   $("valThroughput").textContent = fmt(1 / maxSt, 3) + " batch/giây";
@@ -1946,3 +1953,5 @@ try {
 document.querySelectorAll("#tasklist input[type=checkbox]").forEach(b => b.addEventListener("change", updateProgress));
 updateProgress();
 </script>
+</body>
+</html>

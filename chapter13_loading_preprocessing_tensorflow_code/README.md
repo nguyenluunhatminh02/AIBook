@@ -28,14 +28,14 @@ Bộ lab thực hành Python độc lập, bám theo các chủ đề trong Chap
 Khuyến nghị dùng Python 3.10–3.12 và virtual environment. TensorFlow cần cài đúng phiên bản tương thích với Python và phần cứng của máy.
 
 ```bash
-cd chapter13_loading_preprocessing_tensorflow
+cd chapter13_loading_preprocessing_tensorflow_code
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-Nếu chỉ muốn chạy các lab cơ bản, cần `tensorflow` và `numpy`. Hai lab dùng TFDS/TF Hub cần cài thêm package tương ứng (đã có trong `requirements.txt`).
+Nếu chỉ muốn chạy các lab cơ bản, cần `tensorflow` và `numpy`. Ba lab dùng TFDS/TF Hub (lab 10, 12 dùng TFDS; lab 13 dùng TF Hub) cần cài thêm package tương ứng (đã có trong `requirements.txt`).
 
 ## 2. Chạy từng lab
 

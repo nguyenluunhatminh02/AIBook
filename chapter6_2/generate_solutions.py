@@ -132,7 +132,9 @@ def main() -> None:
     print("=== DATASET ===")
     print("Shape:", X.shape, "classes:", np.bincount(y).tolist())
     root_gini = 1.0 - 3 * (1 / 3) ** 2
-    print(f"Root gini = {root_gini:.6f}, root entropy = {-np.sum((1/3)*np.log2(1/3)):.6f}")
+    # entropy over 3 classes: -sum_k p_k*log2(p_k) = -3*(1/3)*log2(1/3) = 1.584963
+    root_entropy = float(-3 * (1 / 3) * np.log2(1 / 3))
+    print(f"Root gini = {root_gini:.6f}, root entropy = {root_entropy:.6f}")
 
     # ── 1. Root split candidates: all 4 features × all thresholds ──
     all_candidates = []

@@ -66,9 +66,14 @@ python 04_linear_model_forecasting.py
 python 05_simple_rnn_forecasting.py
 python 06_deep_and_multivariate_rnn.py
 python 07_multi_step_forecasting.py
+python 08_rnn_gradient_stability_dropout.py
 python 09_custom_layer_normalized_rnn_cell.py
 python 10_lstm_and_gru_comparison.py
+python 11_conv1d_gru_hybrid.py
+python 12_conv1d_only_sequence_forecasting.py
 python 13_wavenet_causal_dilated_cnn.py
+python 14_mc_dropout_forecast_intervals.py
+python 15_seq2seq_next_step_dataset.py
 ```
 
 Một số model training được giới hạn epoch thấp để demo nhanh. Tăng `epochs`, thay đổi `batch_size`, `seq_length`, số units hoặc learning rate để thí nghiệm thêm.

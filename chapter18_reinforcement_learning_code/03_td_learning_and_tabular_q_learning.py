@@ -42,9 +42,14 @@ def q_learning(n_steps=20_000, gamma=0.90, alpha0=0.05, decay=0.0005, epsilon=0.
 
 
 def td_state_value(n_steps=20_000, gamma=0.90, alpha=0.05, seed=42):
-    """A simple on-policy TD(0) estimate under a fixed, valid policy."""
+    """A simple on-policy TD(0) estimate under a fixed, valid policy.
+
+    Policy [0, 2, 1] keeps the chain moving (0 -> 1 -> 2 -> 0). Policy
+    [0, 0, 1] would be a trap: action 0 at state 1 stays in state 1 forever
+    with reward 0, so TD visits collapse onto that absorbing state.
+    """
     rng = np.random.default_rng(seed)
-    policy = [0, 0, 1]
+    policy = [0, 2, 1]
     values = np.zeros(3, dtype=float)
     state = 0
     for _ in range(n_steps):
@@ -59,7 +64,7 @@ def main():
     q, policy = q_learning()
     print('Learned Q-values:\n', np.round(q, 3))
     print('Learned greedy policy:', policy)
-    print('TD(0) value estimates for fixed policy [0, 0, 1]:', np.round(td_state_value(), 3))
+    print('TD(0) value estimates for fixed policy [0, 2, 1]:', np.round(td_state_value(), 3))
 
 
 if __name__ == '__main__':

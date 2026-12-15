@@ -51,8 +51,8 @@ class MyLayerNorm(tf.keras.layers.Layer):
 
     def call(self, inputs):
         mean, variance = tf.nn.moments(inputs, axes=[-1], keepdims=True)
-        stddev = tf.sqrt(variance)
-        return self.alpha * (inputs - mean) / (stddev + self.epsilon) + self.beta
+        normalized = (inputs - mean) / tf.sqrt(variance + self.epsilon)
+        return self.alpha * normalized + self.beta
 
     def get_config(self):
         return {**super().get_config(), "epsilon": self.epsilon}

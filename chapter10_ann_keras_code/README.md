@@ -27,7 +27,7 @@ Các script có `--help` sẽ hiển thị tùy chọn command-line. Những scr
 Nên chạy trong virtual environment riêng.
 
 ```bash
-cd chapter10_ann_keras
+cd chapter10_ann_keras_code
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip

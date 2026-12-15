@@ -1,8 +1,12 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
 <meta charset="utf-8">
 <title>MultiWorkerMirroredStrategy</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='5' cy='5' r='2' fill='%231f77b4'/><circle cx='11' cy='6' r='2' fill='%23ff7f0e'/><circle cx='5' cy='11' r='2' fill='%232ca02c'/></svg>">
 <meta name="claude:search" content="Trang tương tác Lesson 19.12 về MultiWorkerMirroredStrategy và TF_CONFIG cho distributed cluster: worker entry point, all-reduce đồng bộ gradient xuyên máy, chief vs worker khi save SavedModel, global_batch_size = 128 × num_replicas_in_sync, TFConfigClusterResolver, bài training và deploy TensorFlow at scale chương 19. Hay còn gọi là bài đa worker training, bài TF_CONFIG, lesson 19.12.">
 <meta name="claude:viewport-fit-sides" content="cover">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
 <style>
 /* ── Design plan ─────────────────────────────────────────────
@@ -946,13 +950,15 @@ table.preds tr.active td { background: rgba(31, 119, 180, 0.08); }
 
 /* ── Protocol V2 additions ── */
 .v2-box{border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-top:14px;background:var(--surface-2)}
-.v2-box h4{margin:0 0 8px;font-size:0.95rem;color:var(--c1-ink)}
+.v2-box h3,.v2-box h4{margin:0 0 8px;font-size:0.95rem;color:var(--c1-ink)}
 .v2-box ul,.v2-box ol{margin:6px 0;padding-left:20px}
 .v2-box li{font-size:0.92rem;line-height:1.65;margin-bottom:4px}
 .v2-lvl{display:block;font-weight:600;color:var(--c0);font-size:0.9rem;margin-top:8px}
 .v2-diagram{background:var(--surface);border:1px dashed var(--line);border-radius:8px;padding:12px 14px;margin-top:12px;overflow-x:auto;font:12px/1.5 "JetBrains Mono",monospace;color:var(--fg);white-space:pre}
 .v2-mastery label{display:flex;gap:8px;align-items:flex-start;font-size:0.9rem;line-height:1.5;margin:5px 0;cursor:pointer}
 </style>
+</head>
+<body>
 <header class="band topbar">
   <div class="wrap">
     <span class="tag">Bài 19.12</span>
@@ -1014,7 +1020,7 @@ strategy = cách TensorFlow phân phối công việc training.</div>
     </div>
 
     <div class="v2-box v2-goals">
-<h4>🎓 Mục tiêu bài học (§16.2)</h4>
+<h3>🎓 Mục tiêu bài học (§16.2)</h3>
 <ul>
 <li><strong>Hiểu</strong> vì sao MultiWorkerMirroredStrategy cần <code>TF_CONFIG</code>, cơ chế all-reduce đồng bộ gradient giữa các worker, và cách <code>num_replicas_in_sync</code> quyết định <code>global_batch_size = 128 × replicas</code>.</li>
 <li><strong>Giải thích được</strong> vai trò chief vs worker khi save: mọi worker gọi <code>tf.saved_model.save</code> để collective ops khớp, nhưng chỉ chief (hoặc worker index 0) giữ <code>artifacts/multiworker_model</code>.</li>
@@ -1023,13 +1029,13 @@ strategy = cách TensorFlow phân phối công việc training.</div>
 </ul>
 </div>
 <div class="v2-box v2-levels">
-<h4>🧠 Ba cấp độ hiểu (§1.2)</h4>
+<h3>🧠 Ba cấp độ hiểu (§1.2)</h3>
 <span class="v2-lvl">Level 1 — ELI5:</span> Giống một đội chạy bộ trên nhiều đường cùng lúc — mỗi người mang một phần bài tập về, cả nhóm gặp nhau chốt con số cuối cùng cho giống nhau. Đó là all-reduce: mọi worker train shard dữ liệu riêng rồi "họp" gradient trước khi cập nhật trọng số.
 <span class="v2-lvl">Level 2 — Kỹ thuật:</span> <code>MultiWorkerMirroredStrategy</code> là data parallelism xuyên máy: mỗi tiến trình nhận <code>TF_CONFIG</code> (JSON gồm <code>cluster</code> danh sách <code>host:port</code> + <code>task</code> type/index), <code>TFConfigClusterResolver</code> dò identity, strategy tạo collective all-reduce <code>g_global = (1/N)·Σ g_i</code>; model phải tạo trong <code>strategy.scope()</code> để variable thuộc strategy; <code>global_batch_size = 128 * num_replicas_in_sync</code>.
 <span class="v2-lvl">Level 3 — Engineering:</span> Đánh đổi khi scale: overhead all-reduce tăng theo số node và băng thông gRPC; global batch phình (8 worker → 1024) nên learning rate cần cân nhắc lại; straggler kéo cả step; nhiều node = nhiều điểm hỏng — phải benchmark thật trước khi kết luận "nhiều worker luôn nhanh hơn".
 </div>
 <div class="v2-box v2-math">
-<h4>🔢 Ví dụ số nhỏ — Math Intuition (§4)</h4>
+<h3>🔢 Ví dụ số nhỏ — Math Intuition (§4)</h3>
 <ul>
 <li><strong>Bước 1 — số replica:</strong> cluster 2 worker × 1 GPU/worker → <code>num_replicas_in_sync = 2</code> (đúng như trong biến môi trường của script).</li>
 <li><strong>Bước 2 — batch toàn cục 2 worker:</strong> mỗi replica giữ <code>BASE_BATCH = 128</code> mẫu → <code>global_batch_size = 128 × 2 = 256</code> — khớp dòng "2 → 256" trong Bảng 1 của bài.</li>
@@ -1087,7 +1093,50 @@ strategy.scope()  ──►  build model  ──►  fit(epochs=3, batch=128×N)
       truy cập được nhau). Cluster sai / firewall chặn cổng → strategy treo ở
       collective ops.
     </div>
-  </div>
+  <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao cần MultiWorkerMirroredStrategy thay vì tự viết code gộp gradient?</summary>
+      <div class="soc-a">Code tự viết phải tự lo: partition data, gửi/nhận gradient, đồng bộ trọng số, retry khi node chết — dễ sai và khó maintain. Strategy của TensorFlow chuẩn hóa bằng <strong>collective ops</strong> (all-reduce) đã kiểm chứng, cộng thêm <code>TFConfigClusterResolver</code> tự dò cluster từ <code>TF_CONFIG</code>. <strong>Tự kiểm chứng:</strong> đọc <code>model.fit</code> dưới strategy — mỗi step đều có một vòng all-reduce trước khi optimizer cập nhật weight.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của TF_CONFIG là gì?</summary>
+      <div class="soc-a">Một JSON 2 phần: <strong>cluster</strong> (danh sách <code>host:port</code> của mọi task — "cụm có những ai") và <strong>task</strong> (type + index — "tôi là ai"). TensorFlow không tự khám phá peer: nó đọc đúng cấu trúc này. Cluster spec phải giống nhau trên mọi worker (cùng thứ tự host), chỉ <code>task.index</code> được khác. Sai một dấu phẩy → parse lỗi hoặc dò sai peer.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify cluster đã kết nối đúng?</summary>
+      <div class="soc-a">(1) In <code>Starting task: {type} # {id}</code> trên mỗi worker — index phải khác nhau, type khớp cluster spec; (2) <code>strategy.num_replicas_in_sync</code> phải bằng số worker (2 worker → 2); (3) cả hai worker cùng in <code>Worker finished.</code> — nếu một cái treo trước khi in, collective không khớp (sai scope, sai số tiến trình, hoặc save không đồng bộ); (4) chỉ <code>artifacts/multiworker_model</code> của chief còn lại, không có thư mục rác.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu 2 shell cùng set index=0 thì sao?</summary>
+      <div class="soc-a">Cùng <code>task.index</code> → xung đột identity trong cluster: TensorFlow báo task đã tồn tại, hoặc 2 tiến trình giành cùng role → treo/timeout ở lúc dò cluster. Đây là lỗi config phổ biến nhất. <strong>Cách tránh:</strong> mỗi shell set index khác nhau; script có thể in <code>TF_CONFIG task</code> đầu tiên để đối chiếu nhanh.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Scale worker nhiều hơn — được và mất gì?</summary>
+      <div class="soc-a"><strong>Được:</strong> wall-clock mỗi epoch giảm gần tuyến tính khi data shard đều (8 worker xử lý 8 shard song song). <strong>Mất:</strong> (1) overhead all-reduce tăng theo số node và băng thông mạng; (2) global batch phình theo (128×N) → cần chỉnh learning rate; (3) node chậm nhất (straggler) kéo cả step; (4) nhiều node = nhiều điểm hỏng. Benchmark thật (giống lab 10) trước khi kết luận "nhiều worker luôn nhanh hơn".</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Multi-worker có thể hỏng thế nào?</summary>
+      <div class="soc-a">(1) <strong>Thiếu/sai TF_CONFIG</strong> → SystemExit hoặc parse lỗi; (2) <strong>Firewall chặn port</strong> → treo ở collective, không stacktrace rõ; (3) <strong>Model ngoài strategy.scope()</strong> → trọng số lệch giữa worker, không báo lỗi; (4) <strong>TF version / code lệch giữa node</strong> → lỗi serialize hoặc kết quả sai; (5) <strong>Save không đồng bộ</strong> (chỉ 1 worker gọi save) → deadlock; (6) <strong>Worker chết giữa chừng</strong> → strategy chờ peer vĩnh viễn (cần health-check/timeout ở tầng hạ tầng).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết model train đa worker "đúng"?</summary>
+      <div class="soc-a">(1) <strong>Cùng seed + cùng data shard logic</strong> → kết quả tái lập được giữa các lần chạy; (2) so <code>val_loss/val_accuracy</code> sau 3 epochs với baseline single-node (lab 01, cùng sample_size=12000, cùng epochs=3) — khác biệt phải giải thích được (batch lớn hơn); (3) load <code>artifacts/multiworker_model</code> bằng <code>saved_model_cli</code> hoặc lab 02/03 — signature <code>serving_default</code> còn nguyên; (4) mọi worker in <code>Worker finished.</code> — không worker nào treo.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ bài này với các lab còn lại của chương 19?</summary>
+      <div class="soc-a"><strong>19.10</strong> GPU benchmark — đo nền tảng trước khi scale. <strong>19.11</strong> Mirrored/CentralStorage — data parallelism trong 1 máy, cùng pattern <code>strategy.scope()</code>. <strong>19.13</strong> TPU — strategy cho phần cứng đặc thù, cũng cần runtime cluster. <strong>19.17</strong> distributed Keras Tuner — dùng multi-worker làm hạ tầng cho hyperparameter search. <strong>19.19</strong> parallelism concepts — giải thích tại sao data/model/pipeline parallelism khác nhau. Lab 01–03 export SavedModel — output của bài này (<code>artifacts/multiworker_model</code>) đi tiếp vào TF Serving (lab 04–07).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng multi-worker training vào sản phẩm?</summary>
+      <div class="soc-a">(1) <strong>Container hóa</strong>: mỗi worker một container/pod, cùng image (tránh lệch TF version), truyền <code>TF_CONFIG</code> qua env của orchestrator; (2) <strong>Dịch vụ cloud có sẵn</strong>: Vertex AI custom training (lab 15) quản lý cluster thay bạn — submit job thay vì tự giữ node; (3) <strong>Quan sát</strong>: log <code>Starting task</code> + epoch time để phát hiện straggler; (4) <strong>Checkpoint</strong>: chief ghi SavedModel, mở rộng thêm periodic checkpoint để train dài không mất tiến độ.</div>
+      </details>
+    </div>
+    </div>
 </section>
 <section class="band section" id="implementation">
   <div class="wrap">
@@ -1195,6 +1244,7 @@ Set TF_CONFIG for every worker before launching this script. See README.
       <span class="eyebrow">Experiment — Interactive Visualization</span>
     </div>
     <h2>TF_CONFIG builder — mô phỏng worker trước khi chạy thật</h2>
+    <p class="run-label-row" style="margin:6px 0 10px"><span class="run-label" data-run="ILLUSTRATIVE" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #a16207;background:#fdf3e0;color:#a16207;margin-right:6px">ILLUSTRATIVE</span><span class="run-label" data-run="LIVE IN BROWSER" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #0a7d33;background:#e6f6ec;color:#0a7d33;margin-right:6px">LIVE IN BROWSER</span></p>
     <p class="intro prose">
       Chọn quy mô cluster, loại task và index của worker; bật/tắt trạng thái
       thiếu <code>TF_CONFIG</code> để thấy đúng thông báo lỗi. Readout tính
@@ -1435,53 +1485,7 @@ Set TF_CONFIG for every worker before launching this script. See README.
       <div class="answer" id="a6" hidden>
         <strong>Cùng ý tưởng: data parallelism + đồng bộ trọng số (mirrored)</strong>. Khác ở <em>phạm vi giao tiếp</em>: MirroredStrategy đồng bộ giữa các GPU <em>cùng một máy</em> (qua shared memory / GPU links); MultiWorkerMirroredStrategy đồng bộ giữa các <em>tiến trình trên nhiều máy</em> qua mạng (gRPC) và cần <code>TF_CONFIG</code> để dò cụm. MirroredStrategy không cần TF_CONFIG; MultiWorkerMirrored thì bắt buộc.
       </div>
-    </div>
-
-    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
-    <p class="intro prose" style="margin-bottom:0">
-      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
-      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
-    </p>
-
-    <div class="socratic">
-      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao cần MultiWorkerMirroredStrategy thay vì tự viết code gộp gradient?</summary>
-      <div class="soc-a">Code tự viết phải tự lo: partition data, gửi/nhận gradient, đồng bộ trọng số, retry khi node chết — dễ sai và khó maintain. Strategy của TensorFlow chuẩn hóa bằng <strong>collective ops</strong> (all-reduce) đã kiểm chứng, cộng thêm <code>TFConfigClusterResolver</code> tự dò cluster từ <code>TF_CONFIG</code>. <strong>Tự kiểm chứng:</strong> đọc <code>model.fit</code> dưới strategy — mỗi step đều có một vòng all-reduce trước khi optimizer cập nhật weight.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của TF_CONFIG là gì?</summary>
-      <div class="soc-a">Một JSON 2 phần: <strong>cluster</strong> (danh sách <code>host:port</code> của mọi task — "cụm có những ai") và <strong>task</strong> (type + index — "tôi là ai"). TensorFlow không tự khám phá peer: nó đọc đúng cấu trúc này. Cluster spec phải giống nhau trên mọi worker (cùng thứ tự host), chỉ <code>task.index</code> được khác. Sai một dấu phẩy → parse lỗi hoặc dò sai peer.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify cluster đã kết nối đúng?</summary>
-      <div class="soc-a">(1) In <code>Starting task: {type} # {id}</code> trên mỗi worker — index phải khác nhau, type khớp cluster spec; (2) <code>strategy.num_replicas_in_sync</code> phải bằng số worker (2 worker → 2); (3) cả hai worker cùng in <code>Worker finished.</code> — nếu một cái treo trước khi in, collective không khớp (sai scope, sai số tiến trình, hoặc save không đồng bộ); (4) chỉ <code>artifacts/multiworker_model</code> của chief còn lại, không có thư mục rác.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu 2 shell cùng set index=0 thì sao?</summary>
-      <div class="soc-a">Cùng <code>task.index</code> → xung đột identity trong cluster: TensorFlow báo task đã tồn tại, hoặc 2 tiến trình giành cùng role → treo/timeout ở lúc dò cluster. Đây là lỗi config phổ biến nhất. <strong>Cách tránh:</strong> mỗi shell set index khác nhau; script có thể in <code>TF_CONFIG task</code> đầu tiên để đối chiếu nhanh.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Scale worker nhiều hơn — được và mất gì?</summary>
-      <div class="soc-a"><strong>Được:</strong> wall-clock mỗi epoch giảm gần tuyến tính khi data shard đều (8 worker xử lý 8 shard song song). <strong>Mất:</strong> (1) overhead all-reduce tăng theo số node và băng thông mạng; (2) global batch phình theo (128×N) → cần chỉnh learning rate; (3) node chậm nhất (straggler) kéo cả step; (4) nhiều node = nhiều điểm hỏng. Benchmark thật (giống lab 10) trước khi kết luận "nhiều worker luôn nhanh hơn".</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Failure</span>Multi-worker có thể hỏng thế nào?</summary>
-      <div class="soc-a">(1) <strong>Thiếu/sai TF_CONFIG</strong> → SystemExit hoặc parse lỗi; (2) <strong>Firewall chặn port</strong> → treo ở collective, không stacktrace rõ; (3) <strong>Model ngoài strategy.scope()</strong> → trọng số lệch giữa worker, không báo lỗi; (4) <strong>TF version / code lệch giữa node</strong> → lỗi serialize hoặc kết quả sai; (5) <strong>Save không đồng bộ</strong> (chỉ 1 worker gọi save) → deadlock; (6) <strong>Worker chết giữa chừng</strong> → strategy chờ peer vĩnh viễn (cần health-check/timeout ở tầng hạ tầng).</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết model train đa worker "đúng"?</summary>
-      <div class="soc-a">(1) <strong>Cùng seed + cùng data shard logic</strong> → kết quả tái lập được giữa các lần chạy; (2) so <code>val_loss/val_accuracy</code> sau 3 epochs với baseline single-node (lab 01, cùng sample_size=12000, cùng epochs=3) — khác biệt phải giải thích được (batch lớn hơn); (3) load <code>artifacts/multiworker_model</code> bằng <code>saved_model_cli</code> hoặc lab 02/03 — signature <code>serving_default</code> còn nguyên; (4) mọi worker in <code>Worker finished.</code> — không worker nào treo.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ bài này với các lab còn lại của chương 19?</summary>
-      <div class="soc-a"><strong>19.10</strong> GPU benchmark — đo nền tảng trước khi scale. <strong>19.11</strong> Mirrored/CentralStorage — data parallelism trong 1 máy, cùng pattern <code>strategy.scope()</code>. <strong>19.13</strong> TPU — strategy cho phần cứng đặc thù, cũng cần runtime cluster. <strong>19.17</strong> distributed Keras Tuner — dùng multi-worker làm hạ tầng cho hyperparameter search. <strong>19.19</strong> parallelism concepts — giải thích tại sao data/model/pipeline parallelism khác nhau. Lab 01–03 export SavedModel — output của bài này (<code>artifacts/multiworker_model</code>) đi tiếp vào TF Serving (lab 04–07).</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng multi-worker training vào sản phẩm?</summary>
-      <div class="soc-a">(1) <strong>Container hóa</strong>: mỗi worker một container/pod, cùng image (tránh lệch TF version), truyền <code>TF_CONFIG</code> qua env của orchestrator; (2) <strong>Dịch vụ cloud có sẵn</strong>: Vertex AI custom training (lab 15) quản lý cluster thay bạn — submit job thay vì tự giữ node; (3) <strong>Quan sát</strong>: log <code>Starting task</code> + epoch time để phát hiện straggler; (4) <strong>Checkpoint</strong>: chief ghi SavedModel, mở rộng thêm periodic checkpoint để train dài không mất tiến độ.</div>
-      </details>
-    </div>
-
-    <div class="qbox" style="border-left:3px solid var(--c1)">
+    </div><div class="qbox" style="border-left:3px solid var(--c1)">
       <p class="q">
         <strong>Mini project:</strong> mô phỏng cluster 2 tiến trình trên cùng máy —
         (1) shell 1 set <code>TF_CONFIG</code> index 0, shell 2 index 1, cùng
@@ -1587,6 +1591,8 @@ window.addEventListener("error", function (e) {
     if (parseInt(slider.max, 10) !== max) slider.max = String(max);
     let idx = parseInt(slider.value, 10);
     if (idx > max) { idx = max; slider.value = String(idx); }
+    // Cluster chỉ có một chief → task type "chief" luôn đi với index 0
+    if (type === "chief" && idx !== 0) { idx = 0; slider.value = "0"; }
     const missing = $("tfConfigMissing").checked;
     return { n, type, idx, missing };
   }
@@ -1594,6 +1600,8 @@ window.addEventListener("error", function (e) {
   function update() {
     const { n, type, idx, missing } = state();
     $("taskIndexLabel").textContent = String(idx);
+    // Chief luôn index 0 → khóa slider khi chọn type chief
+    $("taskIndex").disabled = (type === "chief");
 
     const isChief = type === "chief" || (type === "worker" && idx === 0);
     const replicas = n;
@@ -1613,15 +1621,23 @@ window.addEventListener("error", function (e) {
       $("valSave").textContent = "—";
       $("interpret").textContent = "TF_CONFIG chưa set: script thoát ngay dòng đầu. Đây là fail-fast có chủ đích — thay vì đoán peer rồi treo ở collective ops.";
     } else {
-      const cluster = HOSTS.slice(0, n);
-      const cfg = { cluster: { worker: cluster }, task: { type: type, index: idx } };
+      // Task type phải khớp cluster spec: "chief" chỉ hợp lệ khi cluster khai báo role chief.
+      let clusterSpec, taskIdx;
+      if (type === "chief") {
+        taskIdx = 0; // chỉ có một chief → luôn index 0
+        clusterSpec = { chief: [HOSTS[0]], worker: HOSTS.slice(1, n) };
+      } else {
+        taskIdx = idx;
+        clusterSpec = { worker: HOSTS.slice(0, n) };
+      }
+      const cfg = { cluster: clusterSpec, task: { type: type, index: taskIdx } };
       $("tfConfigView").textContent =
         "$ export TF_CONFIG='" + JSON.stringify(cfg) + "'\n" +
         "$ python scripts/12_multiworker_mirrored_train.py\n" +
         "TF_CONFIG task: " + JSON.stringify(cfg.task).replace(/"/g, "'") + "\n" +
-        "Starting task: " + type + " # " + idx;
+        "Starting task: " + type + " # " + taskIdx;
       $("valTaskType").textContent = type;
-      $("valTaskId").textContent = String(idx);
+      $("valTaskId").textContent = String(taskIdx);
       $("valIsChief").textContent = String(isChief);
       $("valIsChief").className = isChief ? "good" : "";
       $("valReplicas").textContent = String(replicas);
@@ -1630,7 +1646,7 @@ window.addEventListener("error", function (e) {
 
       let msg;
       if (isChief && type === "chief") {
-        msg = "Task khai báo type chief — tiến trình này là chief theo task_type (JSON cluster vẫn chỉ khai báo role worker như README): giữ output ở artifacts/multiworker_model. Các worker khác phải cùng gọi save rồi tự dọn thư mục tạm.";
+        msg = "Task khai báo type chief — cluster cũng khai báo role chief (1 chief + " + (n - 1) + " worker, tổng " + n + " task): tiến trình này là chief theo task_type, giữ output ở artifacts/multiworker_model. " + (n - 1) + " worker còn lại phải cùng gọi save rồi tự dọn thư mục tạm.";
       } else if (isChief) {
         msg = "Worker index 0 đóng vai chief (cluster chỉ khai báo role worker): giữ output ở artifacts/multiworker_model. " + (n - 1) + " worker còn lại ghi thư mục tạm rồi rmtree.";
       } else {
@@ -1752,3 +1768,5 @@ try {
 boxes.forEach(b => b.addEventListener("change", updateProgress));
 updateProgress();
 </script>
+</body>
+</html>

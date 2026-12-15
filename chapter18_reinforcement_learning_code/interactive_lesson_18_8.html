@@ -1,3 +1,5 @@
+<!DOCTYPE html>
+<html lang="vi">
 <meta charset="utf-8">
 <title>REINFORCE on CartPole</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='none' stroke='%231f77b4' stroke-width='2'/><circle cx='8' cy='4' r='1.6' fill='%23ff7f0e'/></svg>">
@@ -864,6 +866,7 @@ table.preds td .good { color: var(--success); font-weight: 600; }
   color: var(--muted);
 }
 </style>
+<body>
 <header class="band topbar">
   <div class="wrap">
     <span class="tag">Bài 18.8</span>
@@ -950,7 +953,7 @@ episode = một lượt chơi từ reset đến kết thúc.</div>
     <ul class="vars">
       <li>Env không khả vi (không differentiate qua <code>env.step</code>) — nhưng <code>∇π = π·∇log π</code> biến gradient thành dạng Monte-Carlo ước lượng được</li>
       <li>Action đã sample xong → phải <strong>re-evaluate</strong> xác suất dưới <code>tf.GradientTape</code> để gradient chảy vào tham số (dòng 58–67)</li>
-      <li>Mỗi episode = 1 trajectory → gradient <strong>unbiased nhưng variance cao</strong> — đó là lý do cần normalize returns</li>
+      <li>Mỗi episode = 1 trajectory → gradient <strong>gần unbiased (bias O(1/n)) nhưng variance cao</strong> — đó là lý do cần normalize returns</li>
     </ul>
 
     <div class="defn" style="border-left-color:var(--c1)">
@@ -961,7 +964,50 @@ episode = một lượt chơi từ reset đến kết thúc.</div>
       <code>tape.gradient</code> trả về <code>None</code> hoặc gradient
       không gắn với policy weights.
     </div>
-  </div>
+  <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao policy gradient phải đi qua log π thay vì differentiate π trực tiếp?</summary>
+      <div class="soc-a">Vì <strong>action là giá trị rời rạc đã sample</strong> và env là black box không khả vi — không có đường tắt differentiate qua <code>env.step()</code>. Log-derivative trick biến ∇π thành π·∇log π: π(a|s) biến mất khỏi mẫu Monte-Carlo, chỉ còn ∇log π cần autodiff qua weights θ. <strong>Tự kiểm chứng:</strong> viết lại loss bằng <code>log(selected_probabilities)</code> (không qua tape re-evaluate) và chạy — gradient sẽ không gắn vào policy, loss không giảm.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất REINFORCE trong một câu?</summary>
+      <div class="soc-a">Thu thập trajectory từ policy hiện tại → tính return G_t (đã discount, chuẩn hóa) cho từng bước → <strong>tăng xác suất của action đi kèm return cao, giảm của return thấp</strong>, trọng số bằng G̃_t. Không critic, không bootstrap, không replay — Monte-Carlo thuần túy trên full episode (Williams 1992).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao gradient thực sự đến được weights khi action đã sample xong?</summary>
+      <div class="soc-a">Hai pha tách biệt: (1) <strong>collect</strong> — <code>run_episode()</code> sample bằng <code>training=False</code>, ngoài tape, chỉ ghi (states, actions, returns); (2) <strong>update</strong> — <code>GradientTape</code> mới tính lại <code>model(states, training=True)</code> cho cả batch, one_hot mask chọn đúng xác suất của action đã lấy, loss = −mean(log π · G). Tape tự động dựng graph qua Dense(16)→softmax → <code>apply_gradients</code> với Adam lr=1e-2.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu bỏ bước normalize thì điều gì xảy ra?</summary>
+      <div class="soc-a">Gradient scale theo magnitude của G_t — với γ=0.95, T=500 thì G₀≈20, T=50 thì G₀≈18,5 (kéo lab để thấy). Episode dài dominate batch → gradient kích thước lớn, Adam lr=1e-2 dễ oscillate/diverge; variance giữa các episode che mất tín hiệu. <strong>Biên kịch khác:</strong> normalize nhưng quên <code>+1e-8</code> trong std → chia 0 khi T=1 (script guard bằng <code>if len(returns) &gt; 1</code>).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>REINFORCE vs DQN vs Actor-Critic — đánh đổi gì?</summary>
+      <div class="soc-a"><strong>REINFORCE</strong>: gần unbiased (bias O(1/n) khi normalize theo batch), đơn giản nhất, variance cao, on-policy, chỉ episodic. <strong>DQN (18.9)</strong>: off-policy + replay → sample-efficient hơn REINFORCE, nhưng chỉ discrete (target network ở 18.10) action và có risk của approximation (overestimate Q). <strong>Actor-Critic (18.15)</strong>: critic V(s) làm baseline online → variance giảm, cập nhật từng bước, đổi lại phải train 2 mạng cùng lúc. Thực tế production: PPO/A2C (18.18) là bản kế thừa phổ biến.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>REINFORCE có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) <strong>Variance cao</strong> — 1 trajectory/episode, seed khác nhau cho curve khác hẳn; (2) <strong>lr=1e-2 quá lớn</strong> → loss phình, policy collapse về 1 action (entropy → 0, hết khám phá); (3) <strong>Quên normalize/baseline</strong> → gradient scale theo T; (4) <strong>Sample thay argmax sai chỗ</strong> hoặc re-evaluate sai → gradient không đúng; (5) <strong>API Gym cũ</strong> trong code viết tay → lỗi shape im lặng; (6) <strong>Kết luận vội</strong> sau 10 episodes đầu (mean_return_10 còn nhiễu).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết policy đang học thật sự?</summary>
+      <div class="soc-a">(1) <strong>mean_return_10 tăng dần</strong> theo 250 episodes (in mỗi 10) — metric chính của script; (2) so với <strong>random agent baseline</strong> (bài 18.1) trên cùng env; (3) <strong>chạy lại seed khác</strong> (42 → 0) — xu hướng phải lặp, không cần giống số; (4) load <code>outputs/reinforce_cartpole.keras</code>, eval riêng bằng greedy vs sampling để thấy policy đã biased về action nào; (5) với lab: so G₀ raw với công thức đóng (1−γᵀ)/(1−γ) — đúng thì pipeline tính return đúng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ REINFORCE với các bài còn lại của chương 18?</summary>
+      <div class="soc-a"><strong>18.6</strong> (discounted returns + advantages) là phần lý thuyết chuẩn bị cho normalize/baseline này; <strong>18.7</strong> (policy network) chính là kiến trúc <code>build_policy()</code> mà bài train; <strong>18.9, 18.10, 18.12–18.14</strong> (DQN family) là hướng off-policy đối trọng; <strong>18.15</strong> (Actor-Critic) thêm critic để giảm variance; <strong>18.16</strong> bài tập REINFORCE trên LunarLander-v3; <strong>18.18</strong> (landscape) đưa REINFORCE vào bối cảnh PPO/A2C/SAC.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng REINFORCE vào sản phẩm thực tế?</summary>
+      <div class="soc-a">(1) <strong>Prototype nhanh</strong>: chứng minh policy learning được trên env nhỏ trước khi đầu tư DQN/PPO; (2) <strong>Continuous control</strong>: đổi softmax head thành Gaussian policy (robotics, khuyến nghị theo batch); (3) <strong> khi cần stochastic policy</strong> có lý do (exploration, A/B như behavior); (4) <strong>Production thật</strong>: dùng wrapper ổn định (stable-baselines3 PPO/A2C) thay vì REINFORCE thô — nhưng phải hiểu REINFORCE để debug được chúng. CartPole-v1 ở đây là bằng chứng khái niệm, không phải benchmark cạnh tranh.</div>
+      </details>
+    </div>
+    </div>
 </section>
 
 <section class="band section" id="implementation">
@@ -1100,7 +1146,8 @@ Saved policy to outputs/reinforce_cartpole.keras</pre>
       <span class="eyebrow">Experiment — Interactive Visualization</span>
     </div>
     <h2>Lab — Return calculator của run_episode</h2>
-    <p class="intro prose">
+    <p class="run-label-row" style="margin:6px 0 10px"><span class="run-label" data-run="NOT RUN IN BUILD ENVIRONMENT" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid;color:#b91c1c;background:#fdecec;border-color:#b91c1c;margin-right:6px">NOT RUN IN BUILD ENVIRONMENT</span><span class="run-label" data-run="LIVE IN BROWSER" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid;color:#0a7d33;background:#e6f6ec;border-color:#0a7d33;margin-right:6px">LIVE IN BROWSER</span></p>
+        <p class="intro prose">
       Thư mục <code>outputs/</code> chưa có figure (script cần TensorFlow
       và chạy dài, môi trường đóng gói không cài). Lab dưới đây mô phỏng
       <strong>chính xác công thức returns</strong> của
@@ -1179,7 +1226,7 @@ Saved policy to outputs/reinforce_cartpole.keras</pre>
     </p>
     <ul class="vars" style="color:var(--fg);font-size:0.95rem;margin-top:0">
       <li><strong>Raw G₀</strong> hội tụ về <span class="mono">1/(1−γ)</span> khi T đủ lớn — với γ=0.95 mặc định là <span class="mono">20</span>; tăng γ lên 0.99 → G₀ trần ≈ 100. Return càng lớn ở đầu episode.</li>
-      <li><strong>Normalized G̃</strong>: các bước đầu dương (return cao → "tăng xác suất action đầu episode"), các bước cuối âm — centering quanh μ chính là baseline, <strong>không làm mất unbiasedness</strong> của gradient.</li>
+      <li><strong>Normalized G̃</strong>: các bước đầu dương (return cao → "tăng xác suất action đầu episode"), các bước cuối âm — centering quanh μ gần đúng: baseline lý thuyết phải độc lập với action, nhưng μ lấy từ <strong>cùng batch nên bias O(1/n)</strong> — thực tế bỏ qua được (không phải unbiased tuyệt đối)</li>
       <li><strong>Tăng T</strong> (10 → 500): raw returns scale theo độ dài episode — nếu không normalize, episode dài dominate batch, gradient kích thước lớn, Adam lr=1e-2 dễ oscillate.</li>
       <li><strong>Toggle raw/normalized</strong> để thấy cùng dữ liệu, hai thang số khác hẳn — đây chính khác biệt giữa "đơn giản" và "ổn định" của REINFORCE.</li>
     </ul>
@@ -1213,7 +1260,7 @@ Saved policy to outputs/reinforce_cartpole.keras</pre>
       </li>
       <li>
         <div class="k"><span class="dot" style="background:var(--c1)"></span>Khi nào KHÔNG dùng</div>
-        <p>Khi sample đắt (robot, ads): on-policy, mỗi episode chỉ 1 trajectory → sample-inefficient. Khi cần ổn định: variance cao, dễ divergence với lr lớn. Lúc đó → DQN (18.9–18.13, off-policy + replay), Actor-Critic (18.15), hoặc PPO/A2C trong bảng landscape (18.18).</p>
+        <p>Khi sample đắt (robot, ads): on-policy, mỗi episode chỉ 1 trajectory → sample-inefficient. Khi cần ổn định: variance cao, dễ divergence với lr lớn. Lúc đó → DQN (18.9, 18.10, 18.12–18.14, off-policy + replay), Actor-Critic (18.15), hoặc PPO/A2C trong bảng landscape (18.18).</p>
       </li>
       <li>
         <div class="k"><span class="dot" style="background:var(--success)"></span>Best practices</div>
@@ -1239,8 +1286,7 @@ Saved policy to outputs/reinforce_cartpole.keras</pre>
       <div class="card">
         <h3 style="margin-top:0">So sánh nhanh với anh em</h3>
         <p class="muted" style="font-size:0.9rem">
-          <strong>DQN (18.9)</strong>: off-policy, replay buffer + target
-          network, sample-efficient, chỉ discrete action.
+          <strong>DQN (18.9)</strong>: off-policy + replay buffer, sample-efficient, chỉ discrete action.
           <strong>Actor-Critic (18.15)</strong>: thêm critic V(s) làm
           baseline → variance thấp hơn, vẫn gradient policy.
           <strong>Advantages (18.6)</strong>: A = G − V(s) — lý thuyết
@@ -1302,7 +1348,7 @@ Saved policy to outputs/reinforce_cartpole.keras</pre>
       <p class="q"><strong>Q3.</strong> Returns được chuẩn hóa z-score để làm gì? Vì sao không làm mất unbiasedness?</p>
       <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
       <div class="answer" id="a3" hidden>
-        <strong>Giảm variance</strong>: G_t scale theo độ dài episode (reward +1/bước, T tới 500) — không normalize thì episode dài dominate batch, gradient kích thước lớn. <strong>Centering quanh μ</strong> chính là baseline: baseline chỉ phụ thuộc state (hoặc hằng số batch) chứ không phụ thuộc action → E[∇log π · b] = b·E[∇log π] = 0, nên kỳ vọng gradient không đổi (vẫn unbiased). Script: <code>(returns − mean)/(std + 1e-8)</code> khi <code>len &gt; 1</code>.
+        <strong>Giảm variance</strong>: G_t scale theo độ dài episode (reward +1/bước, T tới 500) — không normalize thì episode dài dominate batch, gradient kích thước lớn. <strong>Centering quanh μ</strong> chính là baseline: baseline chỉ phụ thuộc state (hoặc hằng số batch) chứ không phụ thuộc action → E[∇log π · b] = b·E[∇log π] = 0 nếu b độc lập với action. Ở đây μ/std lấy từ cùng batch nên bias O(1/n) — nhỏ, thực tế vẫn coi là gần unbiased. Script: <code>(returns − mean)/(std + 1e-8)</code> khi <code>len &gt; 1</code>.
       </div>
     </div>
 
@@ -1328,53 +1374,7 @@ Saved policy to outputs/reinforce_cartpole.keras</pre>
       <div class="answer" id="a6" hidden>
         G₀ = Σᵏ γᵏ = (1 − γᵀ)/(1 − γ) → khi T→∞ là <strong>1/(1−0.95) = 20</strong>. γ=0.99 → trần 100. Đây là lý do returns cần normalize: G₀ thay đổi theo cả γ <em>và</em> T (lab kéo slider sẽ thấy). Trong script, giá trị đưa vào loss là z-score đã center quanh μ, không phải G₀ raw.
       </div>
-    </div>
-
-    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
-    <p class="intro prose" style="margin-bottom:0">
-      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
-      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
-    </p>
-
-    <div class="socratic">
-      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao policy gradient phải đi qua log π thay vì differentiate π trực tiếp?</summary>
-      <div class="soc-a">Vì <strong>action là giá trị rời rạc đã sample</strong> và env là black box không khả vi — không có đường tắt differentiate qua <code>env.step()</code>. Log-derivative trick biến ∇π thành π·∇log π: π(a|s) biến mất khỏi mẫu Monte-Carlo, chỉ còn ∇log π cần autodiff qua weights θ. <strong>Tự kiểm chứng:</strong> viết lại loss bằng <code>log(selected_probabilities)</code> (không qua tape re-evaluate) và chạy — gradient sẽ không gắn vào policy, loss không giảm.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất REINFORCE trong một câu?</summary>
-      <div class="soc-a">Thu thập trajectory từ policy hiện tại → tính return G_t (đã discount, chuẩn hóa) cho từng bước → <strong>tăng xác suất của action đi kèm return cao, giảm của return thấp</strong>, trọng số bằng G̃_t. Không critic, không bootstrap, không replay — Monte-Carlo thuần túy trên full episode (Williams 1992).</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao gradient thực sự đến được weights khi action đã sample xong?</summary>
-      <div class="soc-a">Hai pha tách biệt: (1) <strong>collect</strong> — <code>run_episode()</code> sample bằng <code>training=False</code>, ngoài tape, chỉ ghi (states, actions, returns); (2) <strong>update</strong> — <code>GradientTape</code> mới tính lại <code>model(states, training=True)</code> cho cả batch, one_hot mask chọn đúng xác suất của action đã lấy, loss = −mean(log π · G). Tape tự động dựng graph qua Dense(16)→softmax → <code>apply_gradients</code> với Adam lr=1e-2.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu bỏ bước normalize thì điều gì xảy ra?</summary>
-      <div class="soc-a">Gradient scale theo magnitude của G_t — với γ=0.95, T=500 thì G₀≈20, T=50 thì G₀≈9.7 (kéo lab để thấy). Episode dài dominate batch → gradient kích thước lớn, Adam lr=1e-2 dễ oscillate/diverge; variance giữa các episode che mất tín hiệu. <strong>Biên kịch khác:</strong> normalize nhưng quên <code>+1e-8</code> trong std → chia 0 khi T=1 (script guard bằng <code>if len(returns) &gt; 1</code>).</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>REINFORCE vs DQN vs Actor-Critic — đánh đổi gì?</summary>
-      <div class="soc-a"><strong>REINFORCE</strong>: unbiased, đơn giản nhất, variance cao, on-policy, chỉ episodic. <strong>DQN (18.9)</strong>: off-policy + replay + target network → sample-efficient, ổn định hơn, nhưng chỉ discrete action và có risk của approximation (overestimate Q). <strong>Actor-Critic (18.15)</strong>: critic V(s) làm baseline online → variance giảm, cập nhật từng bước, đổi lại phải train 2 mạng cùng lúc. Thực tế production: PPO/A2C (18.18) là bản kế thừa phổ biến.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Failure</span>REINFORCE có thể thất bại thế nào?</summary>
-      <div class="soc-a">(1) <strong>Variance cao</strong> — 1 trajectory/episode, seed khác nhau cho curve khác hẳn; (2) <strong>lr=1e-2 quá lớn</strong> → loss phình, policy collapse về 1 action (entropy → 0, hết khám phá); (3) <strong>Quên normalize/baseline</strong> → gradient scale theo T; (4) <strong>Sample thay argmax sai chỗ</strong> hoặc re-evaluate sai → gradient không đúng; (5) <strong>API Gym cũ</strong> trong code viết tay → lỗi shape im lặng; (6) <strong>Kết luận vội</strong> sau 10 episodes đầu (mean_return_10 còn nhiễu).</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết policy đang học thật sự?</summary>
-      <div class="soc-a">(1) <strong>mean_return_10 tăng dần</strong> theo 250 episodes (in mỗi 10) — metric chính của script; (2) so với <strong>random agent baseline</strong> (bài 18.1) trên cùng env; (3) <strong>chạy lại seed khác</strong> (42 → 0) — xu hướng phải lặp, không cần giống số; (4) load <code>outputs/reinforce_cartpole.keras</code>, eval riêng bằng greedy vs sampling để thấy policy đã biased về action nào; (5) với lab: so G₀ raw với công thức đóng (1−γᵀ)/(1−γ) — đúng thì pipeline tính return đúng.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ REINFORCE với các bài còn lại của chương 18?</summary>
-      <div class="soc-a"><strong>18.6</strong> (discounted returns + advantages) là phần lý thuyết chuẩn bị cho normalize/baseline này; <strong>18.7</strong> (policy network) chính là kiến trúc <code>build_policy()</code> mà bài train; <strong>18.9–18.13</strong> (DQN family) là hướng off-policy đối trọng; <strong>18.15</strong> (Actor-Critic) thêm critic để giảm variance; <strong>18.16</strong> bài tập REINFORCE trên LunarLander-v3; <strong>18.18</strong> (landscape) đưa REINFORCE vào bối cảnh PPO/A2C/SAC.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng REINFORCE vào sản phẩm thực tế?</summary>
-      <div class="soc-a">(1) <strong>Prototype nhanh</strong>: chứng minh policy learning được trên env nhỏ trước khi đầu tư DQN/PPO; (2) <strong>Continuous control</strong>: đổi softmax head thành Gaussian policy (robotics, khuyến nghị theo batch); (3) <strong> khi cần stochastic policy</strong> có lý do (exploration, A/B như behavior); (4) <strong>Production thật</strong>: dùng wrapper ổn định (stable-baselines3 PPO/A2C) thay vì REINFORCE thô — nhưng phải hiểu REINFORCE để debug được chúng. CartPole-v1 ở đây là bằng chứng khái niệm, không phải benchmark cạnh tranh.</div>
-      </details>
-    </div>
-
-    <div class="qbox" style="border-left:3px solid var(--c1)">
+    </div><div class="qbox" style="border-left:3px solid var(--c1)">
       <p class="q">
         <strong>Mini project:</strong> nhân bản <code>07_reinforce_cartpole.py</code>
         — trong Notebook: (1) bỏ normalize (chỉ center bằng mean, không chia
@@ -1391,13 +1391,13 @@ Saved policy to outputs/reinforce_cartpole.keras</pre>
     <ul class="takeaways">
       <li><strong>REINFORCE = ∇log π · G_t</strong> — loss <code>-mean(log_probs * returns_t)</code>, score-function trick cho phép học policy khi env không khả vi.</li>
       <li><strong>Gymnasium API mới</strong> — reset trả (obs, info), step trả 5 giá trị; <code>common.py</code> gộp done = terminated OR truncated (REINFORCE không bootstrap nên không cần tách).</li>
-      <li><strong>Normalize returns (z-score, khi len&gt;1)</strong> giảm variance; centering = baseline không làm mất unbiasedness — γ=0.95, reward +1/bước.</li>
+      <li><strong>Normalize returns (z-score, khi len&gt;1)</strong> giảm variance; centering ≈ baseline (bias O(1/n), thực tế bỏ qua) — γ=0.95, reward +1/bước.</li>
       <li><strong>On-policy đúng nghĩa</strong> — mỗi episode tự thu thập, không replay; GradientTape phải <strong>re-evaluate</strong> để gradient chảy vào policy weights.</li>
       <li><strong>Tín hiệu theo dõi</strong> — <code>mean_return_10</code> mỗi 10 episodes, seed=42, 250 episodes, model lưu <code>outputs/reinforce_cartpole.keras</code>; nâng cấp ở Actor-Critic (18.15).</li>
     </ul>
 
     <dl class="glossary">
-      <div><dt>REINFORCE</dt><dd>Monte-Carlo policy gradient (Williams 1992): dùng full-episode returns, unbiased, variance cao, on-policy.</dd></div>
+      <div><dt>REINFORCE</dt><dd>Monte-Carlo policy gradient (Williams 1992): dùng full-episode returns, gần unbiased, variance cao, on-policy.</dd></div>
       <div><dt>policy gradient</dt><dd>∇J(θ) = E[∇log π_θ(a|s) · G_t] — gradient của expected return theo tham số policy.</dd></div>
       <div><dt>score function</dt><dd>Log-derivative trick: ∇π = π·∇log π — ước lượng gradient khi env không khả vi.</dd></div>
       <div><dt>discounted return</dt><dd>G_t = r_t + γ·G_{t+1} — script tính backward, γ=0.95, reward +1 mỗi bước ở CartPole-v1.</dd></div>
@@ -1622,3 +1622,5 @@ try {
 boxes.forEach(b => b.addEventListener("change", updateProgress));
 updateProgress();
 </script>
+</body>
+</html>

@@ -14,7 +14,7 @@ This package contains independent, hands-on Python labs aligned with Chapter 14 
 | `05_resnet34_from_scratch.py` | ResNet-34-style model using residual units | No dataset; model summary |
 | `06_compare_separable_convolutions.py` | Conv2D vs SeparableConv2D parameter count | No dataset |
 | `07_transfer_learning_xception_flowers.py` | Xception transfer learning and fine-tuning | TFDS `tf_flowers` + ImageNet weights |
-| `08_pretrained_keras_application_inference.py` | Pretrained Xception/ResNet50/MobileNetV2/EfficientNetB0 inference | User image + ImageNet weights |
+| `08_pretrained_keras_application_inference.py` | Pretrained Xception/ResNet50/MobileNetV2/EfficientNetB0/VGG16/InceptionV3/DenseNet121 inference | User image + ImageNet weights |
 | `09_classification_and_localization_toy.py` | Multi-output classification + normalized bounding-box regression | Generated shapes |
 | `10_iou_and_non_max_suppression.py` | IoU and Non-Maximum Suppression | Synthetic boxes; NumPy only |
 | `11_fully_convolutional_dense_conversion.py` | Exact Dense-to-Conv equivalence and sliding output grid | Random tensors |

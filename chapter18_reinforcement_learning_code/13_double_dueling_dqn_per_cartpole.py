@@ -6,8 +6,10 @@ from importlib.util import spec_from_file_location, module_from_spec
 from pathlib import Path
 
 # Import the PER implementation by sibling module path.
-from importlib.machinery import SourceFileLoader
-PER = SourceFileLoader('per_module', str(Path(__file__).with_name('12_prioritized_experience_replay.py'))).load_module()
+per_path = Path(__file__).with_name('12_prioritized_experience_replay.py')
+per_spec = spec_from_file_location('per_module', per_path)
+PER = module_from_spec(per_spec)
+per_spec.loader.exec_module(PER)
 PrioritizedReplayBuffer = PER.PrioritizedReplayBuffer
 
 
@@ -56,6 +58,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--episodes', type=int, default=300)
     parser.add_argument('--seed', type=int, default=42)
+    parser.add_argument('--save', default='outputs/double_dueling_per_cartpole.keras')
     args = parser.parse_args()
     tf = require_tensorflow(); set_seed(args.seed)
     env = make_env('CartPole-v1')
@@ -84,8 +87,8 @@ def main():
                 print(f'episode={episode+1:4d} mean_return_10={np.mean(returns[-10:]):.1f} epsilon={epsilon:.3f}')
     finally:
         env.close()
-    online.save('outputs/double_dueling_per_cartpole.keras')
-    print('Saved outputs/double_dueling_per_cartpole.keras')
+    online.save(args.save)
+    print(f'Saved Double Dueling DQN + PER to {args.save}')
 
 
 if __name__ == '__main__':

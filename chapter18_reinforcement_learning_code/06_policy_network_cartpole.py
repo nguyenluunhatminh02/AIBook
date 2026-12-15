@@ -5,11 +5,8 @@ from common import require_tensorflow
 def build_policy(obs_dim=4, n_actions=2):
     tf = require_tensorflow()
     inputs = tf.keras.layers.Input(shape=(obs_dim,))
-    x = tf.keras.layers.Dense(5, activation='relu')(inputs)
-    if n_actions == 2:
-        outputs = tf.keras.layers.Dense(1, activation='sigmoid')(x)
-    else:
-        outputs = tf.keras.layers.Dense(n_actions, activation='softmax')(x)
+    x = tf.keras.layers.Dense(16, activation='relu')(inputs)
+    outputs = tf.keras.layers.Dense(n_actions, activation='softmax')(x)
     return tf.keras.Model(inputs=inputs, outputs=outputs, name='policy_network')
 
 

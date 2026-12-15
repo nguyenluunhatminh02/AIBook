@@ -44,14 +44,14 @@ Running `python lesson_8_6_lle.py` (seed 42, this machine, Swiss roll 1000×3, n
 **LLE neighbor sensitivity** (trustworthiness evaluated at 10 neighbors):
 | n_neighbors (k) | Trustworthiness @10 | 10-NN overlap | Note |
 | --- | --- | --- | --- |
-| 5 | 0.951283 | 0.3549 | Quá cục bộ, overlap thấp nhất |
-| 10 | **0.995543** | **0.5337** | Book example · đỉnh tw |
-| 20 | 0.860623 | 0.4961 | Láng giềng bắt đầu vượt lớp |
-| 40 | 0.848087 | 0.3806 | Oversmoothing — tw thấp nhất |
+| 5 | 0.951283 | 0.4305 | Quá cục bộ, overlap thấp nhất |
+| 10 | **0.995543** | **0.6117** | Book example · đỉnh tw |
+| 20 | 0.860623 | 0.5571 | Láng giềng bắt đầu vượt lớp |
+| 40 | 0.848087 | 0.4440 | Oversmoothing — tw thấp nhất |
 **Key observations:**
 - k=10 đạt đỉnh cả 2 metric — khớp lựa chọn của sách (`n_neighbors=10`).
 - k tăng quá cao → tw giảm (0.996 → 0.848): láng giềng trải qua nhiều lớp cuộn, quan hệ cục bộ bị trộn.
-- k=5: tw vẫn khá (0.951) nhưng overlap thấp nhất (0.355) — giữ được "không kéo sai" nhưng láng giềng gốc bị mất nhiều.
+- k=5: tw vẫn khá (0.951) nhưng overlap thấp nhất (0.431) — giữ được "không kéo sai" nhưng láng giềng gốc bị mất nhiều.
 - Trustworthiness/overlap là teaching measurements (không phải của sách), tính tại 10 láng giềng.
 - LLE giữ cấu trúc cục bộ, không đảm bảo khoảng cách toàn cục hay gỡ ra hình chữ nhật hoàn hảo.
 ## What the algorithm does

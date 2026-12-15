@@ -1,3 +1,5 @@
+<!DOCTYPE html>
+<html lang="vi">
 <meta charset="utf-8">
 <title>Transformer Translation En-Es</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='5' cy='11' r='5' fill='%231f77b4'/><circle cx='11' cy='5' r='5' fill='%23ff7f0e'/></svg>">
@@ -965,7 +967,50 @@ teacher forcing = cho decoder "đáp án thật" lúc huấn luyện.</div>
       <code>startofseq … endofseq</code> trước khi vectorize — đây chính là
       BOS/EOS thủ công để model biết bắt đầu/kết thúc câu dịch.
     </div>
-  </div>
+  <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao phải mask "tương lai" trong decoder nhưng không mask trong encoder?</summary>
+      <div class="soc-a">Vì hai vai trò khác nhau. Encoder <strong>biết trước toàn bộ</strong> câu nguồn — nó là đầu vào hoàn chỉnh, không có thứ tự sinh ra phải tôn trọng; mask duy nhất cần là padding. Decoder lại <strong>sinh tuần tự</strong> — tại vị trí t nó chỉ được biết token 0..t, đúng như khi inference tự sinh. Nếu train cho nhìn tương lai thì mô hình học một hàm không tồn tại lúc deploy. <strong>Tự kiểm chứng:</strong> viết 2 model (có/không causal), so val loss — model không mask thường loss thấp hơn nhưng sinh câu vỡ khi tự inference.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của cross-attention trong model này là gì?</summary>
+      <div class="soc-a">Q = trạng thái decoder hiện tại, K/V = <code>enc_outputs</code> (đã qua 2 block self-attention + FFN). Mỗi ô decoder "hỏi": "để sinh token này, tôi nên đọc câu nguồn ở đâu?" — trọng số attention chính là alignment mềm (tương đương attention của 16.6 nhưng học end-to-end với multi-head). Khác biệt cốt lõi với self-attention: K/V <em>không đổi</em> theo bước sinh, chỉ Q đổi — nên có thể precompute encoder một lần rồi tái sử dụng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify causal mask đúng mà không cần huấn luyện?</summary>
+      <div class="soc-a">(1) Tính <code>band_part(ones, -1, 0)</code> và assert mọi ô (i, j) với j>i đều False; (2) trong lab này, chọn t=0 → đúng 1 token được nhìn, t=29 → 30 token; (3) unit test: cho decoder input có "đáp án tương lai" ở vị trí sau — logit tại ô t không được thay đổi khi sửa token ở t+1 (invariance test); (4) so shape: <code>causal</code> là (max_len, max_len), broadcast thêm batch → (1, 30, 30) khớp attention scores.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu quên AND <code>dec_pad</code> vào causal thì điều gì xảy ra?</summary>
+      <div class="soc-a">Causal vẫn chặn tương lai, nhưng các vị trí <strong>padding (id 0) phía sau chuỗi thật</strong> vẫn "được chú ý" nếu chúng nằm trước vị trí query... thực ra padding nằm ở cuối, query tại t thật nằm trước padding, nên phần âm thầm hỏng là: query <em>tại các ô padding</em> (nếu có) và đặc biệt khi chuỗi ngắn — Keras mask_zero ở Embedding có thể đã che một phần, nhưng dòng attention_mask explicit sẽ không còn khớp. Nguy cơ cụ thể: attention score tính trên embedding của token 0 + không được loại trừ → phân phối attention sai lệch nhẹ, khó phát hiện bằng loss. <strong>Best practice:</strong> luôn AND mọi mask relevant thay vì tin một lớp khác lo.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Compact config (dim=128, 2 blocks) đổi lấy gì?</summary>
+      <div class="soc-a">Đổi lấy: train nhanh trên CPU, dễ nhìn tổng thể, ít memory. Mất: capacity cho cặp khó (ngữ pháp ES-EN khá gần nhau nên vẫn OK cho demo), chất lượng dịch thật (BLEU thấp hơn model to). Đánh đổi thiết kế: tăng <code>--dim</code> và <code>blocks</code> trong <code>build_model</code> sẽ tăng quadratic cost của self-attention theo chiều dài chuỗi và tăng params theo dim². Script để tham số hở ở hàm — bạn tự quyết trade-off.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>Transformer NMT có thể thất bại thế nào?</summary>
+      <div class="soc-a">(1) <strong>Exposure bias</strong> — lỗi tích lũy khi sinh sai một token (teacher forcing khác inference); (2) <strong>Length mismatch</strong> — không sinh endofseq, hoặc cắt quá sớm; (3) <strong>Subword/OOV</strong> — TextVectorization 8000 tokens với <code>[UNK]</code> làm cụm hiếm thành dấu hiệu mơ hồ; (4) <strong>Data lệch phong cách</strong> — spa-eng phun ngôn ngữ internet, không phải văn bản trang trọng; (5) <strong>Overfit</strong> với limit-pairs nhỏ — val_token_accuracy dừng lại xa train.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết model đã học được gì?</summary>
+      <div class="soc-a">Bậc 1 — <em>metric</em>: <code>val_token_accuracy</code> tăng qua các epoch (in ra bởi <code>model.fit</code>). Bậc 2 — <em>behavior</em>: với 5 câu nguồn cố định, sinh ra và đọc — đúng ngữ pháp ES, không lặp, kết thúc bằng endofseq. Bậc 3 — <em>unit</em>: test causal invariance (Q4 Socratic), test shift đúng (lab slider). Bậc 4 — <em>corpus</em>: BLEU trên tập test tách — chỉ số thật duy nhất để so sánh với sách/baseline. Script không in BLEU — bạn tự thêm sau khi có model.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ 16.9 với các bài còn lại của chương 16?</summary>
+      <div class="soc-a">16.0–16.2 (char tokenization, Char-RNN) cho biết vì sao cần sequence model; 16.3–16.4 sentiment cho pipeline TextVectorization + masking; 16.5 encoder–decoder RNN là "bản tiền thân" cùng teacher forcing; 16.6 attention Luong; 16.7 tự kiểm chứng attention math (Q/K/V, scaled dot-product — chính là phép tính bên trong MHA ở đây); 16.8 block Transformer + positional encoding (không thể thiếu trước 16.9); 16.10 beam search giải mã model này; lab 11 mini GPT bỏ encoder; 16.12–16.14 pretrained BERT/HF; 16.15 ViT và lab CLIP — cùng khối attention nhưng modal khác.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng pipeline này vào sản phẩm ở đâu?</summary>
+      <div class="soc-a">(1) <strong>Dịch nội bộ</strong> — corpus domain hẹp (tài liệu nội bộ En→ES), train compact model thay vì gọi API; (2) <strong>Data preprocessing</strong> — dùng encoder làm feature extractor (embedding câu nguồn) cho downstream; (3) <strong>Distillation</strong> — mô hình nhỏ này là "gốc" để distill sang inference nhanh; (4) <strong>Baseline</strong> — trước khi mua model to, chứng minh pipeline của bạn chạy được với metric baseline. <strong>Production checklist:</strong> load cả 2 vocab JSON, greedy/beam loop, timeout, logging sentence pair, theo dõi drift ngôn ngữ đầu vào.</div>
+      </details>
+    </div>
+    </div>
 </section>
 
 <section class="band section" id="implementation">
@@ -1072,6 +1117,10 @@ Saved model and vocabularies under outputs/.</pre>
       <span class="eyebrow">Experiment — Interactive Visualization</span>
     </div>
     <h2>Mask &amp; shift explorer</h2>
+    <p class="run-label-row" style="margin:6px 0 10px">
+      <span class="run-label" data-run="NOT RUN IN BUILD ENVIRONMENT" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #b91c1c;color:#b91c1c;background:#fdecec;margin-right:6px">NOT RUN IN BUILD ENVIRONMENT</span>
+      <span class="run-label" data-run="LIVE IN BROWSER" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #0a7d33;color:#0a7d33;background:#e6f6ec;margin-right:6px">LIVE IN BROWSER</span>
+    </p>
     <p class="intro prose">
       Thư mục <code>outputs/</code> trống (chưa chạy training — TensorFlow
       không cài trong môi trường này), nên không có figure thật để nhúng.
@@ -1286,7 +1335,7 @@ Saved model and vocabularies under outputs/.</pre>
       <p class="q"><strong>Q3.</strong> Vì sao <code>dec_vec</code> có <code>output_sequence_length = max_length + 1</code> còn <code>enc_vec</code> chỉ là <code>max_length</code>?</p>
       <button class="reveal-btn" type="button" data-answer="a3" aria-expanded="false">Hiện đáp án</button>
       <div class="answer" id="a3" hidden>
-        <code>make_example</code> trả <code>(x, ids[:-1]), ids[1:]</code> — hai nửa của cùng chuỗi đích, mỗi nửa dài N thì chuỗi gốc phải dài N+1. Decoder input (30 token) và label (30 token) đều là cắt xén của chuỗi 31 token. Nếu <code>dec_vec</code> chỉ cắt đúng 30 thì sẽ mất mất token cuối (<code>endofseq</code>) — model không học được dấu hiệu dừng câu.
+        <code>make_example</code> trả <code>(x, ids[:-1]), ids[1:]</code> — hai nửa của cùng chuỗi đích, mỗi nửa dài N thì chuỗi gốc phải dài N+1. Decoder input (30 token) và label (30 token) đều là cắt xén của chuỗi 31 token. Nếu <code>dec_vec</code> chỉ cắt đúng 30 thì sẽ làm mất token cuối (<code>endofseq</code>) — model không học được dấu hiệu dừng câu.
       </div>
     </div>
 
@@ -1312,53 +1361,7 @@ Saved model and vocabularies under outputs/.</pre>
       <div class="answer" id="a6" hidden>
         Đảo hai vế của pair: <code>en</code> thành chuỗi đích (vẫn bọc <code>startofseq/endofseq</code>), <code>es</code> thành nguồn cho encoder. Tức là: <code>enc_vec.adapt(es)</code>, <code>dec_vec.adapt(en_wrapped)</code>, và <code>make_example(es, en_wrapped)</code>. Kiến trúc <code>build_model</code> <em>không đổi</em> — nó không biết ngôn ngữ nào, chỉ biết hai stream token. Ngoài ra: corpus spa-eng có thể lệch phong cách giữa 2 chiều; cân nhắc data augmentation/ back-translation nếu muốn chất lượng thật.
       </div>
-    </div>
-
-    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
-    <p class="intro prose" style="margin-bottom:0">
-      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
-      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
-    </p>
-
-    <div class="socratic">
-      <details class="soc"><summary><span class="soc-tier">Why</span>Tại sao phải mask "tương lai" trong decoder nhưng không mask trong encoder?</summary>
-      <div class="soc-a">Vì hai vai trò khác nhau. Encoder <strong>biết trước toàn bộ</strong> câu nguồn — nó là đầu vào hoàn chỉnh, không có thứ tự sinh ra phải tôn trọng; mask duy nhất cần là padding. Decoder lại <strong>sinh tuần tự</strong> — tại vị trí t nó chỉ được biết token 0..t, đúng như khi inference tự sinh. Nếu train cho nhìn tương lai thì mô hình học một hàm không tồn tại lúc deploy. <strong>Tự kiểm chứng:</strong> viết 2 model (có/không causal), so val loss — model không mask thường loss thấp hơn nhưng sinh câu vỡ khi tự inference.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của cross-attention trong model này là gì?</summary>
-      <div class="soc-a">Q = trạng thái decoder hiện tại, K/V = <code>enc_outputs</code> (đã qua 2 block self-attention + FFN). Mỗi ô decoder "hỏi": "để sinh token này, tôi nên đọc câu nguồn ở đâu?" — trọng số attention chính là alignment mềm (tương đương attention của 16.6 nhưng học end-to-end với multi-head). Khác biệt cốt lõi với self-attention: K/V <em>không đổi</em> theo bước sinh, chỉ Q đổi — nên có thể precompute encoder một lần rồi tái sử dụng.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao verify causal mask đúng mà không cần huấn luyện?</summary>
-      <div class="soc-a">(1) Tính <code>band_part(ones, -1, 0)</code> và assert mọi ô (i, j) với j>i đều False; (2) trong lab này, chọn t=0 → đúng 1 token được nhìn, t=29 → 30 token; (3) unit test: cho decoder input có "đáp án tương lai" ở vị trí sau — logit tại ô t không được thay đổi khi sửa token ở t+1 (invariance test); (4) so shape: <code>causal</code> là (max_len, max_len), broadcast thêm batch → (1, 30, 30) khớp attention scores.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu quên AND <code>dec_pad</code> vào causal thì điều gì xảy ra?</summary>
-      <div class="soc-a">Causal vẫn chặn tương lai, nhưng các vị trí <strong>padding (id 0) phía sau chuỗi thật</strong> vẫn "được chú ý" nếu chúng nằm trước vị trí query... thực ra padding nằm ở cuối, query tại t thật nằm trước padding, nên phần âm thầm hỏng là: query <em>tại các ô padding</em> (nếu có) và đặc biệt khi chuỗi ngắn — Keras mask_zero ở Embedding có thể đã che một phần, nhưng dòng attention_mask explicit sẽ không còn khớp. Nguy cơ cụ thể: attention score tính trên embedding của token 0 + không được loại trừ → phân phối attention sai lệch nhẹ, khó phát hiện bằng loss. <strong>Best practice:</strong> luôn AND mọi mask relevant thay vì tin một lớp khác lo.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Compact config (dim=128, 2 blocks) đổi lấy gì?</summary>
-      <div class="soc-a">Đổi lấy: train nhanh trên CPU, dễ nhìn tổng thể, ít memory. Mất: capacity cho cặp khó (ngữ pháp ES-EN khá gần nhau nên vẫn OK cho demo), chất lượng dịch thật (BLEU thấp hơn model to). Đánh đổi thiết kế: tăng <code>--dim</code> và <code>blocks</code> trong <code>build_model</code> sẽ tăng quadratic cost của self-attention theo chiều dài chuỗi và tăng params theo dim². Script để tham số hở ở hàm — bạn tự quyết trade-off.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Failure</span>Transformer NMT có thể thất bại thế nào?</summary>
-      <div class="soc-a">(1) <strong>Exposure bias</strong> — lỗi tích lũy khi sinh sai một token (teacher forcing khác inference); (2) <strong>Length mismatch</strong> — không sinh endofseq, hoặc cắt quá sớm; (3) <strong>Subword/OOV</strong> — TextVectorization 8000 tokens với <code>[UNK]</code> làm cụm hiếm thành dấu hiệu mơ hồ; (4) <strong>Data lệch phong cách</strong> — spa-eng phun ngôn ngữ internet, không phải văn bản trang trọng; (5) <strong>Overfit</strong> với limit-pairs nhỏ — val_token_accuracy dừng lại xa train.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao biết model đã học được gì?</summary>
-      <div class="soc-a">Bậc 1 — <em>metric</em>: <code>val_token_accuracy</code> tăng qua các epoch (in ra bởi <code>model.fit</code>). Bậc 2 — <em>behavior</em>: với 5 câu nguồn cố định, sinh ra và đọc — đúng ngữ pháp ES, không lặp, kết thúc bằng endofseq. Bậc 3 — <em>unit</em>: test causal invariance (Q4 Socratic), test shift đúng (lab slider). Bậc 4 — <em>corpus</em>: BLEU trên tập test tách — chỉ số thật duy nhất để so sánh với sách/baseline. Script không in BLEU — bạn tự thêm sau khi có model.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ 16.9 với các bài còn lại của chương 16?</summary>
-      <div class="soc-a">16.0–16.2 (char tokenization, Char-RNN) cho biết vì sao cần sequence model; 16.3–16.4 sentiment cho pipeline TextVectorization + masking; 16.5 encoder–decoder RNN là "bản tiền thân" cùng teacher forcing; 16.6 attention Luong; 16.7 tự kiểm chứng attention math (Q/K/V, scaled dot-product — chính là phép tính bên trong MHA ở đây); 16.8 block Transformer + positional encoding (không thể thiếu trước 16.9); 16.10 beam search giải mã model này; lab 11 mini GPT bỏ encoder; 16.12–16.14 pretrained BERT/HF; 16.15 ViT và lab CLIP — cùng khối attention nhưng modal khác.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng pipeline này vào sản phẩm ở đâu?</summary>
-      <div class="soc-a">(1) <strong>Dịch nội bộ</strong> — corpus domain hẹp (tài liệu nội bộ En→ES), train compact model thay vì gọi API; (2) <strong>Data preprocessing</strong> — dùng encoder làm feature extractor (embedding câu nguồn) cho downstream; (3) <strong>Distillation</strong> — mô hình nhỏ này là "gốc" để distill sang inference nhanh; (4) <strong>Baseline</strong> — trước khi mua model to, chứng minh pipeline của bạn chạy được với metric baseline. <strong>Production checklist:</strong> load cả 2 vocab JSON, greedy/beam loop, timeout, logging sentence pair, theo dõi drift ngôn ngữ đầu vào.</div>
-      </details>
-    </div>
-
-    <div class="qbox" style="border-left:3px solid var(--c1)">
+    </div><div class="qbox" style="border-left:3px solid var(--c1)">
       <p class="q">
         <strong>Mini project:</strong> dùng
         <code>09_transformer_translation_en_es.py</code> + outputs đã lưu
@@ -1625,3 +1628,4 @@ try {
 boxes.forEach(b => b.addEventListener("change", updateProgress));
 updateProgress();
 </script>
+</html>

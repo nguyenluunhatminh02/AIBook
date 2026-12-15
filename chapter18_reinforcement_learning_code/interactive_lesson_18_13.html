@@ -1,3 +1,5 @@
+<!DOCTYPE html>
+<html lang="vi">
 <meta charset="utf-8">
 <title>Prioritized Experience Replay</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='5' cy='5' r='2' fill='%231f77b4'/><circle cx='11' cy='6' r='2' fill='%23ff7f0e'/><circle cx='7' cy='11' r='2' fill='%232ca02c'/></svg>">
@@ -921,7 +923,7 @@ importance sampling = hiệu chỉnh theo mức độ quan trọng.</div>
     <div class="frame" role="note" aria-label="Vấn đề thực tế">
       <div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span class="frame-v">DQN bài 18.9 (08_dqn_cartpole_basic.py) sample đều mọi transition trong replay buffer — nhưng phần lớn TD error đã nhỏ vì network đã học tốt. Transition hiếm với |TD| lớn bị sample rất ít, network học chậm đúng ở chỗ khó nhất.</span></div>
       <div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span class="frame-v">PER tăng sample efficiency bằng cách ưu tiên trải nghiệm "chưa học được". Hiểu α/β/importance weight để tự tune buffer, đọc được code PER trong bài 18.14 (Double + Dueling + PER), và giải thích được vì sao DQN trên Atari cần PER.</span></div>
-      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Uniform replay trong <code>common.py</code> (ReplayBuffer): <code>rng.choice</code> không trọng số — mỗi transition xác suất 1/N như nhau, không lưu priority, không correction. Đơn giản nhưng wasted samples.</span></div>
+      <div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span class="frame-v">Uniform replay trong <code>common.py</code> (ReplayBuffer): <code>np.random.choice</code> không trọng số — mỗi transition xác suất 1/N như nhau, không lưu priority, không correction. Đơn giản nhưng wasted samples.</span></div>
       <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v">Uniform bỏ lỡ high-TD transitions (bài này: id 7 có p = 0.3504 nhưng uniform chỉ 0.125). Ngược lại, PER thuần không correction thì bias — học kỳ vọng theo phân bố p thay vì phân bố đều. Cần cặp: <em>ưu tiên (α)</em> + <em>importance sampling correction (β)</em>.</span></div>
     </div>
 
@@ -971,7 +973,50 @@ importance sampling = hiệu chỉnh theo mức độ quan trọng.</div>
       weights, probabilities), <code>update_priorities()</code> ghi
       |TD| + ε. Demo dùng capacity=8 để in ra được bảng xác suất đầy đủ.
     </div>
-  </div>
+  <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="intro prose" style="margin-bottom:0">
+      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
+      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
+    </p>
+
+    <div class="socratic">
+      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao uniform replay lại lãng phí sample trong DQN?</summary>
+      <div class="soc-a">Vì network học tiến bộ không đều: sau vài epoch, phần lớn transition đã có |δ| nhỏ (network dự đoán đúng) — sample chúng lại hầu như không thêm thông tin mới. Nhưng uniform vẫn đều tay 1/N cho chúng, trong khi transition "chưa học được" (|δ| lớn, hiếm) thì bị sample ít. <strong>Tự kiểm chứng:</strong> train DQN vài chục episode, log histogram |δ| — sẽ thấy phân bố lệch mạnh về 0, đúng giả định PER khai thác.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của proportional PER là gì?</summary>
+      <div class="soc-a">Chuyển TD error thành xác suất sample: <strong>p<sub>i</sub> = (|δ<sub>i</sub>|+ε)<sup>α</sup></strong>, rồi chuẩn hoá P(i) = p<sub>i</sub>/Σp<sub>j</sub>. Đó là một biến đổi đơn điệu có tham số: α điều khiển "mức độ thiên vị" của sampling — từ uniform (α=0) tới full-priority (α=1). Cấu trúc bên trong chỉ là mảng priorities + mảng data (ring buffer), không cần neural net nào.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao tính đúng p<sub>i</sub> và w<sub>i</sub> theo script?</summary>
+      <div class="soc-a">Ba bước trong <code>sample()</code>: (1) <code>scaled = np.power(active + epsilon, alpha)</code> → p<sub>i</sub>; (2) <code>probabilities = scaled / scaled.sum()</code> → P(i); (3) <code>weights = np.power(N * probabilities[indices], -beta)</code> rồi <code>weights /= weights.max()</code>. Verify: với TD <code>[0.1,…,5.0]</code>, α=0.6, ε=1e-6 → probs <code>[0.0335 … 0.3504]</code>; seed=42, batch=5, β=0.4 → weights <code>[0.509 0.749 0.509 0.509 1.]</code>. Chạy lại script là đối chứng.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu α = 1 và TD error có outlier (δ = 100) thì chuyện gì xảy ra?</summary>
+      <div class="soc-a">p của outlier nuốt gần như toàn bộ phân bố (α=1: p ∝ |δ| trực tiếp) → buffer chỉ sample đúng transition đó, network overfit vào một trải nghiệm nhiễu (ví dụ terminal reward bất thường). Đây là lý do α &lt; 1 và có ε: α=0.6 làm mềm (power 0.6 nén khoảng cách), ε=1e-6 tránh p=0. Rank-based PER (trong sách) còn robust hơn vì chỉ dùng <em>rank</em>, không dùng giá trị δ tuyệt đối.</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Importance weight — đánh đổi bias vs variance thế nào?</summary>
+      <div class="soc-a">Không weight (β=0): gradient unbiased? Không — bị <strong>bias</strong> theo p, nhưng variance thấp. Weight full (β=1): bias≈0 nhưng weight lệch (0.096 → 1.0 trong demo) làm <strong>variance</strong> của gradient tăng. Anneal β: bắt đầu biased-but-stable, dần unbiased-when-stable. Đây là classic bias–variance trade-off, cùng họ với exploration (18.5) và target network (18.10).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Failure</span>PER có thể thất bại/bug thế nào?</summary>
+      <div class="soc-a">(1) Quên nhân w vào loss → bias không được correction; (2) Quên <code>update_priorities</code> sau khi tính TD → sample theo priority cũ (giống uniform giả danh); (3) priority=0 không ε → transition chết trong buffer; (4) Dùng δ có dấu thay vì <code>abs(δ)</code> → priority âm, <code>rng.choice(p=...)</code> báo lỗi; (5) β để cố định 0.4 → bias tồn tại mãi; (6) buffer lớn mà sample O(N) mỗi bước (script) → bottleneck, cần sum-tree O(log N).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao verify buffer PER đúng?</summary>
+      <div class="soc-a">(1) <strong>Fixed seed</strong>: chạy <code>12_…py</code> với seed=42 phải ra đúng <code>[7,5,7,7,2]</code> và probs <code>[0.0335 … 0.3504]</code>; (2) <strong>α=0 → uniform</strong>: probs = 0.125 cả 8 (test nhanh); (3) <strong>Σ p<sub>i</sub> = 1</strong> và p<sub>i</sub> &gt; 0 luôn (nhờ ε); (4) <strong>w ≤ 1</strong> sau chuẩn hoá max; (5) <strong>update_priorities</strong> đúng bằng |δ|+ε — unit test với 1 phần tử; (6) Monte Carlo 1000 lượt: empirical → p<sub>i</sub> (lab ở trên).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ PER với các bài còn lại của chương 18?</summary>
+      <div class="soc-a">18.9 (08) uniform replay — điểm xuất phát; 18.10 (09) target network giải quyết instability khác (moving target); script 10 (Double DQN) sửa overestimation; 18.12 (11) Dueling tách V/A; <strong>18.14 (13)</strong> ghép Double + Dueling + PER trên CartPole — PER là mảnh ghép sample-efficiency; 18.5 (04) exploration cũng là "ưu tiên phần chưa biết" — PER ưu tiên theo TD error thay vì đếm lượt thăm. Sách: Schaul et al. 2015 (PER paper).</div>
+      </details>
+
+      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng PER vào training thực tế thế nào?</summary>
+      <div class="soc-a">(1) Bắt đầu với α=0.6, β=0.4 anneal linear về 1.0 theo tiến trình train; (2) Log histogram priority + weight để theo dõi phân bố; (3) Nâng cấp sum-tree khi capacity &gt; 10⁵; (4) Ưu tiên ghép với Double + Dueling (bài 18.14) thay vì PER đơn lẻ; (5) Nếu môi trường TD error đã đều (task đơn giản) — đừng thêm PER, giữ uniform cho dễ debug. <strong>Production check:</strong> so learning curve PER vs uniform cùng seed — chỉ ship khi lợi ích nhất quán.</div>
+      </details>
+    </div>
+    </div>
 </section>
 
 <section class="band section" id="implementation">
@@ -1064,6 +1109,7 @@ Sampling probabilities: [0.0335 0.0508 0.0648 0.077  0.088  0.1334 0.2022 0.3504
       <span class="eyebrow">Experiment — Interactive Visualization</span>
     </div>
     <h2>Lab PER — kéo α, β và xem phân bố sample đổi theo</h2>
+<p class="run-label-row" style="margin:6px 0 10px"><span class="run-label" data-run="PRECOMPUTED FROM PYTHON" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #1d4ed8;color:#1d4ed8;background:#e8eefc;margin-right:6px">PRECOMPUTED FROM PYTHON</span><span class="run-label" data-run="LIVE IN BROWSER" style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #0a7d33;color:#0a7d33;background:#e6f6ec;margin-right:6px">LIVE IN BROWSER</span></p>
     <p class="intro prose">
       Lab dùng đúng TD errors của script (8 phần tử, ε = 1e-6). Kéo
       <strong>α</strong> để thấy phân bố xác suất sample thay đổi (α=0 →
@@ -1325,53 +1371,7 @@ Sampling probabilities: [0.0335 0.0508 0.0648 0.077  0.088  0.1334 0.2022 0.3504
       <div class="answer" id="a6" hidden>
         Vì <strong>w = (N·P(i))<sup>−β</sup> / max</strong> — exponent âm nên P(i) càng lớn thì w càng nhỏ. Id 7 có p=0.3504 (cao nhất) → bị sample nhiều → phải <em>down-weight</em> để không dominate gradient; id 2 (p=0.0648, hiếm nhất trong batch) có w lớn nhất (1.0). Đây là essence của IS correction: bù lại việc PER sample thiên vị về high-|δ|, khôi phục lại kỳ vọng theo phân bố đều.
       </div>
-    </div>
-
-    <h3 style="margin-top:30px">Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
-    <p class="intro prose" style="margin-bottom:0">
-      Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so
-      hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
-    </p>
-
-    <div class="socratic">
-      <details class="soc"><summary><span class="soc-tier">Why</span>Vì sao uniform replay lại lãng phí sample trong DQN?</summary>
-      <div class="soc-a">Vì network học tiến bộ không đều: sau vài epoch, phần lớn transition đã có |δ| nhỏ (network dự đoán đúng) — sample chúng lại hầu như không thêm thông tin mới. Nhưng uniform vẫn đều tay 1/N cho chúng, trong khi transition "chưa học được" (|δ| lớn, hiếm) thì bị sample ít. <strong>Tự kiểm chứng:</strong> train DQN vài chục episode, log histogram |δ| — sẽ thấy phân bố lệch mạnh về 0, đúng giả định PER khai thác.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What</span>Bản chất của proportional PER là gì?</summary>
-      <div class="soc-a">Chuyển TD error thành xác suất sample: <strong>p<sub>i</sub> = (|δ<sub>i</sub>|+ε)<sup>α</sup></strong>, rồi chuẩn hoá P(i) = p<sub>i</sub>/Σp<sub>j</sub>. Đó là một biến đổi đơn điệu có tham số: α điều khiển "mức độ thiên vị" của sampling — từ uniform (α=0) tới full-priority (α=1). Cấu trúc bên trong chỉ là mảng priorities + mảng data (ring buffer), không cần neural net nào.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">How</span>Làm sao tính đúng p<sub>i</sub> và w<sub>i</sub> theo script?</summary>
-      <div class="soc-a">Ba bước trong <code>sample()</code>: (1) <code>scaled = np.power(active + epsilon, alpha)</code> → p<sub>i</sub>; (2) <code>probabilities = scaled / scaled.sum()</code> → P(i); (3) <code>weights = np.power(N * probabilities[indices], -beta)</code> rồi <code>weights /= weights.max()</code>. Verify: với TD <code>[0.1,…,5.0]</code>, α=0.6, ε=1e-6 → probs <code>[0.0335 … 0.3504]</code>; seed=42, batch=5, β=0.4 → weights <code>[0.509 0.749 0.509 0.509 1.]</code>. Chạy lại script là đối chứng.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">What if</span>Nếu α = 1 và TD error có outlier (δ = 100) thì chuyện gì xảy ra?</summary>
-      <div class="soc-a">p của outlier nuốt gần như toàn bộ phân bố (α=1: p ∝ |δ| trực tiếp) → buffer chỉ sample đúng transition đó, network overfit vào một trải nghiệm nhiễu (ví dụ terminal reward bất thường). Đây là lý do α &lt; 1 và có ε: α=0.6 làm mềm (power 0.6 nén khoảng cách), ε=1e-6 tránh p=0. Rank-based PER (trong sách) còn robust hơn vì chỉ dùng <em>rank</em>, không dùng giá trị δ tuyệt đối.</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Trade-offs</span>Importance weight — đánh đổi bias vs variance thế nào?</summary>
-      <div class="soc-a">Không weight (β=0): gradient unbiased? Không — bị <strong>bias</strong> theo p, nhưng variance thấp. Weight full (β=1): bias≈0 nhưng weight lệch (0.096 → 1.0 trong demo) làm <strong>variance</strong> của gradient tăng. Anneal β: bắt đầu biased-but-stable, dần unbiased-when-stable. Đây là classic bias–variance trade-off, cùng họ với exploration (18.5) và target network (18.10).</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Failure</span>PER có thể thất bại/bug thế nào?</summary>
-      <div class="soc-a">(1) Quên nhân w vào loss → bias không được correction; (2) Quên <code>update_priorities</code> sau khi tính TD → sample theo priority cũ (giống uniform giả danh); (3) priority=0 không ε → transition chết trong buffer; (4) Dùng δ có dấu thay vì <code>abs(δ)</code> → priority âm, <code>rng.choice(p=...)</code> báo lỗi; (5) β để cố định 0.4 → bias tồn tại mãi; (6) buffer lớn mà sample O(N) mỗi bước (script) → bottleneck, cần sum-tree O(log N).</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Verification</span>Làm sao verify buffer PER đúng?</summary>
-      <div class="soc-a">(1) <strong>Fixed seed</strong>: chạy <code>12_…py</code> với seed=42 phải ra đúng <code>[7,5,7,7,2]</code> và probs <code>[0.0335 … 0.3504]</code>; (2) <strong>α=0 → uniform</strong>: probs = 0.125 cả 8 (test nhanh); (3) <strong>Σ p<sub>i</sub> = 1</strong> và p<sub>i</sub> &gt; 0 luôn (nhờ ε); (4) <strong>w ≤ 1</strong> sau chuẩn hoá max; (5) <strong>update_priorities</strong> đúng bằng |δ|+ε — unit test với 1 phần tử; (6) Monte Carlo 1000 lượt: empirical → p<sub>i</sub> (lab ở trên).</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Connection</span>Liên hệ PER với các bài còn lại của chương 18?</summary>
-      <div class="soc-a">18.9 (08) uniform replay — điểm xuất phát; 18.10 (09) target network giải quyết instability khác (moving target); script 10 (Double DQN) sửa overestimation; 18.12 (11) Dueling tách V/A; <strong>18.14 (13)</strong> ghép Double + Dueling + PER trên CartPole — PER là mảnh ghép sample-efficiency; 18.5 (04) exploration cũng là "ưu tiên phần chưa biết" — PER ưu tiên theo TD error thay vì đếm lượt thăm. Sách: Schaul et al. 2015 (PER paper).</div>
-      </details>
-
-      <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng PER vào training thực tế thế nào?</summary>
-      <div class="soc-a">(1) Bắt đầu với α=0.6, β=0.4 anneal linear về 1.0 theo tiến trình train; (2) Log histogram priority + weight để theo dõi phân bố; (3) Nâng cấp sum-tree khi capacity &gt; 10⁵; (4) Ưu tiên ghép với Double + Dueling (bài 18.14) thay vì PER đơn lẻ; (5) Nếu môi trường TD error đã đều (task đơn giản) — đừng thêm PER, giữ uniform cho dễ debug. <strong>Production check:</strong> so learning curve PER vs uniform cùng seed — chỉ ship khi lợi ích nhất quán.</div>
-      </details>
-    </div>
-
-    <div class="qbox" style="border-left:3px solid var(--c1)">
+    </div><div class="qbox" style="border-left:3px solid var(--c1)">
       <p class="q">
         <strong>Mini project:</strong> trong Notebook:
         (1) copy <code>PrioritizedReplayBuffer</code> từ
@@ -1659,3 +1659,4 @@ try {
 boxes.forEach(b => b.addEventListener("change", updateProgress));
 updateProgress();
 </script>
+</html>

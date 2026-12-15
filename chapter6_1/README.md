@@ -13,7 +13,7 @@ train accuracy, và điều gì xảy khi cây mọc tự do (overfit).
 | --- | --- |
 | `interactive_lesson_6_1.html` | Trang học tương tác 5 khối (Theory → Assessment), đổi depth/criterion/min_samples_leaf |
 | `lesson_6_1_decision_tree.ipynb` | Notebook bài học: fit cây depth=2, export_text, dự đoán, plot_tree, hold-out sweep + checklist |
-| `lesson_6_1_decision_tree.py` | Script gốc (cùng bản ở thư mục cha) — chạy toàn bộ ví dụ sách |
+| `lesson_6_1_decision_tree.py` | Script gốc — chạy toàn bộ ví dụ sách |
 | `generate_solutions.py` | Train trước 17 cây + hold-out metrics (20 config), xuất JSON và biểu đồ |
 | `lesson_6_1_solutions.json` | 17 cây đã train cho demo HTML (trình duyệt traverse cây, không `.fit()`) |
 | `outputs/lesson_6_1_metrics.csv` | Bảng accuracy hold-out (75/25) |
