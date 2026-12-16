@@ -831,6 +831,34 @@ table.preds td .good { color: var(--success); font-weight: 600; }
   margin-left: 2px;
 }
 .soc-a strong { color: var(--fg); }
+/* aliases: renamed extras (sq/prow/ebox) keep identical styling */
+.sq {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.sq summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.sq summary::-webkit-details-marker { display: none; }
+.sq summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.sq[open] summary::after { content: "\2212"; }
+.sq[open] summary { margin-bottom: 8px; }
 @media (max-width: 560px) {
   .frame-row { grid-template-columns: 1fr; gap: 2px; }
 }
@@ -899,6 +927,15 @@ ra chung một mạng này gọi là <strong>multi-output model</strong> (mô h�
 đầu ra). Bài này train trên dữ liệu hình dạng tổng hợp 64x64, verify kiến trúc
 <strong>110.534 tham số</strong>, và xem dự đoán trên 6 mẫu thật.
 </p>
+<div style="margin:14px 0 6px;padding:14px 18px;border:1px solid var(--line);border-radius:14px;background:var(--surface-2)">
+<p style="margin:0 0 8px;font-size:.98rem"><strong>🎯 Mục tiêu học tập — sau bài này bạn có thể:</strong></p>
+<ol style="margin:0;padding-left:20px;font-size:.93rem;line-height:1.8">
+<li>Giải thích vì sao 2 task chia sẻ backbone.</li>
+<li>Đọc chuẩn normalized bbox (cx,cy,w,h) ∈ [0,1]⁴.</li>
+<li>Verify multi-output model bằng summary + predict (softmax sum=1, sigmoid ∈ [0,1]⁴).</li>
+<li>Phân tích loss weighting giữa class head và box head.</li>
+</ol>
+</div>
 <ul class="chips">
 <li>Multi-output CNN</li>
 <li>Shared backbone</li>
@@ -1114,6 +1151,18 @@ hướng dẫn. Đây là cách một senior engineer học khi đọc paper.
 
 <details class="soc"><summary><span class="soc-tier">Application</span>Áp dụng multi-output vào sản phẩm thực tế?</summary>
 <div class="soc-a">(1) <strong>Face recognition + age estimation</strong>: shared backbone (ResNet50), 2 heads (face ID softmax + age regression); (2) <strong>Object detection + classification</strong>: backbone + 2 heads (bbox regression + class prediction) — YOLO, SSD; (3) <strong>Pose estimation + action recognition</strong>: backbone + 2 heads (keypoints regression + action classification). <strong>Trong production:</strong> dùng pretrained backbone (ImageNet), fine-tune trên dataset cụ thể, loss weights tune theo task importance.</div>
+</details>
+
+<details class="sq"><summary><span class="soc-tier">Analysis</span>Nếu box_loss_weight quá thấp thì điều gì xảy ra với bbox?</summary>
+<div class="soc-a">box_loss_weight quá thấp → gradient từ box head không đủ mạnh so với class head, bbox dự đoán "tè" (co cụm) về trung tâm ảnh (cx≈0, cy≈0,5) — vì đó là giá trị kỳ vọng gần đúng nhất khi model chưa học được vị trí thật. Giải thích bằng gradient chung của shared backbone: backbone nhận gradient gộp từ cả 2 head, weight box quá nhỏ nghĩa là backbone tối ưu chủ yếu cho classification → feature thiên về "là gì" chứ không "ở đâu", box head chỉ nhận được feature mờ vị trí. <strong>Tự kiểm chứng:</strong> train với box_loss_weight=0.01, so box MAE với weight=2.0 — MAE nặng hơn rõ rệt, visualize box dự đoán co về tâm.</div>
+</details>
+
+<details class="sq"><summary><span class="soc-tier">Evaluation</span>2 model riêng (class + box) vs 1 multi-output — chấm điểm thế nào?</summary>
+<div class="soc-a">Chấm theo 3 tiêu chí: (1) <strong>Params</strong> — multi-output ~110.534 vs 2 model riêng ~200.000 → thắng multi-output; (2) <strong>Latency</strong> — 1 lần inference vs 2 lần → thắng multi-output; (3) <strong>Chất lượng feature</strong> — 2 task liên quan thì shared gradient làm feature giàu ngữ cảnh hơn (multi-output thắng), 2 task độc lập thì 2 model riêng thắng vì không bị gradient của task kia chi phối. Khi nào chọn cái nào: task liên quan + cần tốc độ + dataset vừa phải → multi-output; task độc lập, hoặc từng task cần tối ưu riêng biệt (loss, augment, architecture khác nhau) → 2 model riêng. <strong>Tự kiểm chứng:</strong> train 2 model riêng trên cùng data, so total params, inference time và validation metrics của từng task.</div>
+</details>
+
+<details class="sq"><summary><span class="soc-tier">Creation</span>Thiết kế head 3 đầu cho bài toán detect 1 vật thể?</summary>
+<div class="soc-a">Trên 1 shared backbone (3 khối Conv2D + GAP → vector 128), tách 3 heads: (1) <strong>Class head</strong>: Dense(128) → Dense(n_classes, softmax) — output shape (None, n_classes); (2) <strong>Bbox head</strong>: Dense(128) → Dense(4, sigmoid) — output shape (None, 4), dạng normalized (cx,cy,w,h) ∈ [0,1]⁴; (3) <strong>Confidence head</strong>: Dense(128) → Dense(1, sigmoid) — output shape (None, 1), xác suất có vật thể (objectness). Loss gộp: L = w₁·L_class + w₂·L_box + w₃·L_conf, trong đó L_class = sparse_categorical_crossentropy, L_box = MSE, L_conf = binary_crossentropy; weight theo độ quan trọng (ví dụ 1.0 / 2.0 / 1.0). <strong>Tự kiểm chứng:</strong> model.summary() kiểm tra đúng 3 output shape; predict 1 ảnh → softmax sum = 1, sigmoid ∈ [0,1].</div>
 </details>
 </div>
 
@@ -1348,6 +1397,17 @@ Thử <strong>Circle only</strong>: xem 3 mẫu circle với bbox ground-truth (
 </div>
 </div>
 
+<div class="v2-box" style="margin-top:22px;border-left:3px solid var(--c1)">
+<h4>🔬 Thí nghiệm tham số — script 09_classification_and_localization_toy.py</h4>
+<p style="margin:0 0 6px;font-size:.93rem"><strong>GHI BẢNG trước khi đọc kết luận:</strong> chạy từng biến thể, ghi lại class_acc và box_error vào bảng riêng, rồi mới đối chiếu hướng trade-off.</p>
+<ul>
+<li><strong>E1 — box_loss_weight ×0.5 vs ×2 vs ×4:</strong> class_acc và box_error "đánh đổi" thế nào? Tìm điểm cân bằng.</li>
+<li><strong>E2 — thêm Conv2D(256) vào backbone:</strong> params từ 110.534 lên bao nhiêu? Với 3.000 train, overfit chưa? (đếm params tay trước)</li>
+<li><strong>E3 — --epochs 8 vs 20:</strong> box_error giảm bao nhiêu? Có plateau sớm không?</li>
+<li><strong>E4 — thay Dense(4, sigmoid) bằng Dense(4, linear):</strong> box có vượt [0,1] không? Hậu quả khi tính IoU?</li>
+</ul>
+</div>
+
 <h3 style="margin-top:26px">Bảng 1 · Layer params breakdown</h3>
 <div class="tbl-wrap">
 <table class="preds">
@@ -1557,6 +1617,22 @@ Sigmoid cho regression (giá trị liên tục), softmax cho classification (pro
 <div><dt>GlobalAveragePooling2D</dt><dd>Trung bình mỗi feature map → vector 1D. Thay thế Flatten, tiết kiệm params, giảm overfitting.</dd></div>
 <div><dt>sparse_categorical_crossentropy</dt><dd>Loss cho classification với integer labels (0, 1, 2...). Softmax activation ở đầu ra.</dd></div>
 </dl>
+
+<div class="v2-box" style="margin-top:22px">
+<h4>🗺️ Knowledge Map</h4>
+<p style="margin:0;font-size:.93rem">Pretrained inference (14.9) → Classification &amp; Localization (bài này) → IoU + NMS (14.11) → Detection grid head (14.14). Bài này dùng lại pretrained-style backbone + sigmoid output (14.1); nối tiếp IoU (14.11) để ĐÁNH GIÁ chất lượng bbox ở bài sau.</p>
+</div>
+
+<div class="v2-box" style="margin-top:14px">
+<h4>✅ Mastery Checklist (L1–L4)</h4>
+<ul>
+<li><strong>L1:</strong> giải thích multi-output vs 2 model; đọc được format normalized bbox.</li>
+<li><strong>L2:</strong> verify được output ranges (softmax sum=1, sigmoid∈[0,1]⁴) và tổng params 110.534.</li>
+<li><strong>L3:</strong> chạy E1 (2 giá trị box_loss_weight) + chẩn đoán 1 lỗi (bbox NaN, loss lệch phế).</li>
+<li><strong>L4:</strong> thiết kế loss weighting cho bài toán 3 lớp imbalance của em, dự đoán trước hướng trade-off.</li>
+</ul>
+<p style="margin:8px 0 0;font-size:.93rem"><strong>Chuyển bài khi:</strong> giải thích được vì sao chia sẻ backbone tiết kiệm params + chạy E1 thành công.</p>
+</div>
 </div>
 </section>
 

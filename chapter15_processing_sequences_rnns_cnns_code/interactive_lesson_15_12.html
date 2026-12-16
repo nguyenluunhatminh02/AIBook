@@ -520,6 +520,58 @@ details.soc .tier-label {
   .frame-row { grid-template-columns: 1fr; }
   .frame-k { font-size: 0.9rem; }
 }
+/* ===== class aliases: sq/prow/ebox (duplicated from soc/frame-row/easybox) ===== */
+.ebox { background: var(--surface-2);
+  border-left: 4px solid var(--c1);
+  padding: 20px;
+  border-radius: 6px;
+  margin: 20px 0; }
+.ebox p { margin-bottom: 8px; }
+.ebox .plain { font-size: 0.9rem; color: var(--muted); margin-top: 12px; }
+.prow { display: grid;
+  grid-template-columns: 200px 1fr;
+  gap: 16px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line); }
+.prow:last-child { border-bottom: none; }
+details.sq { background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin: 12px 0; }
+details.sq summary { padding: 14px 18px;
+  cursor: pointer;
+  font-weight: 600;
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center; }
+details.sq summary::after { content: "▼"; transition: transform 0.2s; }
+details.sq[open] summary::after { transform: rotate(180deg); }
+details.sq .tier { padding: 14px 18px;
+  border-top: 1px solid var(--line); }
+details.sq .tier-label { display: inline-block;
+  background: var(--c0);
+  color: white;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  margin-right: 8px; }
+.sq { background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px; }
+.sq summary { cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5; }
+.sq summary::-webkit-details-marker { display: none; }
+@media (max-width: 768px) {
+  .prow { grid-template-columns: 1fr; }
+}
 </style>
 </head>
 <body>
@@ -839,6 +891,58 @@ Input shape: (<span class="tok-n">1</span>,⁫ <span class="tok-n">112</span>,�
       Chọn cấu hình và xem output shape, số parameters, và so sánh với các kiến trúc khác.
     </p>
 
+    <div class="diagram" style="background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:18px;margin:16px 0;font-family:monospace;font-size:.85rem;line-height:1.6;overflow-x:auto;">
+      <strong style="display:block;margin-bottom:10px;font-family:inherit;">Luồng dữ liệu trong Conv1D + GRU Hybrid:</strong>
+      <pre style="margin:0;white-space:pre;">
+Input Sequence
+(112 steps, F features)
+        │
+        ▼
+┌─────────────────────────────────┐
+│ Conv1D(filters=32, kernel=4,    │
+│        stride=2, padding=valid) │
+│                                 │
+│ Output shape: (55, 32)          │
+│                                 │
+│ • Kernel=4: nhìn 4 bước cùng lúc│
+│ • Stride=2: nhảy 2 bước mỗi lần │
+│ • Giảm 112 → 55 steps (50%)     │
+└─────────────────────────────────┘
+        │
+        ▼
+┌─────────────────────────────────┐
+│ GRU(units=32,                   │
+│     return_sequences=True)      │
+│                                 │
+│ Output shape: (55, 32)          │
+│                                 │
+│ • Đọc 55 steps đã nén           │
+│ • Bắt long-range dependencies   │
+│ • Trả về mọi step (seq2seq)     │
+└─────────────────────────────────┘
+        │
+        ▼
+┌─────────────────────────────────┐
+│ Dense(units=5)                  │
+│                                 │
+│ Output shape: (55, 5)           │
+│                                 │
+│ • Dự báo 5 features cho mỗi step│
+└─────────────────────────────────┘
+      </pre>
+    </div>
+
+    <div class="explanation" style="margin:16px 0;">
+      <h4 style="margin-bottom:10px;color:var(--c0-ink);">Ta đang nhìn thấy gì trong luồng dữ liệu này?</h4>
+      <ol style="line-height:1.8;">
+        <li><strong>Input 112 bước</strong> là chuỗi thời gian gốc — mỗi bước có F features (ví dụ: nhiệt độ, độ ẩm, áp suất). Model nhận toàn bộ chuỗi này để dự báo tương lai.</li>
+        <li><strong>Conv1D đóng vai trò "người tóm tắt"</strong> — thay vì để GRU đọc cả 112 bước (chậm, tốn bộ nhớ), Conv1D nhìn qua cửa sổ 4 bước rồi nhảy 2 bước, tạo ra 55 "điểm tóm tắt". Mỗi điểm này chứa thông tin local từ 4 bước gốc.</li>
+        <li><strong>GRU nhận 55 điểm tóm tắt</strong> và xây dựng hiểu biết về mối quan hệ dài hạn giữa các điểm này. Vì chuỗi đã ngắn hơn 50%, GRU chạy nhanh hơn và ít gặp vấn đề gradient hơn.</li>
+        <li><strong>return_sequences=True</strong> đảm bảo GRU trả về output cho <em>mỗi</em> trong 55 bước, không chỉ bước cuối. Điều này cần thiết cho bài toán sequence-to-sequence (dự báo nhiều bước tương lai).</li>
+        <li><strong>Dense layer</strong> biến đổi 32 features từ GRU thành 5 features dự báo cho mỗi bước. Tổng cộng, model dự báo 55 bước tương lai, mỗi bước 5 features.</li>
+      </ol>
+    </div>
+
     <div class="lab-controls">
       <label for="arch-select">Kiến trúc model:</label>
       <select id="arch-select">
@@ -926,6 +1030,30 @@ Chọn kiến trúc và tham số để xem chi tiết...
       <li><strong>Stride quá lớn</strong>: Stride=4 giảm 75% nhưng mất nhiều thông tin. Bắt đầu với stride=2, chỉ tăng nếu cần.</li>
       <li><strong>return_sequences=False</strong>: Quên set → chỉ được output 1 step. Nếu cần sequence-to-sequence, phải set <code>True</code>.</li>
     </ul>
+
+    <h3 style="margin-top:26px">Trong pipeline thực tế</h3>
+    <p>Khi triển khai Conv1D + GRU hybrid vào production, bạn thường gặp các tình huống sau:</p>
+    <ul class="vars">
+      <li><strong>Preprocessing pipeline</strong>: Dữ liệu thô → chuẩn hóa (StandardScaler/MinMaxScaler) → tạo sequences (sliding window) → split train/val/test. Conv1D nhạy cảm với scale, nên chuẩn hóa là bắt buộc.</li>
+      <li><strong>Hyperparameter tuning</strong>: Thử grid search hoặc random search trên kernel_size (3, 5, 7), stride (1, 2, 4), GRU units (16, 32, 64). Dùng EarlyStopping để tránh overfitting.</li>
+      <li><strong>Monitoring</strong>: Theo dõi training loss vs validation loss. Nếu validation loss tăng trong khi training loss giảm → overfitting. Thử dropout (0.2-0.3) hoặc giảm GRU units.</li>
+    </ul>
+
+    <h3 style="margin-top:26px">So sánh nhanh với anh em</h3>
+    <div class="cards" style="margin-top:12px;">
+      <div class="card">
+        <h4 style="margin-bottom:8px;">GRU-only</h4>
+        <p style="font-size:.9rem;">Đọc toàn bộ 112 bước. Chậm hơn, nhiều tham số hơn (~3,900), nhưng giữ nguyên độ phân giải thời gian. Phù hợp khi sequence ngắn hoặc cần dự báo chính xác từng bước.</p>
+      </div>
+      <div class="card">
+        <h4 style="margin-bottom:8px;">Conv1D-only</h4>
+        <p style="font-size:.9rem;">Chỉ dùng Conv1D, không có GRU. Nhanh nhất (~840 tham số), nhưng không bắt được long-range dependencies. Phù hợp khi patterns chủ yếu là local.</p>
+      </div>
+      <div class="card">
+        <h4 style="margin-bottom:8px;">Hybrid (Conv1D + GRU)</h4>
+        <p style="font-size:.9rem;">Kết hợp cả hai: Conv1D nén chuỗi, GRU bắt long-range. Cân bằng giữa tốc độ và khả năng mô hình hóa. Phù hợp cho sequence dài (>100 steps) với cả local và global patterns.</p>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -948,53 +1076,55 @@ Chọn kiến trúc và tham số để xem chi tiết...
     </ul>
 
     <h3 style="margin-top:26px">Quiz — 6 câu hỏi</h3>
-    <details class="reveal">
-      <summary>Câu 1: Conv1D(kernel=4, stride=2, valid) với input length 112 → output length?</summary>
-      <div class="content">
+    <p class="intro" style="margin-bottom:16px;font-style:italic;">Trả lời bằng lời trước khi mở đáp án.</p>
+
+    <div class="quiz-item" style="margin:16px 0;">
+      <p><strong>Câu 1:</strong> Conv1D(kernel=4, stride=2, valid) với input length 112 → output length?</p>
+      <details class="sq"><summary>Hiện đáp án</summary>
         <p><strong>Đáp án:</strong> 55</p>
         <p>Công thức: floor((112 - 4) / 2) + 1 = floor(108 / 2) + 1 = 54 + 1 = 55</p>
-      </div>
-    </details>
+      </details>
+    </div>
 
-    <details class="reveal">
-      <summary>Câu 2: Tại sao target slicing là 3::2 mà không phải 0::2?</summary>
-      <div class="content">
+    <div class="quiz-item" style="margin:16px 0;">
+      <p><strong>Câu 2:</strong> Tại sao target slicing là 3::2 mà không phải 0::2?</p>
+      <details class="sq"><summary>Hiện đáp án</summary>
         <p><strong>Đáp án:</strong> Để align với receptive field của Conv1D.</p>
         <p>Conv1D với kernel=4, stride=2: output tại position 0 nhìn inputs [0,1,2,3], position 1 nhìn [2,3,4,5] — tức output j nhìn [2j, 2j+1, 2j+2, 2j+3]. Center của [0,1,2,3] là 1.5 (không nguyên số) nên không thể align theo center. Thay vào đó, slicing <code>3::2</code> chọn index 3, 5, 7, ... — vị trí cuối cùng của mỗi receptive field — nên output j được gán với target Y[2j+3]: cùng offset trong hai window, cho horizon cố định 112 bước sau input cuối của receptive field.</p>
-      </div>
-    </details>
+      </details>
+    </div>
 
-    <details class="reveal">
-      <summary>Câu 3: return_sequences=True vs False — khi nào dùng?</summary>
-      <div class="content">
+    <div class="quiz-item" style="margin:16px 0;">
+      <p><strong>Câu 3:</strong> return_sequences=True vs False — khi nào dùng?</p>
+      <details class="sq"><summary>Hiện đáp án</summary>
         <p><strong>Đáp án:</strong> True khi cần sequence output (many-to-many), False khi chỉ cần last step (many-to-one).</p>
         <p>Bài này: sequence-to-sequence forecasting → True. Nếu chỉ dự báo 1 bước ahead → False.</p>
-      </div>
-    </details>
+      </details>
+    </div>
 
-    <details class="reveal">
-      <summary>Câu 4: Ưu điểm của hybrid Conv1D+GRU so với GRU-only?</summary>
-      <div class="content">
+    <div class="quiz-item" style="margin:16px 0;">
+      <p><strong>Câu 4:</strong> Ưu điểm của hybrid Conv1D+GRU so với GRU-only?</p>
+      <details class="sq"><summary>Hiện đáp án</summary>
         <p><strong>Đáp án:</strong> Giảm 50% sequence length → GRU nhanh hơn, ít gradient issues hơn.</p>
         <p>Conv1D bắt local patterns, GRU bắt long-range dependencies → kết hợp cả hai.</p>
-      </div>
-    </details>
+      </details>
+    </div>
 
-    <details class="reveal">
-      <summary>Câu 5: Nhược điểm của downsampling?</summary>
-      <div class="content">
+    <div class="quiz-item" style="margin:16px 0;">
+      <p><strong>Câu 5:</strong> Nhược điểm của downsampling?</p>
+      <details class="sq"><summary>Hiện đáp án</summary>
         <p><strong>Đáp án:</strong> Mất độ phân giải thời gian, có thể bỏ qua patterns ngắn.</p>
         <p>Nếu cần dự báo chính xác từng bước, downsampling không phù hợp. Trade-off: speed vs resolution.</p>
-      </div>
-    </details>
+      </details>
+    </div>
 
-    <details class="reveal">
-      <summary>Câu 6: Khi nào nên dùng dilated Conv1D thay vì stride?</summary>
-      <div class="content">
+    <div class="quiz-item" style="margin:16px 0;">
+      <p><strong>Câu 6:</strong> Khi nào nên dùng dilated Conv1D thay vì stride?</p>
+      <details class="sq"><summary>Hiện đáp án</summary>
         <p><strong>Đáp án:</strong> Khi cần receptive field lớn mà không giảm độ dài sequence.</p>
         <p>Dilated Conv1D tăng receptive field theo cấp số nhân (1, 2, 4, 8...) mà giữ nguyên output length. Phù hợp khi cần cả local và global patterns.</p>
-      </div>
-    </details>
+      </details>
+    </div>
 
     <h3 style="margin-top:26px">Mini project</h3>
     <div class="defn">
@@ -1037,6 +1167,22 @@ Chọn kiến trúc và tham số để xem chi tiết...
         Parameter của RNN — True trả về mọi step, False chỉ trả về step cuối
       </div>
     </div>
+
+    <h3 style="margin-top:26px">Knowledge Map</h3>
+    <ul class="takeaways">
+      <li><strong>Từ 15.11 (LSTM vs GRU):</strong> GRU với return_sequences — bài này cho Conv1D "tóm tắt" chuỗi trước khi GRU đọc.</li>
+      <li><strong>Bài này:</strong> kernel=4, stride=2 nén 112→55 bước, target slicing <code>3::2</code> để align, tổng 7,173 tham số.</li>
+      <li><strong>Sang 15.13 (Conv1D-only):</strong> bỏ hẳn GRU — chỉ còn causal Conv1D; kỹ năng align shape này cũng là nền cho 15.16 (seq2seq).</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Mastery Checklist (L0–L4)</h3>
+    <ul class="takeaways">
+      <li><strong>L1 — Recognition:</strong> Giải thích được downsampling, <code>return_sequences=True</code> và tại sao phải slicing target.</li>
+      <li><strong>L2 — Understanding:</strong> Tính được floor((112−4)/2)+1 = 55 và đếm <code>Y[:, 3::2, :]</code> = 55 phần tử (index 3,5,…,111).</li>
+      <li><strong>L3 — Application:</strong> Chạy được <code>11_conv1d_gru_hybrid.py</code>, sửa kernel/stride, tự assert shape trước <code>fit()</code>.</li>
+      <li><strong>L4 — Transfer:</strong> So sánh GRU-only / Conv1D-only / hybrid trên cùng dữ liệu, chọn kiến trúc theo trade-off tốc độ ↔ độ phân giải.</li>
+      <li><strong>Gate sang 15.13:</strong> Dự đoán được output shape của mọi layer trong model.summary() mà không cần chạy.</li>
+    </ul>
   </div>
 </section>
 
@@ -1107,7 +1253,7 @@ strideSlider.addEventListener('input', updateLab);
 updateLab();
 
 // Reveal logic
-document.querySelectorAll('.reveal, .soc').forEach(el => {
+document.querySelectorAll('.reveal, .soc, .sq').forEach(el => {
   el.addEventListener('toggle', function() {
     if (this.open) {
       // Save progress

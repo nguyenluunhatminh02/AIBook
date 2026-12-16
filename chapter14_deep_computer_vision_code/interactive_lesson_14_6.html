@@ -1005,7 +1005,7 @@ backbone = phần trích đặc chính của mô hình.</div>
     </div>
 
     <div class="v2-box v2-levels">
-      <h4>🧠 Ba cấp độ hiểu</h4>
+      <h4>🧠 Mastery L0–L4 — Ba cấp độ hiểu (tự định vị)</h4>
       <span class="v2-lvl">Level 1 — ELI5 (hình dung bằng mắt thường):</span>
       <p style="margin-top:4px">Hãy coi <code>model.summary()</code> như một <strong>hóa đơn mua hàng</strong>: tổng hóa đơn là 21.306.826 "đồng tham số", riêng tầng Layer4 cuối cùng "mua" 13.121.536 — gần <strong>2/3 hóa đơn chỉ để trả cho một tầng</strong>, trong khi tầng mở đầu (stem) chỉ 9.664, rẻ như vài xu. Nhìn lại 6 thanh màu ở đầu trang: thanh tím Layer4 dài hơn toàn bộ 5 thanh còn lại cộng lại.</p>
       <span class="v2-lvl">Level 2 — Kỹ thuật (cơ chế trong 3 bước):</span>
@@ -1066,6 +1066,7 @@ backbone = phần trích đặc chính của mô hình.</div>
         <li><strong>Bước 4 — tỉ lệ:</strong> 13.121.536 ÷ 21.306.826 = 0,6158 → nhân 100 được <strong>61,58%</strong>. Cộng thêm Layer3 (6.829.056): 19.950.592 ÷ 21.306.826 = <strong>93,63%</strong> nằm ở 2 stage cuối.</li>
       </ol>
       <p style="margin-top:8px;color:var(--muted);font-size:.86rem"><strong>Chú ý quy đổi đơn vị:</strong> 0,6158 là <em>tỷ lệ</em> (chia cho 100), nhân 100 thành <em>phần trăm</em>: 0,6158 × 100 = 61,58%. Muốn đổi sang bộ nhớ: 21.306.826 tham số × 4 byte (fp32 — mỗi số thực 4 byte) = 85.227.304 byte ≈ <strong>85,2 MB</strong>.</p>
+      <p style="margin:10px 0 0;font-size:0.82rem;color:var(--muted)"><strong>Math Load:</strong> ESSENTIAL: shape inference theo stride (128→32→16→8→4) và quy tắc params Keras (conv no-bias k²·Cin·Cout, BN 4C, Dense in·out+out); USEFUL: đọc <code>model.summary()</code>, đổi <code>--image-size</code>/<code>--classes</code> rồi dự đoán params mới (+513 mỗi lớp); ADVANCED: đạo hàm qua shortcut ∂y/∂x = ∂F/∂x + 1 (gradient nhảy thẳng, chống vanishing) và ước lượng FLOPs ∝ spatial × C².</p>
     </div>
 
     <div class="defn" style="border-left-color:var(--c1)">
@@ -1440,6 +1441,22 @@ Non-trainable params: 17,024</span></pre>
           Conv2D vs SeparableConv2D — ý tưởng giảm C² tương tự bottleneck.
           <strong>Lab 07/08</strong>: Xception/ResNet50 pretrained — dùng lại backbone
           thay vì build tay.
+        </p>
+      </div>
+    </div>
+
+    <h3 style="margin-top:26px">Hyperparameter &amp; debug — chỉnh nút nào trước, lỗi nào hay gặp</h3>
+    <div class="grid2">
+      <div class="card">
+        <h4 style="margin-top:0">Thứ tự ưu tiên khi lắp ResNet-34</h4>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>(1) Depth multiplier:</strong> tuple <code>((64,3),(128,4),(256,6),(512,3))</code> = ResNet-34 (16 unit); hạ về <code>(2,2,2,2)</code> ≈ ResNet-18 khi data nhỏ — depth tăng params tuyến tính theo unit, nhưng Layer4 vẫn nuốt ~61% nhờ C². <strong>(2) Stride pattern:</strong> giữ stride 2 <em>chỉ trên conv1 của unit đầu stage mới</em> (Layer2/3/4); Layer1 stride 1 vì 64==64 — đặt stride sai chỗ sẽ lệch phase shortcut và shape. <strong>(3) Projection shortcut threshold:</strong> projection (1×1 conv + BN) chỉ bật khi <code>strides≠1</code> hoặc <code>in_channels≠filters</code> — đúng 3 unit đầu Layer2/3/4; identity khi shape khớp để giữ gradient sạch và không thêm params. <strong>(4) LR + BN:</strong> với mạng 34 tầng không BN, gradient spike (vọt vô hạn) làm NaN loss ngay epoch đầu — luôn giữ <code>use_bias=False</code> + BN, và nếu phải bỏ BN thì clipnorm≈1.0 hoặc hạ LR 10×.
+        </p>
+      </div>
+      <div class="card">
+        <h4 style="margin-top:0">Debug — 4 lỗi hay gặp</h4>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>(1) Gradient spike khi thiếu BN:</strong> stacked ReLU không chuẩn hoá → activation phình theo depth → gradient vọt (NaN/Inf). Fix: giữ BN trong mọi <code>ResidualUnit</code>, hoặc thêm <code>clipnorm=1.0</code> vào optimizer. <strong>(2) Stride ở conv2 thay conv1:</strong> shortcut/gradient lệch phase, accuracy rơi âm thầm — chỉ unit đầu stage mới downsample. <strong>(3) Quên projection khi đổi channels:</strong> <code>x + shortcut</code> crash shape (32×32×64 + 16×16×128) — <code>build()</code> tự thêm 1×1 conv + BN, đừng tắt. <strong>(4) Đếm params kiểu torch (BN=2C):</strong> Keras tính BN=4C (gồm moving stats) → lệch 17.024 so với chuẩn ResNet-34 ImageNet (21.797.672). Luôn đối chiếu <code>count_params()</code> sau mỗi lần sửa kiến trúc.
         </p>
       </div>
     </div>

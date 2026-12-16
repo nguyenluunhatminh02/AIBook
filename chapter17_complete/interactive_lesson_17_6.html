@@ -933,25 +933,50 @@ sampling = quá trình sinh mẫu từ noise.</div>
       <div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span class="frame-v"><em>GAN</em> không cho likelihood, training balance khó. <em>VAE</em> blur do reconstruction + KL trade-off. <em>DDPM</em> đổi lấy: ổn định + chất lượng cao, nhưng <strong>reverse cần T lần model call</strong> — T=4000 (book-scale) chậm hơn nhiều so với GAN 1-pass.</span></div>
     </div>
 
-    <h3 style="margin-top:26px">Cosine variance schedule (Eq. 17-7)</h3>
-    <div class="fx">
-      <span class="lbl">ᾱ_t = f(t)/f(0), f(t)=cos²( ((t/T + s)/(1+s)) · π/2 ), β_t = 1 − α_t (clip ≤ max_beta)</span>
-      s = 0.008 (smooth ở t=0) &nbsp;·&nbsp; max_beta = 0.999
-    </div>
+    <h2>Math Intuition — DDPM</h2>
+    <p class="intro prose">
+      Diffusion là bài toán học nặng về toán — đọc 3 tầng theo thứ tự:
+      L1 trả lời "nhìn thấy gì", L2 "công thức nói gì", L3 "công thức từ đâu ra".
+      Đừng nhảy thẳng vào Level 3 khi Level 1 chưa hình dung được.
+    </p>
+
+    <h3>Level 1 — Trực giác: quay phim &amp; gỡ sương</h3>
+    <p class="intro prose" style="margin-top:8px">
+      Diffusion = quay phim một tờ ảnh rõ nét, từ từ phun sương cho đến khi chỉ còn nhiễu trắng.
+      Sau đó học cách GỠ sương từng bước. Mỗi bước gỡ chỉ cần biết
+      "bức ảnh đang mờ ở mức nào" (timestep <span class="mono">t</span>).
+    </p>
     <ul class="vars">
-      <li><strong>Cosine</strong> giữ tín hiệu ᾱ_t giảm chậm ở đầu, nhanh ở giữa — tốt hơn linear β cho ảnh (Géron Eq. 17-7).</li>
-      <li>Bài này: T=<strong>200</strong> (teaching, CPU) &nbsp;/&nbsp; <code>--book-scale</code> → T=<strong>4000</strong>.</li>
-      <li>Self-test (numpy, đã chạy): T=200, <code>last_alpha_bar = 6.071800129348048e-08</code> &lt; 1e-5 ✓</li>
+      <li><strong>Forward (quay phim)</strong>: không học gì cả — chỉ theo schedule thêm nhiễu Gaussian. Ảnh rõ → mờ dần → pure noise.</li>
+      <li><strong>Reverse (gỡ sương)</strong>: model học "ở mức mờ t này, nhiễu gồm gì?" rồi trừ dần. Mỗi bước chỉ gỡ một phần theo β<sub>t</sub>.</li>
+      <li><strong>Timestep t là điều kiện duy nhất</strong> model cần ngoài ảnh — đó là lý do bắt buộc có time embedding.</li>
     </ul>
 
-    <h3 style="margin-top:26px">Forward process q(x<sub>t</sub>|x<sub>0</sub>) — Eq. 17-6</h3>
+    <h3 style="margin-top:26px">Level 2 — Công thức: ᾱ_t, q(x<sub>t</sub>|x<sub>0</sub>), loss (Eq. 17-6 / 17-7)</h3>
     <div class="fx">
-      <span class="lbl">x_t = √(ᾱ_t) · x_0 + √(1 − ᾱ_t) · ε,  ε ~ N(0, I)</span>
-      không cần lặp t lần — sample trực tiếp x_t từ x_0
+      <span class="lbl">ᾱ_t = ∏_{s=1..t}(1 − β_s) = ∏ α_s &nbsp;·&nbsp; q(x_t|x_0) = N(√ᾱ_t·x_0, (1−ᾱ_t)·I)</span>
+      x_t = √(ᾱ_t) · x_0 + √(1 − ᾱ_t) · ε,  ε ~ N(0, I) &nbsp;·&nbsp; loss = MSE(ε, ε_θ(x_t, t))
     </div>
     <ul class="vars">
-      <li><strong>Shortcut</strong>: q(x<sub>t</sub>|x<sub>0</sub>) là Gaussian với mean √ᾱ<sub>t</sub> x<sub>0</sub> — train chỉ cần 1 sample noise / batch.</li>
-      <li>Lab bên dưới: kéo slider t để xem ᾱ<sub>t</sub> (tín hiệu còn lại) và β<sub>t</sub>.</li>
+      <li><strong>ᾱ_t = ∏(1−β_s)</strong> là "độ rõ còn lại" ở bước t: tích lũy mọi α_s = 1−β_s từ 1 đến t. ᾱ_0 = 1 (sạch hoàn toàn), ᾱ_T ≈ 0 (gần pure noise).</li>
+      <li><strong>β_t theo cosine schedule (Eq. 17-7)</strong>: nhỏ ở đầu/cuối, lớn ở giữa → nhiễu thêm đều, không nuốt chi tiết sớm. ᾱ_t = f(t)/f(0), f(t)=cos²(((t/T+s)/(1+s))·π/2), s=0.008, clip β ≤ 0.999.</li>
+      <li><strong>q(x<sub>t</sub>|x<sub>0</sub>) — Eq. 17-6</strong>: Gaussian với mean √ᾱ<sub>t</sub>·x<sub>0</sub> và độ lệch chuẩn √(1−ᾱ<sub>t</sub>) — <strong>shortcut</strong> sample trực tiếp x_t từ x_0, không lặp t lần; train chỉ cần 1 noise / batch.</li>
+      <li><strong>Loss</strong> = MSE (Huber trong code) giữa ε thật và ε_θ(x_t, t) — model học dự đoán nhiễu đã thêm, không học ảnh.</li>
+      <li>Bài này: T=<strong>200</strong> (teaching, CPU) &nbsp;/&nbsp; <code>--book-scale</code> → T=<strong>4000</strong>.</li>
+      <li>Self-test (numpy, đã chạy): T=200, <code>last_alpha_bar = 6.071800129348048e-08</code> &lt; 1e-5 ✓</li>
+      <li>Lab bên dưới (Hands-on Lab): kéo slider t để xem ᾱ<sub>t</sub> (độ rõ còn lại) và β<sub>t</sub>.</li>
+    </ul>
+
+    <h3 style="margin-top:26px">Level 3 — Derivation: closed form của forward &amp; tại sao cosine</h3>
+    <div class="fx">
+      <span class="lbl">q(x_t|x_0) = N(√ᾱ_t·x_0, (1−ᾱ_t)I) — suy ra trong 3 bước từ tính chất tổng của Gaussian</span>
+    </div>
+    <ul class="vars">
+      <li><strong>Bước 1 — một bước forward</strong>: q(x<sub>t</sub>|x<sub>t−1</sub>) = N(√α<sub>t</sub>·x<sub>t−1</sub>, β<sub>t</sub>·I), tức x<sub>t</sub> = √α<sub>t</sub>·x<sub>t−1</sub> + √β<sub>t</sub>·z₁, z₁ ~ N(0,I).</li>
+      <li><strong>Bước 2 — khử đệ quy</strong>: thay x<sub>t−1</sub> = √α<sub>t−1</sub>·x<sub>t−2</sub> + √β<sub>t−1</sub>·z₂ vào → x<sub>t</sub> = √(α<sub>t</sub>α<sub>t−1</sub>)·x<sub>t−2</sub> + √(α<sub>t</sub>β<sub>t−1</sub>)·z₂ + √β<sub>t</sub>·z₁.</li>
+      <li><strong>Bước 3 — lặp về x₀</strong>: hệ số nhân x₀ tích thành ∏α = ᾱ<sub>t</sub>; tổng các thành phần nhiễu Gaussian (a·z₁ + b·z₂ + …) vẫn là Gaussian với phương sai tổng — chuẩn hóa lại thành √(1−ᾱ<sub>t</sub>)·ε. Kết quả: <strong>x<sub>t</sub> = √ᾱ<sub>t</sub>·x₀ + √(1−ᾱ<sub>t</sub>)·ε</strong> (Eq. 17-6).</li>
+      <li><strong>Tại sao cosine?</strong>: linear β ≈ hằng số khiến ᾱ<sub>t</sub> rơi gần tuyến tính — chi tiết (edges, texture) "chết" quá sớm ở đầu. Cosine (Eq. 17-7) giữ ᾱ<sub>t</sub> cao ở đầu/cuối, cắt mạnh ở giữa → nhiễu thêm đều; improved DDPM của sách chọn cosine.</li>
+      <li><strong>Đối chiếu</strong>: derivation giải thích <em>vì sao</em> train chỉ cần 1 sample noise — không mô phỏng t bước Markov; kiểm chứng bằng lab ᾱ<sub>T/2</sub> ≈ 0.494 ở cả T=200 và 4000.</li>
     </ul>
 
     <h3 style="margin-top:26px">Time-conditioned noise predictor ε<sub>θ</sub>(x<sub>t</sub>, t)</h3>
@@ -1035,12 +1060,23 @@ sampling = quá trình sinh mẫu từ noise.</div>
       <span class="block-no">02</span>
       <span class="eyebrow">Implementation — Python Code &amp; Notebook</span>
     </div>
-    <h2>Setup và code đi qua</h2>
+    <h2>Code First — DDPM forward &amp; reverse</h2>
     <p class="intro prose">
       Mở thư mục chương 17, cài requirements, rồi chạy lesson. Schedule
       và self-test chạy được bằng NumPy thuần; training U-Net cần
       TensorFlow/Keras.
     </p>
+
+    <div class="card" style="margin-top:10px">
+      <div class="k"><span class="dot" style="background:var(--c0)"></span>Mục tiêu của block code này</div>
+      <p class="muted" style="font-size:0.9rem">
+        Sau khi đọc lý thuyết (cosine schedule, forward shortcut, reverse step),
+        bạn sẽ thấy 3 hàm Python triển khai đúng 3 công thức đó. Block này
+        chạy được <strong>không cần TensorFlow</strong> cho phần schedule + self-test;
+        chỉ phần train U-Net mới cần TF. Đọc code trước, chạy trước, rồi mới
+        quay lại hỏi "vì sao công thức này lại như vậy?"
+      </p>
+    </div>
 
     <div class="terminal">
       <header><span class="dots"><i></i><i></i><i></i></span> setup &amp; chạy</header>
@@ -1125,6 +1161,20 @@ python lessons/lesson_17_6_ddpm.py --book-scale</pre>
         timestep. β tăng dần, ᾱ giảm từ 1 về ~0; mid-point ᾱ≈0.494 tại t=T/2.
       </figcaption>
     </figure>
+
+    <div class="card" style="margin-top:14px">
+      <div class="k"><span class="dot" style="background:var(--c1)"></span>Output kỳ vọng → Hiện tượng</div>
+      <p class="muted" style="font-size:0.9rem">
+        <strong>Output kỳ vọng (đã chạy thật):</strong> <code>tests/self_test.py</code> in
+        <code>PASS</code> và <code>last_alpha_bar ≈ 6.07e-08</code> (T=200) — schedule đúng,
+        ᾱ_T &lt; 1e-5. <strong>Hiện tượng:</strong> chạy <code>q_sample</code> với cùng x_0 ở
+        t=0 → ảnh gần như gốc; t=T/2 → ᾱ≈0.494, ảnh mờ ~nửa; t=T → gần pure noise.
+        Reverse loop chạy T bước: mỗi bước model trừ phần noise đã predict + thêm nhiễu
+        √β_t·z (z=0 ở t=1) — cuối cùng clip về [0,1]. Nếu training TF: loss Huber giảm
+        smooth (không oscillate như GAN 17.5); samples sau T bước gần Fashion-MNIST hơn
+        VAE 17.4 (ít blur hơn nhưng chậm hơn nhiều do T model calls).
+      </p>
+    </div>
   </div>
 </section>
 
@@ -1135,7 +1185,7 @@ python lessons/lesson_17_6_ddpm.py --book-scale</pre>
       <span class="eyebrow">Experiment — Interactive Visualization</span>
       <span data-run="precomputed" style="display:inline-block;margin-left:10px;padding:3px 10px;border-radius:999px;font-size:0.7rem;font-weight:700;letter-spacing:0.04em;background:#1d4ed8;color:#fff;vertical-align:middle;white-space:nowrap">PRECOMPUTED</span>
     </div>
-    <h2>Cosine schedule explorer — kéo t, đọc ᾱ / β</h2>
+    <h2>Hands-on Lab — kéo t, đổi T=200/4000, đọc ᾱ / β</h2>
     <p class="intro prose">
       Lab dùng số liệu precomputed bằng đúng <code>cosine_variance_schedule()</code>
       trong source (NumPy, seed không cần). Chọn T (200 / 4000), kéo slider
@@ -1218,6 +1268,29 @@ python lessons/lesson_17_6_ddpm.py --book-scale</pre>
       <li><strong>Training</strong>: mỗi batch sample t uniform ∈ [1,T], x_t từ Eq. 17-6, predict ε. <strong>Sampling</strong>: T lần gọi model — tăng T → mượt hơn nhưng chậm gấp T/T′.</li>
     </ul>
 
+    <h3 style="margin-top:26px">Bảng 3 · Thử nghiệm tham số (parameter experiments)</h3>
+    <div class="tbl-wrap">
+      <table class="preds">
+        <thead>
+          <tr><th>Tham số</th><th>Hiện tại</th><th>Kéo lên</th><th>Kéo xuống</th><th>Hiện tượng</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>T</strong></td><td>200</td><td>1000</td><td>50</td>
+            <td>T cao → ảnh sắc nhưng chậm; T quá thấp → nhiễu không gỡ hết</td>
+          </tr>
+          <tr>
+            <td><strong>schedule</strong></td><td>cosine</td><td>linear</td><td>—</td>
+            <td>cosine ổn định hơn linear ở đầu/cuối</td>
+          </tr>
+          <tr>
+            <td><strong>model_capacity</strong></td><td>small</td><td>large</td><td>tiny</td>
+            <td>capacity nhỏ → không học được noise pattern, ảnh blur</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
     <figure class="figure">
       <img src="outputs/17_6_ddpm_cosine_schedule.png" alt="Cosine schedule figure từ outputs" width="1579" height="552">
       <figcaption>Figure gốc từ outputs/ — dùng làm ground truth so với lab.</figcaption>
@@ -1274,6 +1347,37 @@ python lessons/lesson_17_6_ddpm.py --book-scale</pre>
         </p>
       </div>
     </div>
+
+    <div class="grid2" style="margin-top:14px">
+      <div class="card">
+        <h3 style="margin-top:0">Hyperparameter cần tune</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>T (timesteps)</strong>: teaching T=200 (CPU-friendly), book-scale T=4000,
+          production typical T=1000 rồi distill 10–50 steps. T↑ → reverse mượt, quality↑,
+          latency linear↑ (T model calls/sample).<br>
+          <strong>β schedule</strong>: cosine (s=0.008, max_beta=0.999) là default của bài —
+          giữ ᾱ cao ở đầu/cuối. Linear chỉ nên dùng làm baseline so sánh; đổi schedule
+          xem ngay curve ᾱ trong Hands-on Lab.<br>
+          <strong>Khác</strong>: lr (Nadam 1e-3), batch size, U-Net channels (32→64→128),
+          train-limit/epochs (teaching: 6000×2), data scale [−1,1].
+        </p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Monitor sampling quality &amp; debug ảnh mờ</h3>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>Monitor</strong>: (1) train/val loss Huber phải giảm smooth — spike =
+          lr quá cao hoặc t sampling lệch; (2) visual grid <code>17_6_generated_samples.png</code>
+          mỗi N epoch; (3) sanity schedule: ᾱ monotone ↓, ᾱ_T &lt; 1e-5 (self-test);
+          (4) FID/IS nếu có reference set (ngoài scope teaching).<br>
+          <strong>Debug ảnh mờ (blurry)</strong>: check lần lượt — (1) có time embedding
+          không? (2) data đã scale [−1,1] rồi clip [0,1] cuối chưa? (3) reverse formula
+          đủ 1/√α_t và β_t/√(1−ᾱ_t) chưa? (4) z=0 ở t=1 chưa? (5) capacity U-Net quá
+          nhỏ / epochs chưa đủ → không học được noise pattern; (6) T quá thấp → nhiễu không
+          gỡ hết. Mỗi nguyên nhân có 1 phép test riêng — đừng tune lr mù khi chưa
+          qua checklist này.
+        </p>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -1283,7 +1387,33 @@ python lessons/lesson_17_6_ddpm.py --book-scale</pre>
       <span class="block-no">05</span>
       <span class="eyebrow">Assessment — Knowledge Check &amp; Mini Project</span>
     </div>
-    <h2>Kiểm tra hiểu biết</h2>
+<h2>Knowledge Connection — 17.4 → 17.6</h2>
+    <p class="intro prose">
+      Đặt DDPM vào bản đồ kiến thức của chương 17 và xa hơn:
+    </p>
+    <div class="fx">
+      <span class="lbl">[17.4 VAE — probabilistic latent] → [17.6 DDPM — iterative denoising] → [ch19 deployment]</span>
+      VAE sample 1 bước qua latent z; DDPM sample T bước reverse chain
+    </div>
+    <ul class="vars">
+      <li><strong>17.4 VAE → 17.6 DDPM</strong>: cùng là likelihood-based generative, nhưng VAE compress vào latent rồi decode 1-pass (blur do Gaussian assumption), DDPM giữ không gian dữ liệu và gỡ nhiễu T bước — chất lượng cao hơn nhưng chậm hơn.</li>
+      <li><strong>17.6 DDPM → ch19 deployment</strong>: khi deploy, trade-off quality/latency là chủ đạo — distill xuống few-step (DDIM/consistency), export ONNX/TFLite, batch sampling trên GPU; checklist latency ↔ số model calls.</li>
+      <li><strong>Liên hệ chéo</strong>: U-Net-like conv (17.2), noise injection (17.3), adversarial 1-pass (17.5) — DDPM tổng hợp nhưng objective khác: regression noise, không reconstruct/adversarial.</li>
+    </ul>
+
+    <h2 style="margin-top:30px">Mastery Assessment (L0–L4)</h2>
+    <p class="intro prose">
+      Tự chấm theo 5 cấp — dừng ở cấp nào thấy chưa vững thì quay lại phần tương ứng.
+    </p>
+    <ul class="vars">
+      <li><strong>L0 — Nhận biết</strong>: gọi đúng tên các thành phần: cosine schedule, forward q(x_t|x_0), time-conditioned ε_θ, reverse sampling.</li>
+      <li><strong>L1 — Hiểu thuật ngữ</strong>: giải thích được ᾱ_t, β_t, SNR, "độ rõ còn lại", vì sao reverse cần T model calls.</li>
+      <li><strong>L2 — Vẽ &amp; giải thích</strong>: vẽ được forward + reverse process, giải thích ᾱ_t = ∏(1−β_s) và ý nghĩa từng bước.</li>
+      <li><strong>L3 — Code được</strong>: tự code <code>cosine_schedule()</code> và <code>reverse_step()</code>, sinh được ảnh từ pure noise (chạy self_test + lab).</li>
+      <li><strong>L4 — Ra quyết định</strong>: chọn T=200 vs T=4000 cho trade-off quality/speed; giải thích tại sao DDPM thắng GAN trên image quality nhưng thua trên speed — và khi nào distill/DDIM cần.</li>
+    </ul>
+
+        <h2>Kiểm tra hiểu biết</h2>
     <p class="intro prose">
       Hoàn thành checklist khi học — tiến độ lưu trong trình duyệt. Rồi thử
       trả lời 6 câu hỏi bằng lời trước khi bấm hiện đáp án.

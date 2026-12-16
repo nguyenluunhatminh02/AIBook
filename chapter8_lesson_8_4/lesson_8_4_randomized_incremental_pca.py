@@ -3,6 +3,79 @@
 A runnable, bilingual companion to Chapter 8 of Hands-On Machine Learning,
 3rd Edition. The experiments compare full SVD PCA, randomized PCA, and
 IncrementalPCA on a deterministic synthetic dataset, then demonstrate memmap.
+
+## Problem First
+Vì sao cần Randomized/Incremental PCA? Full SVD trên ma trận 1500×1000 (đo trong
+script: Full PCA ~10.5s) tốn thời gian O(min(mn²)) và RAM O(mn); với MNIST 60000×784
+dữ liệu không thể chứa vừa bộ nhớ. Câu hỏi: làm sao giữ được PCA mà không cần nạp
+toàn bộ X vào RAM? Hai cách mới: (1) randomized — nén X bằng phép chiếu ngẫu nhiên
+(sketch) rồi SVD ma trận nhỏ hơn; (2) incremental — ăn dữ liệu theo mini-batch vừa
+khớp RAM (hoặc đọc từ đĩa qua memmap). Điều cả hai KHÔNG giải quyết: cả hai đều là
+xấp xỉ — đổi độ chính xác lấy thời gian/bộ nhớ.
+
+## Math intuition
+Level 1 — randomized: thay vì nhân toàn bộ X, ta chiếu X xuống ma trận Gaussian
+Ω ∈ R^(n×r), SVD XΩ ≈ UΣVᵀ rồi khôi phục V — SVD trên ma trận nhỏ hơn, kết quả gần
+đúng (sketching). Incremental: fit lần lượt trên batch 300 dòng, mỗi partial_fit cập
+nhật thống kê trung bình/phương sai tích lũy (kiểu Welford) — cùng tham số như fit
+toàn bộ nhưng không bao giờ nạp hết X vào RAM.
+Level 2 (ký hiệu ↔ code): PCA(svd_solver='randomized', n_components=k,
+random_state=…) ↔ lệnh fit PCA trong run_main; IncrementalPCA.partial_fit(batch) ↔
+vòng lặp trong fit_incremental_partial.
+
+## Minimal derivation
+- WHY: không đủ RAM/thời gian cho full SVD trên dữ liệu lớn (n hoặc d lớn).
+- HOW: randomized = sketch (chiếu ngẫu nhiên rồi SVD nhỏ hơn); incremental = blockwise
+  update (cập nhật thống kê theo từng batch, không giữ X trong RAM).
+- TRADE-OFFS: randomized nhanh ~9× full với sai số rất nhỏ (angle ~1e-13°); incremental
+  phụ thuộc batch_size, sai số lớn hơn (~1e-5°) nhưng tiết kiệm RAM tối đa.
+- VERIFICATION: so subspace angle với full PCA — code dùng scipy.linalg.subspace_angles.
+- CONNECTION: bài 8.2 (SVD) → bài này (8.4: randomized + incremental + memmap) →
+  demo MNIST 784→154 (tùy chọn --mnist).
+
+## Expected output (golden values — seed=42)
+Nguồn: lesson_8_4_solutions.json (giá trị từ lần chạy thật trên máy mẫu):
+- Full PCA — cumulative explained variance 0.999295, reconstruction MSE 0.021365, fit ~10.5s
+- Randomized PCA — 0.999295 / 0.021365 (gần trùng full; max subspace angle ≈ 1.2e-13°), fit ~1.1s
+- Incremental PCA — 0.999295 / 0.021365 (max angle ≈ 1.16e-05° — nhỏ nhưng CHƯA phải ~1e-13,
+  đây chính là 'kết quả khác nhau chút' phải nhìn ra), fit ~6.0s
+- memmap demo: reduced shape (1500, 30)
+Ghi chú bắt buộc: fit_seconds là MACHINE-SPECIFIC — chỉ so thứ tự 'randomized nhanh
+nhất', không so số tuyệt đối. Variance/MSE phải khớp ±1e-6; lệch hơn = bug.
+
+## Debugging tasks
+(1) Đặt BATCH_SIZE=20 (< n_components=30) rồi chạy: mong đợi ValueError
+    'Every partial_fit batch must contain at least n_components samples' — guard trong
+    fit_incremental_partial (vừa gắn với comment đã sửa ở dòng guard).
+(2) Đổi N_LATENT từ 30 xuống 10 trong make_dataset: dự đoán variance tích lũy giảm so
+    với golden 0.999295 — ít latent hơn nên giữ ít variance hơn; chạy rồi đối chiếu.
+(3) Đổi N_COMPONENTS 30→10: dự đoán trước variance tích lũy giảm và MSE tăng — chạy
+    rồi đối chiếu.
+(4) Đổi random_state của randomized solver: subspace angle với full vẫn ~1e-13 — suy
+    nghĩ: vì sao sign component vẫn có thể đảo mà angle không đổi?
+
+## Socratic questions
+1. (Recognition) Vì sao randomized PCA vẫn gọi là PCA?
+2. (Understanding) batch_size ảnh hưởng gì đến kết quả IncrementalPCA?
+3. (Application) Dữ liệu 50GB không vừa RAM — bạn chọn cách nào và vì sao?
+4. (Analysis) Thấy max subspace angle full-vs-incremental = 1e-5 còn full-vs-randomized
+   = 1e-13 — giải thích cơ chế nào tạo ra sự chênh lệch này?
+5. (Evaluation) Khi nào KHÔNG nên dùng incremental (gợi ý: batch quá nhỏ so với
+   n_components)?
+6. (Creation) Thiết kế pipeline streaming: dữ liệu đến từng partition — mô tả
+   fit/transform/memmap bằng lời.
+
+## Knowledge map
+Linear Algebra/SVD (bài 8.2) → BÀI NÀY (8.4: randomized + incremental + memmap) →
+MNIST demo (784→154, sách) → bài 8.5+ (manifold). Variance ratio và reconstruction
+MSE dùng lại đúng như bài 8.2.
+
+## Mastery checklist (L1–L4)
+- L1: giải thích được 2 thuật ngữ randomized/incremental.
+- L2: chỉ ra được 3 dòng code tương ứng trong file này.
+- L3: tự chạy script khớp golden values và sửa được bài debug batch_size.
+- L4: chọn solver + batch_size cho dataset 50GB, nêu trade-off RAM/thời gian/độ chính xác.
+Tiêu chí chuyển bài: đạt L3.
 """
 from __future__ import annotations
 
@@ -25,11 +98,11 @@ N_SAMPLES = 1_500
 N_FEATURES = 1_000
 N_LATENT = 30
 N_COMPONENTS = 30
-BATCH_SIZE = 300
+BATCH_SIZE = 300  # Debug (task 1): set to 20 (< N_COMPONENTS=30) to trip the short-tail guard.
 
 
 def make_dataset() -> tuple[np.ndarray, np.ndarray]:
-    """Create 80-feature data driven by 10 latent variables plus small noise."""
+    """Create 1000-feature data driven by 30 latent variables plus small noise."""
     rng = np.random.default_rng(RANDOM_STATE)
     latent = rng.normal(size=(N_SAMPLES, N_LATENT))
     loadings = rng.normal(size=(N_LATENT, N_FEATURES))
@@ -57,7 +130,8 @@ def fit_incremental_partial(X: np.ndarray, n_components: int, batch_size: int) -
     for start_idx in range(0, len(X), batch_size):
         batch = X[start_idx:start_idx + batch_size]
         if len(batch) < n_components:
-            # Merge a too-small tail with the preceding batch for safety.
+            # Guard: partial_fit needs >= n_components samples per batch, so reject a
+            # too-small tail instead of merging it (fail fast with a clear error).
             raise ValueError("Every partial_fit batch must contain at least n_components samples.")
         model.partial_fit(batch)
     return model, time.perf_counter() - start
@@ -148,6 +222,13 @@ def run_main() -> dict[str, Any]:
     print(f"Dataset: {X.shape[0]} samples × {X.shape[1]} features; latent factors={N_LATENT}")
     print(f"Target components={N_COMPONENTS}; incremental batch size={BATCH_SIZE}")
 
+    # Math intuition (Level 1–2) — so sánh 3 cách fit trên cùng X:
+    #   Randomized — chiếu X xuống ma trận Gaussian Ω rồi SVD XΩ ≈ UΣVᵀ, khôi phục V;
+    #     ước lượng top-k subspace thay vì toàn bộ SVD (sketching), nhanh ~9× full.
+    #   Incremental — cập nhật thống kê trung bình/phương sai tích lũy từng batch rồi SVD
+    #     trên batch; không bao giờ nạp hết X vào RAM (và đọc được từ memmap).
+    #   Sign của vector chính tùy ý (±1) nên phải so SUBSPACE (subspace angle), không so
+    #     từng hệ số — chi tiết ở block 'Minimal derivation' bên dưới.
     full, full_time = fit_timed(PCA(n_components=N_COMPONENTS, svd_solver="full"), X)
     randomized, random_time = fit_timed(
         PCA(n_components=N_COMPONENTS, svd_solver="randomized", random_state=RANDOM_STATE), X
@@ -169,7 +250,21 @@ def run_main() -> dict[str, Any]:
         print(f"{name:18s} | variance={rows[-1]['cumulative_explained_variance']:.6f} | "
               f"reconstruction MSE={rows[-1]['reconstruction_mse']:.6f} | time={timings[name]:.4f}s")
 
-    # Compare subspaces. Principal-vector signs are arbitrary, so compare subspace angles.
+    # Expected output (reference, seed=42 — nguồn: lesson_8_4_solutions.json, đã chạy thật):
+    #   Full PCA        | variance=0.999295 | reconstruction MSE=0.021365
+    #   Randomized PCA  | variance=0.999295 | reconstruction MSE=0.021365
+    #   Incremental PCA | variance=0.999295 | reconstruction MSE=0.021365
+    #   Largest principal angle: full vs randomized ~1.2e-13 deg, full vs incremental ~1.2e-05 deg
+    #   fit_seconds is MACHINE-SPECIFIC (reference: Full ~10.5s, Randomized ~1.1s,
+    #   Incremental ~6.0s) — only compare the ORDER (randomized fastest), not absolutes.
+    #   Variance/MSE must match within ±1e-6; a larger gap means a bug.
+
+    # Minimal derivation (đo bằng code, không phải lý thuyết suông):
+    #   MSE tái tạo = tổng phương sai bị bỏ qua = Σ_{i>k} λ_i — vì vậy mse_reconstruction()
+    #     là 'ground truth' để so sánh 3 solver trên cùng X (cùng k = N_COMPONENTS).
+    #   Subspace angle (principal angle) giữa 2 không gian con = góc lệch tối đa giữa các
+    #     vector đơn vị tương ứng; vì sign của PC tùy ý nên phải so subspace chứ không so
+    #     từng hệ số → np.degrees(subspace_angles(...)) bên dưới.
     from scipy.linalg import subspace_angles
     angle_random = np.degrees(subspace_angles(full.components_.T, randomized.components_.T))
     angle_incremental = np.degrees(subspace_angles(full.components_.T, incremental.components_.T))

@@ -1079,6 +1079,7 @@ parameter = tham số (trọng số + bias).</div>
         <li><strong>So sánh:</strong> 73.792 ÷ 9.408 = <strong>7,84</strong> → separable rẻ hơn đúng <strong>7,84 lần</strong>. Hai số 9.408 và 73.792 chính là 2 dòng <code>params:</code> mà script in ra — kiểm chứng lại được bằng <code>count_params()</code>.</li>
       </ol>
       <p style="margin-top:8px;color:var(--muted);font-size:.86rem"><strong>Chú thích đổi đơn vị:</strong> 9.408 và 73.792 cùng đơn vị "tham số" nên tỉ lệ 7,84 không đơn vị (không phải %). Đổi sang nghìn tham số: 9.408 ≈ 9,4 nghìn và 73.792 ≈ 73,8 nghìn — cùng thứ tự magnitude. Riêng SE đổi đơn vị khác: 128 kênh ÷ ratio 16 = <strong>8 chiều</strong> (đơn vị kênh → đơn vị chiều vector), nên 128→8→128 chỉ tốn 2.184 tham số.</p>
+      <p style="margin:10px 0 0;font-size:0.82rem;color:var(--muted)"><strong>Math Load:</strong> ESSENTIAL: shape inference — <code>padding='same'</code> giữ H×W, <code>Concatenate</code> cộng kênh; USEFUL: param counting — k²·C (depthwise), k²·C·F (conv thường), k²C+CF+F (separable); ADVANCED: SE ratio bottleneck (C/r chiều), gradient qua skip ∂y/∂x = ∂F/∂x + 1 (luồn qua mọi layer).</p>
     </div>
 
     <div class="defn" style="border-left-color:var(--c1)">
@@ -1418,6 +1419,22 @@ Conv2D output:         (None, 64, 64, 64) params: 73792</pre>
         </p>
       </div>
     </div>
+
+    <h3 style="margin-top:26px">Hyperparameter &amp; debug — chỉnh nút nào trước, lỗi nào hay gặp</h3>
+    <div class="grid2">
+      <div class="card">
+        <h4 style="margin-top:0">Thứ tự ưu tiên khi lắp khối</h4>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>(1) Chọn khối nền trước:</strong> mạng sâu (≥20 layer) → <strong>residual</strong> là bắt buộc (không có → gradient vanish). Mạng nông hoặc budget tight → stack conv hoặc separable. <strong>(2) SE ratio:</strong> bắt đầu <code>ratio=16</code> (mặc định SENet); giảm xuống 8 hoặc 4 chỉ khi data đủ lớn và benchmark cho thấy channel attention thực sự giúp — ratio quá nhỏ (C/r ≈ C) biến SE gần như identity, mất ý nghĩa attention. <strong>(3) Dropout giữa các nhánh:</strong> Inception/Dense có nhiều nhánh → thêm <code>Dropout(0.2–0.3)</code> trước <code>Concatenate</code> để tránh co-adaptation; với residual, dropout đặt <em>trước</em> phép cộng skip (không phải sau) để skip vẫn mang gradient sạch. <strong>(4) Growth rate (Dense):</strong> filters=32 là khởi đầu tốt; tăng lên 48/64 chỉ khi data dày, nếu không activation phình nhanh (128→160→192→224→256…).
+        </p>
+      </div>
+      <div class="card">
+        <h4 style="margin-top:0">Debug — 3 lỗi shape hay gặp</h4>
+        <p class="muted" style="font-size:0.9rem">
+          <strong>(1) Shape mismatch khi concat:</strong> <code>Concatenate()</code> yêu cầu mọi nhánh cùng H×W — quên <code>padding='same'</code> ở 1 nhánh (vd 5×5 dùng 'valid') → nhánh đó co 4 pixel, concat crash. Fix: luôn <code>padding='same'</code> cho mọi nhánh Inception/Dense. <strong>(2) Skip lệch kênh:</strong> <code>x + F(x)</code> đòi shape khớp từng chiều; khi <code>in_channels ≠ filters</code> hoặc strides≠1 → phải bật projection (<code>Conv1×1 + BN</code>) ở skip, nếu không TensorFlow báo <em>Dimensions must be equal</em>. <strong>(3) SE broadcast sai:</strong> vector trọng số z shape <code>(B, C)</code> nhân với input <code>(B, H, W, C)</code> — cần reshape về <code>(B, 1, 1, C)</code> để broadcast đúng; quên reshape → Multiply crash hoặc nhân nhầm chiều. Luôn <code>print(out.shape)</code> sau mỗi khối trước khi chạy fit.
+        </p>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -1520,6 +1537,18 @@ Conv2D output:         (None, 64, 64, 64) params: 73792</pre>
         <code>params_conv(C, F, k)</code> tùy ý, đối chiếu với lab 06
         (Conv2D(256) trên 128 kênh).
       </p>
+    </div>
+
+    <div class="v2-box" style="margin-top:14px">
+      <h4>Mastery L0–L4 — 5 mức độ thành thạo (tự định vị trước khi làm checklist)</h4>
+      <ol>
+        <li><strong>L0 — Chưa tiếp xúc:</strong> chưa phân biệt được 5 khối; nghĩ "conv 3×3 nào cũng giống nhau"; không biết <code>padding='same'</code> giữ shape.</li>
+        <li><strong>L1 — Nhận diện:</strong> gọi tên 5 khối (Inception, Residual, SE, Dense, Separable); giải thích được mỗi khối gỡ nút thắt nào (multi-scale / gradient / attention / reuse / params).</li>
+        <li><strong>L2 — Hiểu:</strong> tự suy luận output shape (concat cộng kênh, padding='same' giữ H×W); tự tính params bằng công thức k²C, k²CF, k²C+CF+F và đối chiếu <code>count_params()</code>; giải thích được vì sao SE ratio=16 → bottleneck 8 chiều → 2,184 params.</li>
+        <li><strong>L3 — Vận dụng:</strong> chạy <code>04_architecture_building_blocks.py</code>, đổi input sang (128,128,64) và dự đoán đúng shape cả 5 khối trước khi chạy; mở Block lab đổi khối/kéo C, đọc readout; chẩn đoán được 1 trong 3 lỗi shape (concat lệch H×W, skip thiếu projection, SE broadcast sai).</li>
+        <li><strong>L4 — Sáng tạo:</strong> chọn bộ khối cho pipeline thật (vd: mobile → separable + residual bottleneck + SE ratio=16; data mỏng → dense growth rate nhỏ); nêu trade-off <em>trước</em> khi chạy benchmark và giải thích vì sao params thấp ≠ luôn nhanh hơn trên GPU lớn.</li>
+      </ol>
+      <p style="margin:8px 0 0;font-size:.92rem"><strong>Chuyển bài khi:</strong> tự tính được 9,408 vs 73,792 (7.84×) bằng tay và giải thích được bằng lời vì sao separable rẻ hơn — đây là nền tảng cho Lab 05 (ResNet-34) và Lab 07/08 (Xception transfer learning).</p>
     </div>
 
     <h3 style="margin-top:30px">Tóm tắt</h3>

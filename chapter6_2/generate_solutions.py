@@ -164,8 +164,8 @@ def main() -> None:
             m = DecisionTreeClassifier(
                 criterion=criterion, max_depth=depth, random_state=42
             )
-            m.fit(X, y)
-            tr = accuracy_score(y, m.predict(X))
+            m.fit(Xtr, ytr)
+            tr = accuracy_score(ytr, m.predict(Xtr))
             te = accuracy_score(yte, m.predict(Xte))
             key = f"{criterion}_depth_{'none' if depth is None else depth}"
             nodes, leaves = count_nodes(tree_to_dict(m, FEATURES))

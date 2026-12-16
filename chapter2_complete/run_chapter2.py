@@ -59,7 +59,63 @@ def lesson_2_2(housing=None, use_real=False):
     # Income categories distribution.
     cat = add_income_category(housing)["income_cat"].value_counts(normalize=True).sort_index()
     cat.rename("proportion").to_csv(OUT/"02_income_category_distribution.csv")
-    print("Saved EDA plots and correlation matrix.")
+
+    # --- Sampling-bias experiment: random vs stratified split ------------
+    with_cat = add_income_category(housing)
+    full_share = with_cat["income_cat"].value_counts(normalize=True).sort_index()
+    _, rand_test = train_test_split(housing, test_size=0.2, random_state=42)
+    rand_share = (
+        add_income_category(rand_test)["income_cat"]
+        .value_counts(normalize=True).sort_index()
+    )
+    strat_train, strat_test = stratified_train_test_split(
+        housing, test_size=0.2, random_state=42
+    )
+    strat_share = (
+        add_income_category(strat_test)["income_cat"]
+        .value_counts(normalize=True).sort_index()
+    )
+    bias_table = pd.DataFrame({
+        "full_proportion": full_share,
+        "random_test": rand_share,
+        "stratified_test": strat_share,
+    })
+    bias_table["random_delta_pp"] = (
+        (bias_table["random_test"] - bias_table["full_proportion"]).abs() * 100
+    ).round(4)
+    bias_table["stratified_delta_pp"] = (
+        (bias_table["stratified_test"] - bias_table["full_proportion"]).abs() * 100
+    ).round(4)
+    bias_table.to_csv(OUT / "02_sampling_bias_table.csv")
+    print("=== SAMPLING-BIAS TABLE ===")
+    print(bias_table.to_string())
+    strat_max = float(bias_table["stratified_delta_pp"].max())
+    rand_max = float(bias_table["random_delta_pp"].max())
+    print(f"stratified max |delta| = {strat_max:.2f}pp  |  "
+          f"random max |delta| = {rand_max:.2f}pp")
+
+    # Bar chart: full vs random vs stratified proportions.
+    labels = [str(c) for c in bias_table.index]
+    x = np.arange(len(labels)); width = 0.27
+    fig, ax = plt.subplots(figsize=(9, 5.5))
+    ax.bar(x - width, bias_table["full_proportion"] * 100, width,
+           label="Full dataset", color="#4C78A8")
+    ax.bar(x, bias_table["random_test"] * 100, width,
+           label="Test — random split", color="#E45756")
+    ax.bar(x + width, bias_table["stratified_test"] * 100, width,
+           label="Test — stratified split", color="#54A24B")
+    ax.set_xticks(x, labels); ax.set_xlabel("income_cat")
+    ax.set_ylabel("Tỷ lệ (%)")
+    ax.set_title("Sampling bias: tỷ lệ income_cat — full vs random vs stratified")
+    ax.legend(); fig.tight_layout()
+    fig.savefig(OUT / "02_income_cat_sampling_bias.png", dpi=150); plt.close(fig)
+
+    # Debugging task: bỏ stratify → nhóm drift nhiều nhất.
+    worst_cat = int(bias_table["random_delta_pp"].idxmax())
+    print(f"DEBUG: bỏ stratify → nhóm drift nhiều nhất = cat {worst_cat}, "
+          f"delta = {rand_max:.2f}pp")
+
+    print("Saved EDA plots, correlation matrix, and sampling-bias experiment.")
     return corr
 
 

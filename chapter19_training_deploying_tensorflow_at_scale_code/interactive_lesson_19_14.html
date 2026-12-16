@@ -846,6 +846,35 @@ table.preds td .good { color: var(--success); font-weight: 600; }
 .v2-lvl{display:block;font-weight:600;color:var(--c0);font-size:0.9rem;margin-top:8px}
 .v2-diagram{background:var(--surface);border:1px dashed var(--line);border-radius:8px;padding:12px 14px;margin-top:12px;overflow-x:auto;font:12px/1.5 "JetBrains Mono",monospace;color:var(--fg);white-space:pre}
 .v2-mastery label{display:flex;gap:8px;align-items:flex-start;font-size:0.9rem;line-height:1.5;margin:5px 0;cursor:pointer}
+
+/* ── Aliases for renamed extras (sq mirrors soc) ── */
+.sq {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.sq summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.93rem;
+  list-style: none;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  line-height: 1.5;
+}
+.sq summary::-webkit-details-marker { display: none; }
+.sq summary::after {
+  content: "+";
+  margin-left: auto;
+  font-family: "JetBrains Mono", monospace;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+.sq[open] summary::after { content: "\2212"; }
+.sq[open] summary { margin-bottom: 8px; }
 </style>
 </head>
 <body>
@@ -1027,6 +1056,9 @@ tf.saved_model.save(..., AIP_MODEL_DIR/1) --> Vertex AI deploy endpoint</pre>
       <details class="soc"><summary><span class="soc-tier">What if</span>Nếu quên export SavedModel vào AIP_MODEL_DIR thì sao?</summary>
       <div class="soc-a">Vertex AI <strong>không có model để deploy endpoint</strong> → job hoàn thành nhưng endpoint creation fail. Error message thường là "No SavedModel found in AIP_MODEL_DIR". Fix: đảm bảo script gọi <code>tf.saved_model.save(model, export_dir)</code> với <code>export_dir = os.path.join(AIP_MODEL_DIR, "1")</code>. Test local trước để catch lỗi này.</div>
       </details>
+      <details class="sq"><summary><span class="soc-tier">Failure</span>AIP_* thiếu → fallback local chạy nhưng sai metric thì symptom gì?</summary>
+      <div class="soc-a">Khi AIP_* env vars không được inject (chạy local hoặc misconfig), script dùng fallback paths → training vẫn chạy, nhưng: (1) <strong>SavedModel lưu vào local path</strong> thay vì GCS → Vertex AI không tìm thấy model để deploy; (2) <strong>TensorBoard logs lưu local</strong> → không thấy trên Vertex AI TensorBoard UI; (3) <strong>Metric report gửi sai bucket</strong> → hyperparameter tuning (bài 19.16) không nhận được results. <strong>Symptoms</strong>: Job completes nhưng endpoint creation fails, TensorBoard UI trống, tuning job không có trials. <strong>Debug</strong>: Kiểm tra logs xem AIP_* vars có được inject không (<code>print(os.environ.get('AIP_MODEL_DIR'))</code>), verify GCS bucket permissions, check script có dùng <code>tf.io.gfile</code> cho I/O không.</div>
+      </details>
 
       <details class="soc"><summary><span class="soc-tier">Why not</span>Tại sao không hardcode GCS URI trong script?</summary>
       <div class="soc-a">Hardcode GCS URI (ví dụ <code>gs://my-bucket/model</code>) → script chỉ chạy được với bucket đó, không portable. Muốn đổi bucket → sửa code, re-test. Vertex AI inject AIP_MODEL_DIR dynamically → script không cần biết bucket name, chỉ cần đọc env var. Flexibility: submit job với bucket khác nhau (dev/staging/prod) mà không sửa code.</div>
@@ -1039,6 +1071,9 @@ tf.saved_model.save(..., AIP_MODEL_DIR/1) --> Vertex AI deploy endpoint</pre>
       <details class="soc"><summary><span class="soc-tier">What if</span>Nếu muốn resume training từ checkpoint?</summary>
       <div class="soc-a">ModelCheckpoint callback lưu weights vào AIP_CHECKPOINT_DIR sau mỗi epoch (hoặc khi metric cải thiện). Để resume: (1) Load weights từ checkpoint file (<code>model.load_weights(checkpoint_path)</code>); (2) Continue training từ epoch cuối. Lưu ý: Vertex AI <strong>không tự động khôi phục checkpoint</strong> — khi VM bị preempt và restart, platform chạy lại script từ đầu, nên script phải tự kiểm tra AIP_CHECKPOINT_DIR lúc khởi động và tự load weights nếu có checkpoint (script 14 hiện chỉ lưu checkpoint, chưa có bước load này).</div>
       </details>
+      <details class="sq"><summary><span class="soc-tier">Trade-offs</span>Dry-run local tốn thời gian nhưng an toàn chi phí — khi nào nên skip?</summary>
+      <div class="soc-a"><strong>Dry-run local</strong> (chạy script với fallback paths trước khi submit cloud): tốn 5-10 phút, nhưng catch được bugs (sai paths, missing exports, wrong signatures) trước khi Vertex AI charge GPU hours. <strong>Trade-off</strong>: (1) Small dataset, quick experiment → dry-run worth it, save money; (2) Large dataset, confident code → skip dry-run, submit directly; (3) Production deployment → always dry-run, cost of bug > cost of dry-run. <strong>Rule of thumb</strong>: Lần đầu viết script → dry-run. Thay đổi nhỏ → có thể skip. Production → luôn dry-run. Bài 19.15 sẽ show cách submit job mà không cần dry-run (nhưng chỉ khi bạn chắc code đúng).</div>
+      </details>
 
       <details class="soc"><summary><span class="soc-tier">Compare</span>Vertex AI custom training khác gì với TF Serving (bài 19.4-7)?</summary>
       <div class="soc-a"><strong>TF Serving</strong>: bạn tự manage Docker container, model repository, versioning. Full control nhưng cần ops work (setup server, monitor health, handle rollout/rollback).
@@ -1048,6 +1083,14 @@ tf.saved_model.save(..., AIP_MODEL_DIR/1) --> Vertex AI deploy endpoint</pre>
 
       <details class="soc"><summary><span class="soc-tier">Apply</span>Làm sao viết entry point cho bài toán khác (ví dụ image classification)?</summary>
       <div class="soc-a">Same contract: (1) Đọc AIP_* env vars với fallback; (2) Load data, build model, train (dùng callbacks TensorBoard + ModelCheckpoint với AIP_* dirs); (3) Export SavedModel vào AIP_MODEL_DIR với đúng signature (input shape, output shape); (4) Optional: report metric cho hypertune nếu dùng tuning. Thay đổi: data loading, model architecture, preprocessing — nhưng AIP_* contract giữ nguyên. Script portable giữa các bài toán.</div>
+      </details>
+
+      <details class="sq"><summary><span class="soc-tier">Verification</span>Làm sao kiểm chứng metric report khớp với TensorBoard log và checkpoint thật trong AIP_MODEL_DIR?</summary>
+      <div class="soc-a">Sau khi training xong, verify: (1) <strong>Metric report</strong> (nếu dùng hypertune) gửi đúng giá trị accuracy/loss → so sánh với TensorBoard logs trong AIP_TENSORBOARD_LOG_DIR (đọc event files bằng <code>tensorboard.backend.event_processing</code> hoặc đơn giản mở TensorBoard UI); (2) <strong>Checkpoint</strong> trong AIP_CHECKPOINT_DIR → load lại bằng <code>model.load_weights()</code>, evaluate trên test set, metric phải khớp với metric cuối cùng trong TensorBoard; (3) <strong>SavedModel</strong> trong AIP_MODEL_DIR → load bằng <code>tf.saved_model.load()</code>, run inference trên sample data, output shape và values phải hợp lý. Nếu cả 3 khớp → script đúng, sẵn sàng submit cloud. Nếu lệch → debug: có thể callback ghi sai step, hoặc metric report dùng wrong variable.</div>
+      </details>
+
+      <details class="sq"><summary><span class="soc-tier">Connection</span>Script này là cầu nối bài 14 → 15 → 16 trong luồng Vertex AI như thế nào?</summary>
+      <div class="soc-a"><strong>Bài 19.14</strong> (bài này): viết entry point script — contract AIP_*, đọc env vars, train, export SavedModel, optional metric report. <strong>Bài 19.15</strong>: submit script này lên Vertex AI Custom Training Job — đóng gói script vào Docker container, cấu hình job (machine type, GPU, accelerator), submit bằng <code>gcloud ai custom-jobs create</code> hoặc Python SDK. <strong>Bài 19.16</strong>: thêm hyperparameter tuning — script report metric (accuracy/loss) về Vertex AI, tuning job chạy nhiều trials với hyperparameters khác nhau, tìm best config. <strong>Luồng</strong>: 14 (viết script) → 15 (submit job) → 16 (tune hyperparams). Bài 14 là foundation — không có script đúng thì 15 và 16 không chạy được.</div>
       </details>
     </div>
     </div>
