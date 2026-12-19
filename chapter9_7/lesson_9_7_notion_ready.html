@@ -284,6 +284,213 @@ footer.end { text-align: center; color: var(--muted); font-size: 13px; margin-to
 </section>
 <section class="card" id="s5">
 <h2><span class="num">05</span> 5. Code First — Pipeline 5 kịch bản</h2>
+
+<h3>Bước 1 — Import thư viện</h3>
+<pre class="code"><code class="language-python">import json
+import warnings
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")  # non-interactive backend for notebook
+import matplotlib.pyplot as plt
+import numpy as np
+from sklearn.cluster import KMeans
+from sklearn.datasets import load_digits
+from sklearn.exceptions import ConvergenceWarning
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score</code></pre>
+<div class="callout note"><div class="ct">Kết quả mong đợi</div><div class="cb"><p>Không output — import im lặng (nếu môi trường thiếu thư viện sẽ báo <code>ModuleNotFoundError</code>).</p></div></div>
+
+<h3>Bước 2 — Hằng số và cấu hình</h3>
+<pre class="code"><code class="language-python">warnings.filterwarnings("ignore", category=ConvergenceWarning)
+
+RANDOM_STATE = 42
+N_CLUSTERS = 50
+N_LABELED = 50
+PERCENTILE_CLOSEST = 99
+HERE = Path.cwd()</code></pre>
+<div class="callout note"><div class="ct">Kết quả mong đợi</div><div class="cb"><p>Không output — chỉ gán biến.</p></div></div>
+
+<h3>Bước 3 — Load Digits và chia train/test</h3>
+<pre class="code"><code class="language-python"># Bước 1 · Load Digits dataset: 1797 mẫu ảnh chữ số 8x8 (64 features), 10 lớp
+digits = load_digits()
+X_digits, y_digits = digits.data, digits.target
+
+# Chia theo sách: 1400 mẫu đầu làm train, phần còn lại làm test
+X_train, y_train = X_digits[:1400], y_digits[:1400]
+X_test, y_test = X_digits[1400:], y_digits[1400:]
+
+print(f"Full   : {X_digits.shape}")
+print(f"Train  : {X_train.shape}")
+print(f"Test   : {X_test.shape}")
+print("K-Means chỉ nhận X_train — không nhận nhãn (unsupervised).")</code></pre>
+<div class="callout note"><div class="ct">Kết quả mong đợi</div><div class="cb"><pre style="margin:0;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:8px;font-family:var(--mono);font-size:13px;">Full   : (1797, 64)
+Train  : (1400, 64)
+Test   : (397, 64)
+K-Means chỉ nhận X_train — không nhận nhãn (unsupervised).</pre></div></div>
+
+<h3>Bước 4 — Hàm tạo model và kịch bản Baseline</h3>
+<pre class="code"><code class="language-python">def make_classifier() -&gt; LogisticRegression:
+    return LogisticRegression(max_iter=10_000, random_state=RANDOM_STATE)
+
+# Kịch bản 1 — Baseline: chỉ 50 mẫu đầu tiên có nhãn (coi như ngẫu nhiên)
+baseline_model = make_classifier().fit(X_train[:N_LABELED], y_train[:N_LABELED])
+baseline_accuracy = accuracy_score(y_test, baseline_model.predict(X_test))</code></pre>
+<div class="callout note"><div class="ct">Kết quả mong đợi</div><div class="cb"><p>Không in ra (chỉ gán biến); <code>baseline_accuracy ≈ 0.7582</code> — sẽ được in ở Bước 6. Giá trị chính xác 0.7581863980 (theo <code>lesson_9_7_solutions.json</code>).</p></div></div>
+
+<h3>Bước 5 — K-Means phân cụm toàn bộ X_train</h3>
+<pre class="code"><code class="language-python"># Cluster toàn bộ X_train bằng K-Means (không dùng nhãn)
+kmeans = KMeans(n_clusters=N_CLUSTERS, random_state=RANDOM_STATE)
+distances_to_centroids = kmeans.fit_transform(X_train)</code></pre>
+<div class="callout note"><div class="ct">Kết quả mong đợi</div><div class="cb"><p>Không output — K-Means chạy im lặng; biến <code>distances_to_centroids</code> có shape (1400, 50).</p></div></div>
+
+<h3>Bước 6 — Chọn representative và train</h3>
+<pre class="code"><code class="language-python"># Kịch bản 2 — Representative: chọn điểm gần centroid nhất trong mỗi cluster
+representative_indices = np.argmin(distances_to_centroids, axis=0)
+X_representative = X_train[representative_indices]
+y_representative = y_train[representative_indices]  # mô phỏng human labeling
+
+representative_model = make_classifier().fit(X_representative, y_representative)
+representative_accuracy = accuracy_score(y_test, representative_model.predict(X_test))
+
+print(f"Baseline (random 50)       : {baseline_accuracy:.4f}")
+print(f"Representative 50           : {representative_accuracy:.4f}")
+print(f"Gap (representative - random): {(representative_accuracy - baseline_accuracy) * 100:.2f} điểm %")</code></pre>
+<div class="callout note"><div class="ct">Kết quả mong đợi</div><div class="cb"><pre style="margin:0;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:8px;font-family:var(--mono);font-size:13px;">Baseline (random 50)       : 0.7582
+Representative 50           : 0.8338
+Gap (representative - random): 7.56 điểm %</pre></div></div>
+
+<h3>Bước 7 — Label propagation lan nhãn sang toàn bộ cụm</h3>
+<pre class="code"><code class="language-python"># Bước 3 · Label propagation: mọi điểm trong cluster nhận nhãn representative
+y_train_propagated = np.empty(len(X_train), dtype=np.int64)
+for cluster_id in range(N_CLUSTERS):
+    y_train_propagated[kmeans.labels_ == cluster_id] = y_representative[cluster_id]
+
+propagated_model = make_classifier().fit(X_train, y_train_propagated)
+propagated_accuracy = accuracy_score(y_test, propagated_model.predict(X_test))
+
+print(f"All labels propagated      : {propagated_accuracy:.4f}")
+print(f"  (chỉ tốn {N_LABELED}/{len(X_train)} nhãn thủ công = {N_LABELED / len(X_train) * 100:.2f}% chi phí)")</code></pre>
+<div class="callout note"><div class="ct">Kết quả mong đợi</div><div class="cb"><pre style="margin:0;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:8px;font-family:var(--mono);font-size:13px;">All labels propagated      : 0.8690
+  (chỉ tốn 50/1400 nhãn thủ công = 3.57% chi phí)</pre></div></div>
+
+<h3>Bước 8 — Partial propagation: lọc 1% điểm xa centroid</h3>
+<pre class="code"><code class="language-python"># Bước 4 · Partial propagation: giữ 99% điểm gần centroid nhất trong mỗi cluster
+closest_distances = distances_to_centroids[
+    np.arange(len(X_train)), kmeans.labels_
+].copy()
+
+for cluster_id in range(N_CLUSTERS):
+    in_cluster = kmeans.labels_ == cluster_id
+    cutoff = np.percentile(closest_distances[in_cluster], PERCENTILE_CLOSEST)
+    closest_distances[in_cluster &amp; (closest_distances &gt; cutoff)] = -1
+
+partially_propagated_mask = closest_distances != -1
+X_partial = X_train[partially_propagated_mask]
+y_partial = y_train_propagated[partially_propagated_mask]
+
+partial_model = make_classifier().fit(X_partial, y_partial)
+partial_accuracy = accuracy_score(y_test, partial_model.predict(X_test))
+
+# Chẩn đoán offline: propagated labels khớp ground truth train bao nhiêu
+propagation_label_accuracy = accuracy_score(
+    y_train[partially_propagated_mask], y_partial
+)
+
+print(f"Partial (closest {PERCENTILE_CLOSEST}%)   : {partial_accuracy:.4f}")
+print(f"Giữ lại {int(partially_propagated_mask.sum())}/{len(X_train)} mẫu")
+print(f"Propagated-label accuracy : {propagation_label_accuracy:.4f}")</code></pre>
+<div class="callout note"><div class="ct">Kết quả mong đợi</div><div class="cb"><pre style="margin:0;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:8px;font-family:var(--mono);font-size:13px;">Partial (closest 99%)   : 0.8615
+Giữ lại 1350/1400 mẫu
+Propagated-label accuracy : 0.9615</pre></div></div>
+
+<h3>Bước 9 — Full reference và bảng so sánh 5 kịch bản</h3>
+<pre class="code"><code class="language-python"># Kịch bản 5 — Full reference: train trên toàn bộ 1400 nhãn thật (upper bound)
+full_model = make_classifier().fit(X_train, y_train)
+full_accuracy = accuracy_score(y_test, full_model.predict(X_test))
+
+rows = [
+    ("Baseline (random 50)", baseline_accuracy, N_LABELED),
+    ("Representative 50", representative_accuracy, N_LABELED),
+    ("All labels propagated", propagated_accuracy, len(X_train)),
+    ("Partial (99%)", partial_accuracy, int(partially_propagated_mask.sum())),
+    ("Full reference", full_accuracy, len(X_train)),
+]
+
+print(f"{'Scenario':&lt;26} {'Accuracy':&gt;10} {'Labels':&gt;8}")
+print("-" * 46)
+for name, acc, n_labels in rows:
+    print(f"{name:&lt;26} {acc:&gt;10.4f} {n_labels:&gt;8}")
+
+print(f"\nGap partial vs full reference: {(full_accuracy - partial_accuracy) * 100:.2f} điểm %")
+print(f"Tiết kiệm chi phí annotation: {(1 - N_LABELED / len(X_train)) * 100:.2f}%")</code></pre>
+<div class="callout note"><div class="ct">Kết quả mong đợi</div><div class="cb"><pre style="margin:0;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:8px;font-family:var(--mono);font-size:13px;">Scenario                     Accuracy   Labels
+----------------------------------------------
+Baseline (random 50)           0.7582       50
+Representative 50              0.8338       50
+All labels propagated          0.8690     1400
+Partial (99%)                  0.8615     1350
+Full reference                 0.9093     1400
+
+Gap partial vs full reference: 4.79 điểm %
+Tiết kiệm chi phí annotation: 96.43%</pre></div></div>
+
+<h3>Bước 10 — Vẽ biểu đồ cột so sánh</h3>
+<pre class="code"><code class="language-python"># Biểu đồ so sánh 5 kịch bản (Agg backend — plt.show() là noop)
+names = [r[0] for r in rows]
+scores = [r[1] for r in rows]
+
+fig, ax = plt.subplots(figsize=(9, 5))
+bars = ax.bar(names, scores, color=["#9ecae1", "#4292c6", "#2171b5", "#08519c", "#08306b"])
+ax.set_ylim(0, 1.0)
+ax.set_ylabel("Test accuracy")
+ax.set_title("Logistic Regression: Test Accuracy Comparison (5 scenarios)")
+ax.grid(axis="y", alpha=0.25)
+for bar, score in zip(bars, scores):
+    ax.text(
+        bar.get_x() + bar.get_width() / 2, score + 0.012, f"{score:.3f}",
+        ha="center", va="bottom", fontsize=9,
+    )
+plt.xticks(rotation=15, ha="right")
+plt.tight_layout()
+plt.show()  # noop under Agg backend</code></pre>
+<div class="callout note"><div class="ct">Kết quả mong đợi</div><div class="cb"><p>Không in dòng text nào — một figure bar chart 5 cột được tạo. Trong Jupyter với backend Agg, <code>plt.show()</code> là no-op nên có thể không thấy hình hiện ra; điều đó KHÔNG phải lỗi.</p></div></div>
+
+<h3>Bước 11 — Đối chiếu với file kết quả JSON</h3>
+<pre class="code"><code class="language-python"># Đối chiếu với kết quả đã lưu trong lesson_9_7_solutions.json
+json_path = HERE / "lesson_9_7_solutions.json"
+if json_path.exists():
+    saved = json.loads(json_path.read_text(encoding="utf-8"))
+    saved_cmp = saved["comparison"]
+    pairs = [
+        ("baseline_accuracy", baseline_accuracy),
+        ("representative_accuracy", representative_accuracy),
+        ("propagated_accuracy", propagated_accuracy),
+        ("partial_accuracy", partial_accuracy),
+        ("full_accuracy", full_accuracy),
+    ]
+    print(f"{'Key':&lt;26} {'Notebook':&gt;10} {'JSON':&gt;10} {'Match':&gt;7}")
+    print("-" * 57)
+    all_ok = True
+    for key, value in pairs:
+        saved_value = saved_cmp[key]
+        ok = abs(value - saved_value) &lt; 1e-9
+        all_ok = all_ok and ok
+        print(f"{key:&lt;26} {value:&gt;10.4f} {saved_value:&gt;10.4f} {'OK' if ok else 'DIFF':&gt;7}")
+    print(f"\nTất cả khớp JSON: {all_ok}")
+else:
+    print("Chưa có lesson_9_7_solutions.json — chạy generate_solutions.py trước.")</code></pre>
+<div class="callout note"><div class="ct">Kết quả mong đợi</div><div class="cb"><pre style="margin:0;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:8px;font-family:var(--mono);font-size:13px;">Key                          Notebook       JSON   Match
+---------------------------------------------------------
+baseline_accuracy              0.7582     0.7582      OK
+representative_accuracy        0.8338     0.8338      OK
+propagated_accuracy            0.8690     0.8690      OK
+partial_accuracy               0.8615     0.8615      OK
+full_accuracy                  0.9093     0.9093      OK
+
+Tất cả khớp JSON: True</pre></div></div>
+
+<h3>Tổng hợp pipeline (reference)</h3>
 <pre class="code"><code class="language-python">
 import json
 import warnings
@@ -414,7 +621,7 @@ full_accuracy = accuracy_score(y_test, full_model.predict(X_test))
 <h3>Insight chính</h3>
 <ul>
 <li><strong>Representative labels &gt;&gt; Random labels</strong>: cùng 50 nhãn nhưng representative đạt 83.38% trong khi random chỉ 75.82% — gap 7.56 điểm phần trăm. Chọn điểm đại diện phủ đều không gian feature.</li>
-<li><strong>Label propagation hiệu quả</strong>: từ 50 nhãn representative, lan truyền sang 1400 mẫu đạt 86.90% — gần bằng full reference 90.93% (chỉ cần 3.6% nhãn thay vì 100%).</li>
+<li><strong>Label propagation hiệu quả</strong>: từ 50 nhãn representative, lan truyền sang 1400 mẫu đạt 86.90% — gần bằng full reference 90.93% (chỉ cần 3.57% nhãn thay vì 100%).</li>
 <li><strong>Partial không phải lúc nào cũng tốt hơn</strong>: lọc percentile 99 hạ accuracy từ 86.90% xuống 86.15% — propagated labels đã đúng 96.15%, lọc nhầm cả điểm đúng.</li>
 <li><strong>Gap 4.79% so với full reference</strong>: partial propagation (86.15%) vẫn thấp hơn full reference (90.93%) — propagated labels có nhiễu, nhưng chỉ cần 50 nhãn thay vì 1400.</li>
 </ul>
@@ -429,7 +636,7 @@ full_accuracy = accuracy_score(y_test, full_model.predict(X_test))
 
 <h3>Phân tích chi tiết</h3>
 <ul>
-<li><strong>Cluster quality</strong>: K-Means tạo 50 cluster, trung bình 28 điểm/cluster. 27 cluster pure (chỉ 1 nhãn), 23 cluster impure (nhiều nhãn). Total propagated label errors trên train: 64/1400 = 3.85%.</li>
+<li><strong>Cluster quality</strong>: K-Means tạo 50 cluster, trung bình 28 điểm/cluster. 27 cluster pure (chỉ 1 nhãn), 23 cluster impure (nhiều nhãn). Total propagated label errors trên train: 64/1400 = 4.57% (trên tập retained 1350 mẫu sau partial: 52/1350 = 3.85%).</li>
 <li><strong>Partial propagation</strong>: loại 50 điểm xa centroid nhất (1% mỗi cluster). Trong 50 điểm bị loại: 12 điểm mang nhãn sai, 38 điểm mang nhãn đúng. Tức là lọc nhầm 38/50 = 76%.</li>
 <li><strong>Khoảng cách</strong>: median distance của điểm sai = 24.29, điểm đúng = 18.72. Điểm xa centroid có xu hướng sai, nhưng không phải luôn luôn.</li>
 <li><strong>Kết quả</strong>: accuracy giảm từ 86.90% xuống 86.15% (−0.75 điểm %) vì mất 38 điểm đúng và chỉ loại 12 điểm sai.</li>
@@ -534,7 +741,7 @@ Label propagation: mỗi cluster nhận nhãn representative
 
 <details><summary><strong>Q3 — Lan truyền theo đơn vị nào</strong></summary><p>Lan truyền theo cluster: mọi điểm có kmeans.labels_ == cluster_id nhận chung y_representative[cluster_id] — tức nhãn của điểm gần centroid nhất trong cluster đó. Nhãn một điểm hoàn toàn bị quyết định bởi việc nó rơi vào cluster nào, không phải khoảng cách tới representative.</p></details>
 
-<details><summary><strong>Q4 — Vì sao partial giảm accuracy</strong></summary><p>Propagated labels đã đúng 96.15% — nghĩa là 3.85% nhãn sai. Partial propagation loại 50 điểm xa centroid nhất, nhưng trong 50 điểm đó chỉ 12 điểm sai, 38 điểm đúng. Tức là lọc nhầm 76% → mất dữ liệu huấn luyện, accuracy giảm từ 86.90% xuống 86.15%.</p></details>
+<details><summary><strong>Q4 — Vì sao partial giảm accuracy</strong></summary><p>Propagated labels đã đúng 96.15% — nghĩa là 4.57% nhãn sai trên toàn train (64/1400), hoặc 3.85% trên tập retained 1350 mẫu (52/1350). Partial propagation loại 50 điểm xa centroid nhất, nhưng trong 50 điểm đó chỉ 12 điểm sai, 38 điểm đúng. Tức là lọc nhầm 76% → mất dữ liệu huấn luyện, accuracy giảm từ 86.90% xuống 86.15%.</p></details>
 
 <details><summary><strong>Q5 — Đổi n_clusters</strong></summary><p>Với 20 cluster, mỗi cluster gộp nhiều chữ số khác nhau → representative chỉ đúng cho một phần điểm, lan truyền tạo nhãn sai hàng loạt. Với 100 cluster, cluster rỗng/nhỏ xuất hiện, representative không đủ phủ. Bài gợi ý sweep n_clusters từ 10 đến 100 để tìm giá trị tốt nhất.</p></details>
 
