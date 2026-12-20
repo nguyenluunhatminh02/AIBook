@@ -1,0 +1,853 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bai 21.4 - Dockerfile Multi-stage cho ML Service</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+<style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}h3{color:#1a1a1a;margin-top:1.4em}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}code{font-family:ui-monospace,SFMono,Menlo,monospace;font-size:0.92em}pre code{background:none;padding:0}table{border-collapse:collapse;width:100%;margin:12px 0}th,td{border:1px solid #e2e8f0;padding:8px 12px;text-align:left}th{background:#f0f4ff}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff;margin:12px 0}.math-block{margin:14px 0;text-align:center}.tip{background:#fff7ed;border-left:4px solid #ff7f0e;padding:10px 16px;border-radius:6px;margin:12px 0}.warn{background:#fef2f2;border-left:4px solid #d62728;padding:10px 16px;border-radius:6px;margin:12px 0}.good{background:#f0fdf4;border-left:4px solid #24734d;padding:10px 16px;border-radius:6px;margin:12px 0}ul.checklist{list-style:none;padding-left:0}ul.checklist li{padding:4px 0}ul.checklist li::before{content:"☐ ";color:#2f6fed;font-weight:700}</style>
+</head>
+<body>
+<header><h1>Bài 21.4 - Dockerfile Multi-stage cho ML Service</h1>
+<p><strong>Chapter 21 — Deploying ML Models</strong> | Level: intermediate</p>
+<p><em>Đóng gói FastAPI ML service vào Docker image tối ưu: giảm kích thước từ &gt;1GB xuống &lt;500MB bằng multi-stage build, tận dụng layer caching để rebuild nhanh, và xử lý các thách thức đặc thù của ML (dependencies lớn, model files).</em></p>
+<p><strong>Prerequisites:</strong> 21.3 (Wrap sklearn model into FastAPI service), Basic Linux command line, Python package management (pip, requirements.txt)</p>
+<p><code>multi-stage build</code> · <code>layer caching</code> · <code>.dockerignore</code> · <code>python:3.11-slim</code></p>
+</header>
+
+<section id="s1">
+<h2>1. Mục tiêu học tập</h2>
+<p>Sau bài này, bạn sẽ:</p>
+<ul>
+<li>Hiểu được Docker images, containers, layers, union filesystem và tại sao ML service cần cách tiếp cận đặc biệt.</li>
+<li>Viết được Dockerfile multi-stage cho FastAPI ML service với best practices.</li>
+<li>Tạo <code>.dockerignore</code> để giảm build context từ &gt;100MB xuống &lt;10MB.</li>
+<li>Tối ưu layer ordering để đạt cache hit rate ~57% khi code thay đổi.</li>
+<li>Áp dụng security best practices (non-root user, healthcheck, secrets management).</li>
+<li>Thiết kế Docker pipeline cho production: CI/CD, multi-arch builds, model versioning.</li>
+</ul>
+
+<blockquote>
+<strong>Lưu ý:</strong> các ước tính về build time (giây, phút, %) trong bài là <em>minh họa — chưa chạy trong môi trường này</em> (Docker daemon không khả dụng offline); các số liệu image size, layer count, build context và cache hit rate lấy từ <code>compute_numbers.py</code>.
+</blockquote>
+</section>
+
+<section id="s2">
+<h2>2. Lý thuyết — Docker cho ML Service</h2>
+
+<h3>Vấn đề thực tế</h3>
+<p>Bạn đã wrap sklearn model thành FastAPI service (lesson 21.3). Giờ cần deploy lên server. Nếu copy toàn bộ code + <code>models/</code> (85MB) + <code>.git/</code> (45MB) vào Docker image, image sẽ nặng &gt;1GB. Mỗi lần rebuild có thể mất nhiều phút vì phải cài lại numpy, sklearn từ đầu. Làm sao giảm size và tăng tốc rebuild?</p>
+
+<h3>Vì sao cần kiến thức này</h3>
+<p>Docker multi-stage build cho phép <strong>tách biệt build environment và runtime environment</strong>. Stage 1 cài đầy đủ dependencies để build, stage 2 chỉ copy những gì cần thiết để chạy. Kết quả: image giảm từ 1335 MB xuống 470 MB; khi thay đổi code, các layer cài dependencies vẫn được cache nên rebuild nhanh hơn nhiều.</p>
+
+<h3>Hạn chế cách cũ</h3>
+<p>Single-stage Dockerfile có 3 vấn đề:</p>
+<ol>
+<li>Image quá lớn (&gt;1GB) vì chứa build tools không cần thiết ở runtime.</li>
+<li>Rebuild chậm vì không tận dụng được layer caching.</li>
+<li>Build context lớn (&gt;100MB) vì gửi cả <code>.git/</code>, <code>models/</code>, <code>__pycache__/</code> lên Docker daemon.</li>
+</ol>
+<p>Multi-stage + <code>.dockerignore</code> + proper ordering giải quyết cả 3.</p>
+
+<h3>Hiểu nhanh — nếu đây là lần đầu bạn đọc</h3>
+<ul>
+<li><strong>Docker image</strong> = một package chứa mọi thứ cần để chạy app: code, runtime, libraries, environment variables.</li>
+<li><strong>Docker container</strong> = một instance đang chạy của image. Bạn có thể chạy nhiều container từ cùng một image.</li>
+<li><strong>Docker layer</strong> = mỗi instruction trong Dockerfile (RUN, COPY, ADD) tạo một layer. Docker cache các layer để reuse khi rebuild.</li>
+<li><strong>Multi-stage build</strong> = dùng nhiều FROM instruction. Stage đầu build, stage sau chỉ copy artifacts cần thiết. Giảm size image cuối cùng.</li>
+<li><strong>Build context</strong> = thư mục bạn gửi lên Docker daemon khi build. <code>.dockerignore</code> giúp exclude file không cần thiết, giảm context size.</li>
+</ul>
+
+<h3>Docker fundamentals</h3>
+<p><strong>Image</strong>: Read-only template chứa filesystem layers. Mỗi layer là một diff so với layer trước. Khi bạn chạy <code>docker run</code>, Docker thêm một writable layer trên top.</p>
+<p><strong>Container</strong>: Running instance của image. Có filesystem riêng, network riêng, process tree riêng. Stop container = mất writable layer, nhưng image gốc không đổi.</p>
+<p><strong>Union filesystem</strong>: Cơ chế chồng lớp (overlay2 là default). Các layer read-only chồng lên nhau, tạo illusion của một filesystem thống nhất. Khi bạn sửa file, Docker copy file đó lên writable layer (copy-on-write).</p>
+
+<h3>Dockerfile syntax</h3>
+<pre class="code"><code class="language-dockerfile"># Base image
+FROM python:3.11-slim
+
+# Set working directory
+WORKDIR /app
+
+# Copy files
+COPY requirements.txt .
+COPY ./app .
+
+# Run commands (creates new layer)
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Environment variables
+ENV PATH=/app/bin:$PATH
+
+# Expose port (documentation only)
+EXPOSE 8000
+
+# Command to run when container starts
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]</code></pre>
+
+<p>Mỗi instruction tạo một layer. <code>RUN</code>, <code>COPY</code>, <code>ADD</code> thay đổi filesystem. <code>ENV</code>, <code>WORKDIR</code>, <code>EXPOSE</code> thay đổi metadata. <code>CMD</code>, <code>ENTRYPOINT</code> định nghĩa command mặc định.</p>
+
+<h3>Tham chiếu nhanh các instruction Dockerfile</h3>
+<table>
+<thead>
+<tr><th>Instruction</th><th>Loại</th><th>Tạo layer?</th><th>Vai trò trong ML service</th></tr>
+</thead>
+<tbody>
+<tr><td><code>FROM</code></td><td>Base</td><td>Không</td><td>Chọn base image: <code>python:3.11-slim</code> khuyến nghị</td></tr>
+<tr><td><code>WORKDIR</code></td><td>Metadata</td><td>Có</td><td>Đặt thư mục làm việc <code>/app</code> hoặc <code>/build</code></td></tr>
+<tr><td><code>COPY</code></td><td>Filesystem</td><td>Có</td><td>Copy <code>requirements.txt</code> trước, code sau</td></tr>
+<tr><td><code>RUN</code></td><td>Filesystem</td><td>Có</td><td><code>pip install --user --no-cache-dir -r requirements.txt</code></td></tr>
+<tr><td><code>ENV</code></td><td>Metadata</td><td>Có</td><td><code>PATH=/root/.local/bin:$PATH</code>, <code>MODEL_URL</code></td></tr>
+<tr><td><code>EXPOSE</code></td><td>Metadata</td><td>Có</td><td>Document port 8000 (không mở port thực sự)</td></tr>
+<tr><td><code>HEALTHCHECK</code></td><td>Metadata</td><td>Có</td><td>Kiểm tra <code>/health</code> mỗi 30 giây</td></tr>
+<tr><td><code>LABEL</code></td><td>Metadata</td><td>Có</td><td>Metadata: maintainer, version, description</td></tr>
+<tr><td><code>USER</code></td><td>Metadata</td><td>Có</td><td>Chạy non-root: <code>appuser</code></td></tr>
+<tr><td><code>CMD</code></td><td>Startup</td><td>Không</td><td>Khởi động <code>uvicorn app:app</code></td></tr>
+<tr><td><code>ENTRYPOINT</code></td><td>Startup</td><td>Không</td><td>Command chính của container</td></tr>
+</tbody>
+</table>
+
+<p>Lưu ý: nhiều instruction metadata (ENV, WORKDIR, EXPOSE, LABEL, USER) vẫn tạo layer trong Docker — đây là lý do optimized multi-stage có 9 layers dù chỉ có một vài RUN/COPY.</p>
+
+<h3>Multi-stage builds</h3>
+<pre class="code"><code class="language-dockerfile"># Stage 1: Build
+FROM python:3.11 as builder
+WORKDIR /build
+COPY requirements.txt .
+RUN pip install --user --no-cache-dir -r requirements.txt
+
+# Stage 2: Runtime
+FROM python:3.11-slim
+WORKDIR /app
+COPY --from=builder /root/.local /root/.local
+COPY ./app .
+ENV PATH=/root/.local/bin:$PATH
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]</code></pre>
+
+<p>Stage 1 (<code>builder</code>) dùng <code>python:3.11</code> full (900MB) để cài dependencies. Stage 2 dùng <code>python:3.11-slim</code> (120MB) và chỉ copy installed packages từ stage 1. Final image chỉ chứa runtime dependencies, không có build tools (gcc, make).</p>
+
+<h3>Layer caching strategy</h3>
+<p>Docker cache mỗi layer dựa trên instruction và input files. Nếu instruction và input không đổi, Docker reuse cached layer. Nếu bất kỳ thứ gì thay đổi, layer đó và tất cả layer sau đều phải rebuild.</p>
+
+<p><strong>Bad ordering</strong> (cache hit rate thấp):</p>
+<pre class="code"><code class="language-dockerfile">COPY . .                          # Invalidate khi BẤT KỲ file nào thay đổi
+RUN pip install -r requirements.txt  # Rebuild dù requirements.txt không đổi</code></pre>
+
+<p><strong>Good ordering</strong> (cache hit rate cao):</p>
+<pre class="code"><code class="language-dockerfile">COPY requirements.txt .           # Chỉ invalidate khi requirements.txt thay đổi
+RUN pip install -r requirements.txt  # Cache hit nếu requirements không đổi
+COPY . .                          # Chỉ phần này rebuild khi code thay đổi</code></pre>
+
+<p>Với ML service, <code>requirements.txt</code> ít thay đổi (numpy, sklearn ổn định), nhưng code thay đổi thường xuyên. Copy <code>requirements.txt</code> trước, install, rồi copy code = tận dụng cache tốt nhất.</p>
+
+<h3>ML-specific challenges</h3>
+<p><strong>Large dependencies</strong>: numpy, scipy, sklearn tổng cộng ~350MB. Dùng <code>python:3.11-slim</code> thay vì <code>python:3.11</code> giảm base image từ 900MB xuống 120MB. Pre-compiled wheels từ PyPI nhanh hơn build từ source.</p>
+
+<p><strong>Model files</strong>: <code>models/</code> có thể nặng 50-500MB. KHÔNG nên đóng vào Docker image vì:</p>
+<ol>
+<li>Image quá lớn.</li>
+<li>Mỗi lần update model phải rebuild image.</li>
+<li>Khó version control.</li>
+</ol>
+<p>Giải pháp: mount model từ volume, download từ S3/GCS khi container start, hoặc dùng model registry (MLflow, DVC).</p>
+
+<p><strong>Build context</strong>: Nếu không có <code>.dockerignore</code>, Docker gửi toàn bộ thư mục (bao gồm <code>.git/</code> 45MB, <code>models/</code> 85MB, <code>__pycache__/</code>) lên daemon. Với <code>.dockerignore</code> exclude những thứ không cần, context giảm từ &gt;100MB xuống &lt;10MB.</p>
+</section>
+
+<section id="s3">
+<h2>3. Triển khai — Dockerfile tối ưu cho FastAPI ML Service</h2>
+
+<h3>Bước 1: Single-stage Dockerfile (baseline)</h3>
+<pre class="code"><code class="language-dockerfile"># Dockerfile.single (BAD - không tối ưu)
+FROM python:3.11
+WORKDIR /app
+COPY . .
+RUN pip install --no-cache-dir -r requirements.txt
+EXPOSE 8000
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]</code></pre>
+
+<p><strong>Vấn đề</strong>:</p>
+<ul>
+<li>Dùng <code>python:3.11</code> full (900MB) thay vì slim (120MB).</li>
+<li><code>COPY . .</code> trước <code>RUN pip install</code> = mất cache khi code thay đổi.</li>
+<li>Không có <code>.dockerignore</code> = build context &gt;100MB.</li>
+<li>Final image chứa cả build tools, source code, tests.</li>
+</ul>
+
+<h3>Bước 2: Multi-stage Dockerfile (tối ưu)</h3>
+<pre class="code"><code class="language-dockerfile"># Dockerfile (GOOD - multi-stage + optimized ordering)
+
+# Stage 1: Build dependencies
+FROM python:3.11-slim as builder
+WORKDIR /build
+
+# Copy requirements first (cache-friendly)
+COPY requirements.txt .
+
+# Install dependencies with --user flag
+RUN pip install --user --no-cache-dir -r requirements.txt
+
+# Stage 2: Runtime
+FROM python:3.11-slim
+WORKDIR /app
+
+# Copy installed packages from builder
+COPY --from=builder /root/.local /root/.local
+
+# Copy application code
+COPY ./app .
+
+# Add installed packages to PATH
+ENV PATH=/root/.local/bin:$PATH
+
+# Expose port
+EXPOSE 8000
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
+
+# Metadata
+LABEL maintainer="ml-team@example.com"
+LABEL version="1.0"
+LABEL description="FastAPI ML service with sklearn model"
+
+# Run as non-root user (security)
+RUN useradd -m appuser &amp;&amp; chown -R appuser:appuser /app
+USER appuser
+
+# Start command
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]</code></pre>
+
+<p><strong>Cải tiến</strong>:</p>
+<ul>
+<li><code>python:3.11-slim</code>: giảm base image từ 900MB xuống 120MB.</li>
+<li>Multi-stage: build stage cài dependencies, runtime stage chỉ copy packages.</li>
+<li>Copy <code>requirements.txt</code> trước, install, rồi copy code = cache hit khi code thay đổi.</li>
+<li><code>--user</code> flag: cài packages vào <code>/root/.local</code>, dễ copy sang stage 2.</li>
+<li><code>HEALTHCHECK</code>: Docker tự kiểm tra container có khỏe không.</li>
+<li><code>USER appuser</code>: chạy container với non-root user (security best practice).</li>
+<li><code>LABEL</code>: metadata cho image, hữu ích khi quản lý nhiều images.</li>
+</ul>
+
+<h3>Bước 3: .dockerignore</h3>
+<pre class="code"><code class="language-dockerignore">.git/
+.gitignore
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+ENV/
+models/
+*.pkl
+*.h5
+*.onnx
+data/
+*.csv
+*.json
+tests/
+test_*.py
+*.md
+README*
+LICENSE
+.dockerignore
+Dockerfile*
+docker-compose*.yml
+.github/
+.vscode/
+.idea/
+*.log
+*.tmp
+.DS_Store</code></pre>
+
+<p><strong>Tại sao cần .dockerignore</strong>:</p>
+<ul>
+<li><code>.git/</code>: 45MB, không cần trong image.</li>
+<li><code>models/</code>: 85MB model files, nên mount từ volume hoặc download khi start.</li>
+<li><code>__pycache__/</code>: compiled Python, không portable giữa versions.</li>
+<li><code>tests/</code>: không cần trong production image.</li>
+<li><code>data/</code>: training data, không cần trong serving image.</li>
+<li><code>*.md</code>: documentation, không cần runtime.</li>
+</ul>
+
+<div class="tip">
+<strong>So sánh build context:</strong><br>
+Không có <code>.dockerignore</code>: build context = 247.04 MB (gồm .git 45 MB + models 177 MB + data 25 MB + code/tests ~0.04 MB).<br>
+Có <code>.dockerignore</code>: build context = 0.02 MB (~17 KB, chỉ app code + requirements.txt).
+</div>
+
+<h3>Bước 4: Verify các con số</h3>
+<pre class="code"><code class="language-bash"># Chạy script để verify
+python3 compute_numbers.py</code></pre>
+
+<p>Kết quả từ <code>compute_numbers.py</code>:</p>
+<table>
+<thead>
+<tr><th>Metric</th><th>Single-stage</th><th>Multi-stage (tối ưu)</th><th>Ghi chú</th></tr>
+</thead>
+<tbody>
+<tr><td>Layer count</td><td>4 layers</td><td>9 layers</td><td>Final image chỉ chứa layers của stage runtime</td></tr>
+<tr><td>Build context</td><td>247.04 MB</td><td>0.02 MB</td><td>Giảm &gt;99.99% nhờ .dockerignore</td></tr>
+<tr><td>Cache hit rate (code change)</td><td>33.3% (2/6)</td><td>57.1% (4/7)</td><td>Optimized ordering giữ lại layer RUN pip install</td></tr>
+<tr><td>Cache hit rate (req change)</td><td colspan="2">18.2% (2/11)</td><td>Cả hai ordering đều phải rebuild gần hết</td></tr>
+<tr><td>Image size</td><td>1335 MB</td><td>470 MB</td><td>Giảm 64.8%</td></tr>
+</tbody>
+</table>
+
+<div class="tip">
+<strong>Giải thích các con số:</strong>
+<ul>
+<li><strong>Layer count</strong>: Mỗi instruction RUN, COPY, ADD, WORKDIR, ENV, LABEL, EXPOSE tạo một layer. Multi-stage có nhiều layers hơn nhưng final image chỉ chứa layers từ stage cuối + copied artifacts.</li>
+<li><strong>Build context</strong>: Là tổng kích thước các files gửi lên Docker daemon. .dockerignore exclude <code>.git/</code>, <code>models/</code>, <code>data/</code> = giảm từ 247.04 MB xuống 0.02 MB (~17 KB).</li>
+<li><strong>Cache hit rate</strong>: Tính bằng (cached layers / total layers) × 100. Optimized ordering copy <code>requirements.txt</code> trước, nên khi code thay đổi, 4/7 layers vẫn cached = 57.1%. Bad ordering copy tất cả trước, nên khi code thay đổi, chỉ 2/6 layers cached = 33.3%. Khi requirements thay đổi, cả hai ordering chỉ cache được 2/11 layers = 18.2%.</li>
+<li><strong>Image size</strong>: Single-stage dùng <code>python:3.11</code> (900MB) + ML deps (350MB) + model (85MB) = 1335MB. Multi-stage dùng <code>python:3.11-slim</code> (120MB) + ML deps (350MB) = 470MB. Model không đóng trong image.</li>
+</ul>
+</div>
+
+<h3>Bước 5: Build và test</h3>
+<pre class="code"><code class="language-bash"># Build image
+docker build -t ml-service:latest .
+
+# Check image size
+docker images ml-service
+
+# Run container
+docker run -p 8000:8000 \
+  -v $(pwd)/models:/app/models:ro \
+  -e MODEL_PATH=/app/models/model.pkl \
+  ml-service:latest
+
+# Test health check
+curl http://localhost:8000/health
+
+# Test prediction
+curl -X POST http://localhost:8000/predict \
+  -H "Content-Type: application/json" \
+  -d '{"features": [5.1, 3.5, 1.4, 0.2]}'</code></pre>
+
+<div class="good">
+<strong>Lưu ý:</strong> Mount <code>models/</code> từ host vào container (<code>-v $(pwd)/models:/app/models:ro</code>). Không đóng model trong image vì: (1) Image quá lớn, (2) Khó update model, (3) Khó version control.
+</div>
+</section>
+
+<section id="s4">
+<h2>4. Thí nghiệm — Dockerfile Optimizer (Static)</h2>
+<p>Khảo sát ảnh hưởng của các lựa chọn cấu hình đến image size, layer count, cache hit rate, build context. Dưới đây là kết quả với cấu hình tối ưu mặc định.</p>
+
+<h3>Công thức tính toán</h3>
+
+<p><strong>Cache hit rate</strong> — tỷ lệ layers được reuse từ cache khi rebuild:</p>
+<div class="math-block">
+$$\text{Cache Hit Rate} = \frac{\text{Cached Layers}}{\text{Total Layers}} \times 100\%$$
+</div>
+
+<p>Với <strong>optimized ordering</strong> (copy <code>requirements.txt</code> trước), khi code thay đổi:</p>
+<div class="math-block">
+$$\text{Hit Rate}_{\text{good}} = \frac{4}{7} \times 100\% = 57.1\%$$
+</div>
+
+<p>Với <strong>bad ordering</strong> (copy tất cả trước), khi code thay đổi:</p>
+<div class="math-block">
+$$\text{Hit Rate}_{\text{bad}} = \frac{2}{6} \times 100\% = 33.3\%$$
+</div>
+
+<p>Khi <code>requirements.txt</code> thay đổi (cả hai ordering đều phải rebuild gần hết):</p>
+<div class="math-block">
+$$\text{Hit Rate}_{\text{req change}} = \frac{2}{11} \times 100\% = 18.2\%$$
+</div>
+
+<p><strong>Image size breakdown</strong>:</p>
+<div class="math-block">
+$$\text{Size}_{\text{single}} = \text{Base}_{\text{python:3.11}} + \text{ML deps} + \text{Model} = 900 + 350 + 85 = 1335 \text{ MB}$$
+</div>
+
+<div class="math-block">
+$$\text{Size}_{\text{multi}} = \text{Base}_{\text{python:3.11-slim}} + \text{ML deps} = 120 + 350 = 470 \text{ MB}$$
+</div>
+
+<p><strong>Size reduction</strong>:</p>
+<div class="math-block">
+$$\text{Reduction} = \frac{1335 - 470}{1335} \times 100\% = 64.8\%$$
+</div>
+
+<p><strong>Build context reduction</strong> với <code>.dockerignore</code>:</p>
+<div class="math-block">
+$$\text{Context}_{\text{without}} = 247.04 \text{ MB}, \quad \text{Context}_{\text{with}} = 0.02 \text{ MB}$$
+</div>
+
+<div class="math-block">
+$$\text{Reduction} = \frac{247.04 - 0.02}{247.04} \times 100\% \approx 99.99\%$$
+</div>
+
+<h3>Phân tích build context chi tiết</h3>
+<p>Tổng kích thước từng thành phần trong build context (lấy từ <code>compute_numbers.py</code>):</p>
+<table>
+<thead>
+<tr><th>Thành phần</th><th>Kích thước</th><th>Có trong context?</th><th>Ghi chú</th></tr>
+</thead>
+<tbody>
+<tr><td><code>.git/objects/pack/*</code></td><td>45 MB</td><td>Có (không có .dockerignore)</td><td>Git history, không cần khi build</td></tr>
+<tr><td><code>models/model.pkl</code></td><td>85 MB</td><td>Có (không có .dockerignore)</td><td>Model file, nên mount từ volume</td></tr>
+<tr><td><code>models/model_v2.pkl</code></td><td>92 MB</td><td>Có (không có .dockerignore)</td><td>Model version cũ, không cần</td></tr>
+<tr><td><code>data/train.csv</code></td><td>25 MB</td><td>Có (không có .dockerignore)</td><td>Training data, không cần khi serving</td></tr>
+<tr><td><code>app.py</code></td><td>15 KB</td><td>Có (luôn)</td><td>Application code — cần thiết</td></tr>
+<tr><td><code>requirements.txt</code></td><td>2 KB</td><td>Có (luôn)</td><td>Dependencies — cần thiết</td></tr>
+<tr><td><code>tests/test_app.py</code></td><td>12 KB</td><td>Có (không có .dockerignore)</td><td>Tests, không cần production image</td></tr>
+<tr><td><code>README.md</code></td><td>5 KB</td><td>Có (không có .dockerignore)</td><td>Docs, không cần runtime</td></tr>
+<tr><td><code>__pycache__/*.pyc</code></td><td>8 KB</td><td>Có (không có .dockerignore)</td><td>Compiled Python, không portable</td></tr>
+</tbody>
+</table>
+
+<div class="good">
+<strong>Tổng cộng:</strong> Không có <code>.dockerignore</code> = 247.04 MB (gồm .git 45 MB + models 177 MB + data 25 MB + code/tests ~0.04 MB). Có <code>.dockerignore</code> = 0.02 MB (~17 KB, chỉ <code>app.py</code> + <code>requirements.txt</code>).
+</div>
+
+<h3>Ma trận cấu hình — ảnh hưởng đến các metric</h3>
+<p>Bảng tổng hợp kết quả cho các tổ hợp cấu hình phổ biến (tính từ <code>DOCKER_DATA</code> trong script):</p>
+<table>
+<thead>
+<tr><th>Base image</th><th>Multi-stage</th><th>Ordering</th><th>.dockerignore</th><th>Model in image</th><th>Image Size</th><th>Layers</th><th>Context</th><th>Cache Hit</th></tr>
+</thead>
+<tbody>
+<tr><td><code>python:3.11</code></td><td>No</td><td>Bad</td><td>No</td><td>Yes</td><td>1335 MB</td><td>4</td><td>247.04 MB</td><td>33.3%</td></tr>
+<tr><td><code>python:3.11</code></td><td>No</td><td>Good</td><td>Yes</td><td>No</td><td>1250 MB</td><td>4</td><td>0.02 MB</td><td>57.1%</td></tr>
+<tr><td><code>python:3.11-slim</code></td><td>Yes</td><td>Good</td><td>Yes</td><td>No</td><td><strong>470 MB</strong></td><td>9</td><td>0.02 MB</td><td>57.1%</td></tr>
+<tr><td><code>python:3.11-slim</code></td><td>Yes</td><td>Good</td><td>Yes</td><td>Yes</td><td>555 MB</td><td>9</td><td>0.02 MB</td><td>57.1%</td></tr>
+<tr><td><code>python:3.11-slim</code></td><td>Yes</td><td>Bad</td><td>Yes</td><td>No</td><td>470 MB</td><td>8</td><td>0.02 MB</td><td>33.3%</td></tr>
+<tr><td><code>python:3.11-slim</code></td><td>No</td><td>Good</td><td>Yes</td><td>No</td><td>470 MB</td><td>4</td><td>0.02 MB</td><td>57.1%</td></tr>
+<tr><td><code>python:3.11-alpine</code></td><td>Yes</td><td>Good</td><td>Yes</td><td>No</td><td>400 MB</td><td>9</td><td>0.02 MB</td><td>57.1%</td></tr>
+<tr><td><code>python:3.11-alpine</code></td><td>Yes</td><td>Good</td><td>No</td><td>Yes</td><td>485 MB</td><td>9</td><td>247.04 MB</td><td>57.1%</td></tr>
+</tbody>
+</table>
+
+<div class="warn">
+<strong>Kết luận:</strong> Cấu hình khuyến nghị cho ML service = <code>python:3.11-slim</code> + multi-stage + good ordering + <code>.dockerignore</code> + mount model từ volume → image 470 MB, 9 layers, context 0.02 MB, cache hit rate 57.1%.
+</div>
+
+<h3>Các cấu hình base image (chi tiết)</h3>
+<table>
+<thead>
+<tr><th>Base image</th><th>Size</th><th>libc</th><th>Pre-compiled wheels</th><th>ML suitability</th></tr>
+</thead>
+<tbody>
+<tr><td><code>python:3.11</code></td><td>900 MB</td><td>glibc</td><td>Có (nhiều nhất)</td><td>Quá nặng cho production</td></tr>
+<tr><td><code>python:3.11-slim</code></td><td>120 MB</td><td>glibc</td><td>Có (numpy, scipy, sklearn)</td><td><strong>Khuyến nghị</strong></td></tr>
+<tr><td><code>python:3.11-alpine</code></td><td>50 MB</td><td>musl</td><td>Ít — nhiều package phải build source</td><td>Build time tăng nhiều lần</td></tr>
+</tbody>
+</table>
+
+<h3>So sánh cache hit rate theo ordering</h3>
+<div class="math-block">
+$$\text{Gain} = \frac{57.1\% - 33.3\%}{33.3\%} \times 100\% \approx 71.5\%$$
+</div>
+<p>Good ordering cải thiện cache hit rate khoảng 71.5% so với bad ordering khi code thay đổi — layer <code>RUN pip install</code> (tốn nhất) được giữ nguyên trong cache.</p>
+
+<h3>Kịch bản rebuild chi tiết</h3>
+<p>Giả sử bạn sửa 1 dòng code trong <code>app.py</code> (thay đổi thường xuyên nhất). Docker so sánh từng layer:</p>
+
+<p><strong>Good ordering</strong> — <code>COPY requirements.txt</code> → <code>RUN pip install</code> → <code>COPY . .</code>:</p>
+<table>
+<thead>
+<tr><th>#</th><th>Instruction</th><th>Input thay đổi?</th><th>Kết quả</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td><code>FROM python:3.11-slim</code></td><td>Không</td><td>✓ Cache hit</td></tr>
+<tr><td>2</td><td><code>WORKDIR /build</code></td><td>Không</td><td>✓ Cache hit</td></tr>
+<tr><td>3</td><td><code>COPY requirements.txt .</code></td><td>Không (requirements giữ nguyên)</td><td>✓ Cache hit</td></tr>
+<tr><td>4</td><td><code>RUN pip install --user ...</code></td><td>Không</td><td>✓ Cache hit — tiết kiệm vài phút</td></tr>
+<tr><td>5</td><td><code>FROM python:3.11-slim</code> (stage 2)</td><td>Không</td><td>✓ Cache hit</td></tr>
+<tr><td>6</td><td><code>COPY --from=builder /root/.local ...</code></td><td>Không</td><td>✓ Cache hit</td></tr>
+<tr><td>7</td><td><code>COPY ./app .</code></td><td><strong>Có</strong> (app.py đổi)</td><td>✗ Rebuild từ đây</td></tr>
+</tbody>
+</table>
+<p><strong>Kết quả: 4/7 layers cached = 57.1%</strong> — việc tốn nhất (<code>pip install</code>) không phải chạy lại.</p>
+
+<p><strong>Bad ordering</strong> — <code>COPY . .</code> → <code>RUN pip install</code>:</p>
+<table>
+<thead>
+<tr><th>#</th><th>Instruction</th><th>Input thay đổi?</th><th>Kết quả</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td><code>FROM python:3.11-slim</code></td><td>Không</td><td>✓ Cache hit</td></tr>
+<tr><td>2</td><td><code>WORKDIR /build</code></td><td>Không</td><td>✓ Cache hit</td></tr>
+<tr><td>3</td><td><code>COPY . .</code></td><td><strong>Có</strong> (app.py đổi)</td><td>✗ Rebuild — invalidate mọi thứ sau</td></tr>
+<tr><td>4</td><td><code>RUN pip install --user ...</code></td><td>Bị ảnh hưởng</td><td>✗ Phải cài lại dependencies</td></tr>
+<tr><td>5</td><td><code>FROM python:3.11-slim</code> (stage 2)</td><td>Không</td><td>✓ Cache hit</td></tr>
+<tr><td>6</td><td><code>COPY --from=builder /root/.local ...</code></td><td>Bị ảnh hưởng</td><td>✗ Phải copy lại</td></tr>
+</tbody>
+</table>
+<p><strong>Kết quả: 2/6 layers cached = 33.3%</strong> — mỗi lần sửa code đều phải cài lại toàn bộ dependencies.</p>
+
+<p><strong>Khi <code>requirements.txt</code> thay đổi</strong> (hiếm — nâng cấp numpy, sklearn): cả hai ordering đều mất gần như toàn bộ cache: chỉ 2/11 layers cached = 18.2%. Đây là trade-off chấp nhận được vì requirements ít thay đổi.</p>
+
+<h3>Kịch bản rebuild chi tiết</h3>
+<p>Giả sử bạn sửa 1 dòng code trong <code>app.py</code> (thay đổi thường xuyên nhất). Docker so sánh từng layer:</p>
+
+<p><strong>Good ordering</strong> — <code>COPY requirements.txt</code> → <code>RUN pip install</code> → <code>COPY . .</code>:</p>
+<table>
+<thead>
+<tr><th>#</th><th>Instruction</th><th>Input thay đổi?</th><th>Kết quả</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td><code>FROM python:3.11-slim</code></td><td>Không</td><td>✓ Cache hit</td></tr>
+<tr><td>2</td><td><code>WORKDIR /build</code></td><td>Không</td><td>✓ Cache hit</td></tr>
+<tr><td>3</td><td><code>COPY requirements.txt .</code></td><td>Không (requirements giữ nguyên)</td><td>✓ Cache hit</td></tr>
+<tr><td>4</td><td><code>RUN pip install --user ...</code></td><td>Không</td><td>✓ Cache hit — tiết kiệm vài phút</td></tr>
+<tr><td>5</td><td><code>FROM python:3.11-slim</code> (stage 2)</td><td>Không</td><td>✓ Cache hit</td></tr>
+<tr><td>6</td><td><code>COPY --from=builder /root/.local ...</code></td><td>Không</td><td>✓ Cache hit</td></tr>
+<tr><td>7</td><td><code>COPY ./app .</code></td><td><strong>Có</strong> (app.py đổi)</td><td>✗ Rebuild từ đây</td></tr>
+</tbody>
+</table>
+<p><strong>Kết quả: 4/7 layers cached = 57.1%</strong> — việc tốn nhất (<code>pip install</code>) không phải chạy lại.</p>
+
+<p><strong>Bad ordering</strong> — <code>COPY . .</code> → <code>RUN pip install</code>:</p>
+<table>
+<thead>
+<tr><th>#</th><th>Instruction</th><th>Input thay đổi?</th><th>Kết quả</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td><code>FROM python:3.11-slim</code></td><td>Không</td><td>✓ Cache hit</td></tr>
+<tr><td>2</td><td><code>WORKDIR /build</code></td><td>Không</td><td>✓ Cache hit</td></tr>
+<tr><td>3</td><td><code>COPY . .</code></td><td><strong>Có</strong> (app.py đổi)</td><td>✗ Rebuild — invalidate mọi thứ sau</td></tr>
+<tr><td>4</td><td><code>RUN pip install --user ...</code></td><td>Bị ảnh hưởng</td><td>✗ Phải cài lại dependencies</td></tr>
+<tr><td>5</td><td><code>FROM python:3.11-slim</code> (stage 2)</td><td>Không</td><td>✓ Cache hit</td></tr>
+<tr><td>6</td><td><code>COPY --from=builder /root/.local ...</code></td><td>Bị ảnh hưởng</td><td>✗ Phải copy lại</td></tr>
+</tbody>
+</table>
+<p><strong>Kết quả: 2/6 layers cached = 33.3%</strong> — mỗi lần sửa code đều phải cài lại toàn bộ dependencies.</p>
+
+<p><strong>Khi <code>requirements.txt</code> thay đổi</strong> (hiếm — nâng cấp numpy, sklearn): cả hai ordering đều mất gần như toàn bộ cache: chỉ 2/11 layers cached = 18.2%. Đây là trade-off chấp nhận được vì requirements ít thay đổi.</p>
+
+<h3>Production checklist — trước khi deploy</h3>
+<div style="background: #f0fdf4; border-left: 4px solid #24734d; padding: 14px 18px; border-radius: 8px; margin: 16px 0;">
+<ul style="margin: 0; padding-left: 20px; line-height: 1.8;">
+<li><strong>Security</strong>: Chạy container với non-root user (<code>USER appuser</code>)</li>
+<li><strong>Health check</strong>: Thêm <code>HEALTHCHECK</code> để orchestrator biết service có khỏe không</li>
+<li><strong>Secrets</strong>: KHÔNG hardcode API keys trong Dockerfile — dùng environment variables hoặc Docker secrets</li>
+<li><strong>Model files</strong>: Mount từ volume hoặc download khi start, không đóng trong image</li>
+<li><strong>.dockerignore</strong>: Exclude <code>.git/</code>, <code>models/</code>, <code>tests/</code>, <code>data/</code>, <code>__pycache__/</code></li>
+<li><strong>Multi-arch</strong>: Build cho cả AMD64 và ARM64 nếu deploy lên nhiều cloud providers</li>
+<li><strong>CI/CD</strong>: Dùng GitHub Actions cache (<code>cache-from: type=gha</code>) để tăng tốc build</li>
+<li><strong>Image size</strong>: Verify &lt; 500MB với <code>docker images</code></li>
+<li><strong>Layer count</strong>: Kiểm tra với <code>docker history</code> — quá nhiều layers = Dockerfile cần optimize</li>
+<li><strong>Build time</strong>: Lần build đầu ~2-3 phút, lần sau &lt; 30 giây nhờ cache</li>
+</ul>
+</div>
+
+<h3>Troubleshooting thường gặp</h3>
+<table>
+<thead>
+<tr><th>Vấn đề</th><th>Nguyên nhân</th><th>Giải pháp</th></tr>
+</thead>
+<tbody>
+<tr><td>Image quá lớn (&gt;1GB)</td><td>Dùng <code>python:3.11</code> full, đóng model trong image</td><td>Chuyển sang <code>python:3.11-slim</code>, multi-stage, mount model</td></tr>
+<tr><td>Build chậm mỗi lần code thay đổi</td><td>Bad ordering: <code>COPY . .</code> trước <code>RUN pip install</code></td><td>Copy <code>requirements.txt</code> trước, install, rồi copy code</td></tr>
+<tr><td>Build context lớn (&gt;100MB)</td><td>Không có <code>.dockerignore</code></td><td>Tạo <code>.dockerignore</code> exclude <code>.git/</code>, <code>models/</code>, <code>data/</code></td></tr>
+<tr><td>Container crash khi start</td><td>Model file không tồn tại trong image</td><td>Mount volume: <code>-v $(pwd)/models:/app/models:ro</code></td></tr>
+<tr><td>Permission denied khi write file</td><td>Chạy với root nhưng app cần write vào thư mục khác</td><td>Dùng <code>USER appuser</code> và <code>chown</code> thư mục cần write</td></tr>
+<tr><td>Health check fail liên tục</td><td>App chưa start xong hoặc endpoint <code>/health</code> chưa implement</td><td>Tăng <code>--start-period</code>, verify endpoint trả về 200</td></tr>
+<tr><td>numpy/scipy build từ source (chậm)</td><td>Dùng <code>python:3.11-alpine</code> (musl libc)</td><td>Chuyển sang <code>python:3.11-slim</code> (glibc, có pre-compiled wheels)</td></tr>
+</tbody>
+</table>
+
+<h3>Cấu hình mặc định (tối ưu)</h3>
+<table>
+<thead>
+<tr><th>Thiết lập</th><th>Giá trị</th></tr>
+</thead>
+<tbody>
+<tr><td>Base image</td><td><code>python:3.11-slim</code> (120 MB)</td></tr>
+<tr><td>Multi-stage build</td><td>Yes</td></tr>
+<tr><td>Layer ordering</td><td>Good (COPY requirements.txt trước)</td></tr>
+<tr><td>.dockerignore</td><td>Yes (exclude .git, models, data, tests)</td></tr>
+<tr><td>Include model in image</td><td>No (mount from volume)</td></tr>
+</tbody>
+</table>
+
+<h3>Kết quả với cấu hình tối ưu</h3>
+<table>
+<thead>
+<tr><th>Metric</th><th>Giá trị</th></tr>
+</thead>
+<tbody>
+<tr><td>Image Size</td><td><strong>470 MB</strong></td></tr>
+<tr><td>Layer Count</td><td><strong>9 layers</strong></td></tr>
+<tr><td>Build Context</td><td><strong>0.02 MB</strong></td></tr>
+<tr><td>Cache Hit Rate</td><td><strong>57.1%</strong></td></tr>
+</tbody>
+</table>
+
+<h3>So sánh các base image</h3>
+<table>
+<thead>
+<tr><th>Base image</th><th>Size</th><th>Ghi chú</th></tr>
+</thead>
+<tbody>
+<tr><td><code>python:3.11</code></td><td>900 MB</td><td>Full image, chứa build tools, nặng</td></tr>
+<tr><td><code>python:3.11-slim</code></td><td>120 MB</td><td>Dùng glibc, có pre-compiled wheels cho numpy/scipy — khuyến nghị cho ML</td></tr>
+<tr><td><code>python:3.11-alpine</code></td><td>50 MB</td><td>Dùng musl libc, nhiều packages phải build từ source — build time tăng đáng kể</td></tr>
+</tbody>
+</table>
+
+<h3>Generated Dockerfile (cấu hình tối ưu)</h3>
+<pre class="code"><code class="language-dockerfile"># Stage 1: Build dependencies
+FROM python:3.11-slim as builder
+WORKDIR /build
+COPY requirements.txt .
+RUN pip install --user --no-cache-dir -r requirements.txt
+
+# Stage 2: Runtime
+FROM python:3.11-slim
+WORKDIR /app
+COPY --from=builder /root/.local /root/.local
+COPY ./app .
+
+ENV PATH=/root/.local/bin:$PATH
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
+
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]</code></pre>
+
+<div class="good">
+<strong>Recommendation:</strong> Image size tốt (&lt;500MB). Cache hit rate tốt. Build context tối ưu.
+</div>
+</section>
+
+<section id="s5">
+<h2>5. Engineering — Best Practices cho Production</h2>
+
+<h3>Security best practices</h3>
+<pre class="code"><code class="language-dockerfile"># Run as non-root user
+RUN useradd -m appuser &amp;&amp; chown -R appuser:appuser /app
+USER appuser
+
+# Read-only filesystem (nếu có thể)
+# docker run --read-only --tmpfs /tmp ml-service
+
+# Drop all capabilities, add only what's needed
+# docker run --cap-drop=ALL --cap-add=NET_BIND_SERVICE ml-service
+
+# No new privileges
+# docker run --security-opt=no-new-privileges ml-service</code></pre>
+
+<p><strong>Tại sao quan trọng</strong>: Nếu attacker exploit vulnerability trong app, họ chỉ có quyền của <code>appuser</code> (non-root), không thể sửa system files, không thể install malware.</p>
+
+<h3>Health checks và monitoring</h3>
+<pre class="code"><code class="language-dockerfile"># Dockerfile
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1</code></pre>
+
+<pre class="code"><code class="language-python"># FastAPI endpoint
+@app.get("/health")
+def health():
+    return {"status": "healthy", "model_loaded": model is not None}</code></pre>
+
+<p><strong>Health check</strong>: Docker tự kiểm tra container có khỏe không mỗi 30 giây. Nếu fail 3 lần liên tiếp, Docker mark container unhealthy. Orchestrator (Kubernetes, Docker Swarm) có thể restart unhealthy containers.</p>
+
+<h3>Environment variables và secrets</h3>
+<pre class="code"><code class="language-bash"># KHÔNG làm thế này
+ENV API_KEY=sk-1234567890abcdef
+ENV DATABASE_PASSWORD=supersecret
+
+# Làm thế này
+ENV API_KEY=${API_KEY}
+ENV DATABASE_PASSWORD=${DATABASE_PASSWORD}
+
+# Pass khi run
+docker run -e API_KEY=sk-1234567890abcdef \
+           -e DATABASE_PASSWORD=supersecret \
+           ml-service
+
+# Hoặc dùng Docker secrets (Swarm/Kubernetes)
+echo "sk-1234567890abcdef" | docker secret create api_key -
+docker service create --secret api_key ml-service</code></pre>
+
+<div class="warn">
+<strong>Tại sao</strong>: Hardcode secrets trong Dockerfile = secrets nằm trong image layers, ai pull image cũng thấy. Dùng environment variables hoặc secrets management (AWS Secrets Manager, HashiCorp Vault, Kubernetes Secrets).
+</div>
+
+<h3>Multi-architecture builds</h3>
+<pre class="code"><code class="language-bash"># Build cho cả AMD64 và ARM64 (Apple Silicon, AWS Graviton)
+docker buildx build \
+  --platform linux/amd64,linux/arm64 \
+  -t ml-service:latest \
+  --push .</code></pre>
+
+<p><strong>Use case</strong>: Deploy lên nhiều cloud providers với các kiến trúc CPU khác nhau. AWS Graviton (ARM64) thường rẻ hơn khoảng 20% so với Intel (AMD64) — con số minh họa, chưa chạy kiểm chứng trong môi trường này.</p>
+
+<h3>CI/CD integration</h3>
+<pre class="code"><code class="language-yaml"># .github/workflows/docker.yml
+name: Build and Push Docker Image
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v2
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v2
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v4
+        with:
+          context: .
+          push: true
+          tags: yourusername/ml-service:latest,yourusername/ml-service:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max</code></pre>
+
+<p><strong>GitHub Actions cache</strong>: <code>cache-from: type=gha</code> dùng GitHub Actions cache để tăng tốc build. Lần build sau chỉ rebuild layers thay đổi.</p>
+
+<h3>Model versioning và updates</h3>
+<pre class="code"><code class="language-bash"># Option 1: Mount model từ volume
+docker run -v /path/to/models:/app/models:ro ml-service
+
+# Option 2: Download model khi container start
+ENV MODEL_URL=s3://bucket/model-v2.pkl
+CMD sh -c "aws s3 cp $MODEL_URL /app/model.pkl &amp;&amp; uvicorn app:app --host 0.0.0.0 --port 8000"</code></pre>
+
+<pre class="code"><code class="language-dockerfile"># Option 3: Multi-stage build với model registry
+# Stage 1: Download model từ MLflow/DVC
+FROM python:3.11-slim as model-downloader
+RUN pip install mlflow
+RUN mlflow artifacts download -r s3://mlflow-bucket/models/model-v2
+
+# Stage 2: Copy model vào runtime image
+FROM python:3.11-slim
+COPY --from=model-downloader /mlflow/model.pkl /app/model.pkl</code></pre>
+
+<p><strong>Best practice</strong>: Dùng option 1 (volume mount) cho development, option 2 (download khi start) cho production. Không đóng model trong image vì khó update và version control.</p>
+</section>
+
+<section id="s6">
+<h2>6. Đánh giá — Socratic Questions</h2>
+<p>9 câu hỏi Socratic theo 9 bậc, từ Why đến Application.</p>
+
+<h3>Câu 1 — Why</h3>
+<p><strong>Q:</strong> Tại sao ML service cần Docker khác với web service thông thường?</p>
+<blockquote>
+<strong>A:</strong> ML service có <strong>dependencies lớn</strong> (numpy, scipy, sklearn ~350MB), <strong>model files nặng</strong> (50-500MB), và <strong>cần reproducible environment</strong> (đảm bảo cùng version libraries giữa dev và production). Docker giải quyết cả 3: multi-stage giảm size, volume mount cho models, image versioning cho reproducibility.
+</blockquote>
+
+<h3>Câu 2 — What</h3>
+<p><strong>Q:</strong> Multi-stage build là gì và nó giảm image size như thế nào?</p>
+<blockquote>
+<strong>A:</strong> Multi-stage build dùng <strong>nhiều FROM instruction</strong>. Stage đầu (builder) cài đầy đủ dependencies và build tools. Stage sau (runtime) chỉ copy artifacts cần thiết (installed packages, compiled binaries). Build tools (gcc, make), source code, tests không được copy sang runtime stage. Kết quả: final image chỉ chứa runtime dependencies, giảm từ 1335 MB xuống 470 MB.
+</blockquote>
+
+<h3>Câu 3 — How</h3>
+<p><strong>Q:</strong> Layer caching hoạt động như thế nào và làm sao tối ưu?</p>
+<blockquote>
+<strong>A:</strong> Docker cache mỗi layer dựa trên <strong>instruction + input files</strong>. Nếu cả hai không đổi, Docker reuse cached layer. Tối ưu: copy <code>requirements.txt</code> trước, install dependencies, rồi copy code. Khi code thay đổi (thường xuyên), 4/7 layers vẫn cached (57.1% hit rate) — kể cả layer <code>RUN pip install</code>. Khi requirements thay đổi (hiếm), gần như tất cả layers phải rebuild: chỉ 2/11 layers cached (18.2%).
+</blockquote>
+
+<h3>Câu 4 — What if</h3>
+<p><strong>Q:</strong> Nếu bạn dùng <code>python:3.11-alpine</code> thay vì <code>python:3.11-slim</code>, điều gì xảy ra?</p>
+<blockquote>
+<strong>A:</strong> Alpine dùng musl libc thay vì glibc. Một số Python packages (numpy, scipy) <strong>không có pre-compiled wheels cho musl</strong>, phải build từ source = build time tăng đáng kể (thường từ vài phút lên hàng chục phút — con số minh họa, chưa chạy trong môi trường này). Image size giảm từ 120MB xuống 50MB, nhưng build time tăng nhiều lần. Trade-off: size vs build time. Với ML service, dùng slim (glibc) tốt hơn alpine.
+</blockquote>
+
+<h3>Câu 5 — Trade-offs</h3>
+<p><strong>Q:</strong> Trade-off giữa đóng model trong image vs mount từ volume là gì?</p>
+<blockquote>
+<strong>A:</strong> <strong>Đóng trong image</strong>: Pros - image self-contained, dễ deploy. Cons - image lớn (&gt;500MB), mỗi lần update model phải rebuild image, khó version control. <strong>Mount từ volume</strong>: Pros - image nhỏ (470MB), update model không cần rebuild, dễ version control <code>models/</code> riêng. Cons - cần quản lý volume, container phụ thuộc vào host filesystem. Production nên dùng volume mount hoặc download model khi start.
+</blockquote>
+
+<h3>Câu 6 — Failure</h3>
+<p><strong>Q:</strong> Điều gì xảy ra nếu bạn quên thêm <code>.dockerignore</code> và có thư mục <code>models/</code> 500MB?</p>
+<blockquote>
+<strong>A:</strong> Docker gửi toàn bộ <code>models/</code> (500MB) lên daemon mỗi lần build = <strong>build context 500MB+</strong>. Build time tăng đáng kể do network transfer (ví dụ từ ~30 giây lên vài phút — minh họa, chưa chạy). Nếu dùng Docker remote build (CI/CD), mỗi lần push 500MB lên registry = tốn bandwidth, tốn storage. Với <code>.dockerignore</code> exclude <code>models/</code>, context giảm xuống 0.02 MB (~17 KB), build nhanh hơn nhiều.
+</blockquote>
+
+<h3>Câu 7 — Verification</h3>
+<p><strong>Q:</strong> Làm sao bạn verify rằng multi-stage build thực sự giảm image size?</p>
+<blockquote>
+<strong>A:</strong> Chạy <code>docker images</code> để xem size. So sánh single-stage (1335MB) vs multi-stage (470MB). Dùng <code>docker history ml-service</code> để xem từng layer và size. Dùng <code>docker inspect ml-service</code> để xem metadata. Dùng <code>dive</code> tool (<code>https://github.com/wagoodman/dive</code>) để analyze image layers chi tiết.
+</blockquote>
+
+<h3>Câu 8 — Connection</h3>
+<p><strong>Q:</strong> Docker multi-stage build liên quan thế nào đến các bài trước (lesson 21.3 wrap model) và bài tiếp theo (21.5 docker-compose + Healthcheck + Smoke Test)?</p>
+<blockquote>
+<strong>A:</strong> Lesson 21.3 (Wrap sklearn Model thành /predict Endpoint) wrap model thành FastAPI service → lesson 21.4 (bài này) đóng gói service vào Docker image tối ưu → lesson 21.5 (docker-compose + Healthcheck + Smoke Test) chạy multi-container stack với healthcheck và smoke test. Multi-stage build giảm image size = giảm pull time khi deploy. Layer caching tăng tốc CI/CD pipeline (bài 21.7). Healthcheck (bài 21.5) giúp Docker biết service có khỏe không để route traffic.
+</blockquote>
+
+<h3>Câu 9 — Application</h3>
+<p><strong>Q:</strong> Trong một dự án ML production thực tế, bạn sẽ thiết kế Docker pipeline như thế nào?</p>
+<blockquote>
+<strong>A:</strong> <strong>Development</strong>: Dùng Docker Compose với volume mount cho <code>models/</code>, hot-reload cho code. <strong>CI/CD</strong>: GitHub Actions build multi-stage image, push to Docker Hub/ECR với tag = git commit SHA. <strong>Production</strong>: Kubernetes deployment pull image, mount <code>models/</code> từ PersistentVolume hoặc download từ S3 khi pod start. Secrets quản lý bằng Kubernetes Secrets hoặc Vault. Monitoring với Prometheus + Grafana. Rollback bằng cách change image tag về version cũ.
+</blockquote>
+</section>
+
+<section id="s7">
+<h2>7. Mastery Checklist</h2>
+<ul class="checklist">
+<li><strong>L1 — Recognition</strong>: Giải thích được multi-stage build là gì, tại sao cần <code>.dockerignore</code>.</li>
+<li><strong>L2 — Understanding</strong>: Hiểu cơ chế layer caching, tính được cache hit rate, giải thích tại sao ordering quan trọng.</li>
+<li><strong>L3 — Application</strong>: Tự viết được Dockerfile multi-stage cho FastAPI ML service, tạo <code>.dockerignore</code>, build và run container.</li>
+<li><strong>L4 — Transfer</strong>: Thiết kế được Docker pipeline cho production: CI/CD integration, security best practices, model versioning, multi-architecture builds.</li>
+</ul>
+
+<h3>Mini Project</h3>
+<div class="tip">
+<strong>Nhiệm vụ</strong>: Đóng gói một ML service hoàn chỉnh với Docker.
+<ol>
+<li>Train một sklearn model (Iris classification) và save thành <code>model.pkl</code>.</li>
+<li>Wrap model thành FastAPI service với 2 endpoints: <code>/health</code> và <code>/predict</code>.</li>
+<li>Viết Dockerfile multi-stage với best practices: <code>python:3.11-slim</code>, copy <code>requirements.txt</code> trước, non-root user, healthcheck.</li>
+<li>Tạo <code>.dockerignore</code> exclude <code>.git/</code>, <code>models/</code>, <code>tests/</code>, <code>data/</code>.</li>
+<li>Build image, verify size &lt; 500MB.</li>
+<li>Run container với volume mount cho <code>models/</code>.</li>
+<li>Test endpoints với <code>curl</code>.</li>
+<li>Viết GitHub Actions workflow build và push image lên Docker Hub.</li>
+</ol>
+<p><strong>Tiêu chí đạt</strong>: Image size &lt; 500MB, build time &lt; 2 phút, cache hit rate &gt; 50% khi code thay đổi, health check pass, prediction endpoint hoạt động.</p>
+</div>
+</section>
+
+<section id="s8">
+<h2>8. Tóm tắt và Bản đồ kiến thức</h2>
+
+<h3>Kiến thức đã nắm</h3>
+<ul>
+<li>Docker fundamentals: images, containers, layers, union filesystem.</li>
+<li>Dockerfile syntax: <code>FROM</code>, <code>RUN</code>, <code>COPY</code>, <code>WORKDIR</code>, <code>CMD</code>, <code>ENTRYPOINT</code>, <code>EXPOSE</code>.</li>
+<li>Multi-stage builds: tách build stage và runtime stage.</li>
+<li>Layer caching strategy: order commands để maximize cache hits.</li>
+<li><code>.dockerignore</code>: exclude unnecessary files, reduce build context.</li>
+<li>ML-specific optimizations: slim base images, model file handling.</li>
+<li>Best practices: non-root user, healthcheck, environment variables.</li>
+</ul>
+
+<h3>Kết nối kiến thức</h3>
+<ul>
+<li>Lesson 21.3 (Wrap sklearn Model thành /predict Endpoint) → <strong>Lesson 21.4 (Dockerfile Multi-stage)</strong> → Lesson 21.5 (docker-compose + Healthcheck + Smoke Test).</li>
+<li>Docker multi-stage build liên quan đến CI/CD pipeline (bài 21.7), container orchestration.</li>
+<li>Layer caching liên quan đến build optimization, incremental builds.</li>
+</ul>
+
+<h3>Bước tiếp theo</h3>
+<p><strong>Lesson 21.5</strong> — docker-compose + Healthcheck + Smoke Test cho multi-container ML service (startup order, service dependencies, smoke test).</p>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

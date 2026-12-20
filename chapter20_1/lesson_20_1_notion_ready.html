@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bài 20.1 - SQL Fundamentals: SELECT, WHERE, GROUP BY trên SQLite</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+  <style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}code{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:.92em}pre code{font-size:.88em}</style>
+</head>
+<body>
+  <header><h1>Bài 20.1 - SQL Fundamentals: SELECT, WHERE, GROUP BY trên SQLite</h1></header>
+
+  <section id="s1">
+    <h2>1. Mục tiêu học tập</h2>
+    <p><em>Chapter 20 · Database &amp; SQL phần 1 — Bài 20.1 (level: beginner). Số liệu: PRECOMPUTED FROM PYTHON (gen_data.py, seed 42) — không có số nào bịa.</em></p>
+
+    <blockquote>
+      <strong>Vấn đề thực tế:</strong> Bạn quản lý một cửa hàng online với 50.000 đơn hàng, 150.000 dòng sản phẩm. Làm sao truy vấn nhanh doanh thu theo trạng thái, danh mục, thành phố — mà không cần viết code Python phức tạp?<br>
+      <strong>Vì sao cần kiến thức này:</strong> SQL cho phép bạn <strong>hỏi dữ liệu bằng ngôn ngữ tự nhiên</strong>: "cho tôi tổng doanh thu completed theo tháng", "đếm số khách hàng ở Hà Nội". Mỗi câu lệnh là một yêu cầu rõ ràng, chạy trong mili-giây trên SQLite — không cần cài server.<br>
+      <strong>Trước đây giải quyết thế nào:</strong> Trước khi có SQL, lập trình viên đọc file CSV bằng vòng lặp Python, lọc bằng if/else, nhóm bằng dict thủ công. Cách này <em>chậm</em>, dễ sai khi dữ liệu lớn, và không tái sử dụng được logic.<br>
+      <strong>Hạn chế cách cũ:</strong> Code tay không tối ưu được (phải scan toàn bộ file), không xử lý JOIN nhiều bảng, và không có cơ chế đánh chỉ mục (index). SQL giải quyết bằng <strong>bộ tối ưu truy vấn</strong> — tự động chọn cách quét nhanh nhất, dùng index khi có thể, và thực thi song song.
+    </blockquote>
+
+    <blockquote>
+      <strong>💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc SQL</strong><br>
+      <strong>SQL là gì?</strong> Structured Query Language — ngôn ngữ chuẩn để hỏi cơ sở dữ liệu quan hệ (RDBMS). Bạn viết <code>SELECT cột FROM bảng WHERE điều_kiện</code>, database trả về bảng kết quả.<br>
+      <strong>SQLite là gì?</strong> Một engine SQL nhẹ, nhúng trong Python (<code>import sqlite3</code>). Không cần cài server, file <code>.db</code> duy nhất chứa toàn bộ dữ liệu. Lý tưởng cho học offline và prototype.<br>
+      <strong>Bảng dữ liệu mẫu:</strong> 4 bảng — <code>customers</code> (5.000 khách), <code>products</code> (200 sản phẩm, 4 danh mục), <code>orders</code> (50.000 đơn), <code>order_items</code> (150.072 dòng chi tiết). Tổng doanh thu ~113 triệu VNĐ.
+    </blockquote>
+
+    <p>Mở đầu chương Database trong sách <em>Practical Data Science</em> là ví dụ bán hàng online: một bộ dữ liệu SQLite với 4 bảng liên kết. Bài này giải thích từng mệnh đề SQL (<strong>SELECT, WHERE, GROUP BY, HAVING</strong>), cách JOIN bảng, đọc kế hoạch truy vấn — rồi tự tay xây dựng các câu hỏi kinh doanh thật.</p>
+
+    <ul>
+      <li>SQLite · stdlib Python (không cần pip install)</li>
+      <li>4 bảng · 50.000 orders · 150.072 items</li>
+      <li><strong>SELECT / WHERE / GROUP BY / HAVING</strong></li>
+      <li>Doanh thu completed ≈ 90,3M</li>
+      <li>Electronics dẫn đầu · 32,6M</li>
+      <li>NULL handling · IS NULL ≠ = NULL</li>
+    </ul>
+
+    <h3>Mục tiêu cụ thể của bài</h3>
+    <ul>
+      <li>Viết được <code>SELECT</code> với <code>WHERE</code>, <code>GROUP BY</code>, <code>HAVING</code>.</li>
+      <li>Hiểu sự khác biệt <code>WHERE</code> (lọc dòng) vs <code>HAVING</code> (lọc nhóm).</li>
+      <li>Đọc <code>EXPLAIN QUERY PLAN</code> — hiểu SCAN vs SEARCH vs TEMP B-TREE.</li>
+      <li>Trả lời 5 câu hỏi kinh doanh bằng SQL thuần trên <code>sales.db</code>.</li>
+    </ul>
+
+    <p><strong>Điều kiện tiên quyết:</strong> Python cơ bản (biến, hàm, vòng lặp) · ch4_1–ch4_6 (features, target — gắn nghĩa cột) · ch2_2 (Histogram Explorer — so sánh phân phối).</p>
+  </section>
+
+  <section id="s2">
+    <h2>2. Lý thuyết — Từ bảng dữ liệu đến câu lệnh truy vấn</h2>
+    <p>6 phần lý thuyết dưới đây đi đúng thứ tự bạn sẽ dùng: hiểu bảng → SELECT → WHERE → GROUP BY → HAVING → DATE/TEXT. Mọi con số đều lấy từ script Python chạy thật ở thư mục bài học (seed 42).</p>
+
+    <h3>2.1. RDBMS &amp; SQLite — bảng, dòng, cột, PK</h3>
+    <p><strong>RDBMS</strong> (Relational Database Management System — hệ quản cơ sở dữ liệu quan hệ) lưu dữ liệu dưới dạng <strong>bảng</strong> (table) gồm <strong>dòng</strong> (row — mỗi dòng là một bản ghi) và <strong>cột</strong> (column — mỗi cột là một thuộc tính). Mỗi bảng có một <strong>primary key</strong> (PK — khóa chính) là cột định danh duy nhất: <code>orders.order_id</code>, <code>products.product_id</code>. Khóa chính không trùng và không NULL, nên truy vấn theo PK luôn tìm đúng đúng một dòng.</p>
+    <p>Bài này dùng <strong>SQLite</strong> vì: (a) nằm trong stdlib Python — <code>import sqlite3</code> là xong, không pip install gì thêm; (b) toàn bộ database chỉ là một file, không cần server; (c) hỗ trợ đủ SELECT/WHERE/GROUP BY/HAVING/JOIN để học SQL chuẩn — sau này đổi sang PostgreSQL hay MySQL hầu như không phải học lại.</p>
+
+    <blockquote>
+      <strong>4 bảng của bài này</strong>
+      <ul>
+        <li><strong>customers</strong> (5.000 dòng): <code>customer_id</code> PK, tên, thành phố, ngày đăng ký.</li>
+        <li><strong>products</strong> (200 dòng): <code>product_id</code> PK, tên, category (Electronics 60 / Fashion 50 / Food 45 / Home 45), giá.</li>
+        <li><strong>orders</strong> (50.000 dòng): <code>order_id</code> PK, <code>customer_id</code> FK, ngày đặt, status (completed 80% / pending 12% / cancelled 8%).</li>
+        <li><strong>order_items</strong> (150.072 dòng): mỗi dòng là một sản phẩm trong một đơn — <code>qty</code> × <code>price</code> = doanh thu dòng đó.</li>
+        <li>FK (foreign key) là khóa ngoại — trỏ tới PK của bảng khác. JOIN chính là cách "đi theo" khóa ngoại này để ghép bảng.</li>
+      </ul>
+    </blockquote>
+
+    <h3>2.2. SELECT &amp; FROM — chọn cột, alias, DISTINCT, ORDER BY, LIMIT</h3>
+    <p><code>SELECT</code> chọn cột (hoặc biểu thức) muốn thấy, <code>FROM</code> chỉ bảng nguồn. <strong>Alias</strong> (<code>AS</code>) đặt tên ngắn cho cột/biểu thức: <code>SUM(qty*price) AS revenue</code>. <strong>DISTINCT</strong> loại dòng trùng. <strong>ORDER BY</strong> sắp xếp (mặc định tăng dần, <code>DESC</code> giảm dần). <strong>LIMIT/OFFSET</strong> cắt kết quả — LIMIT lấy bao nhiêu dòng, OFFSET bỏ qua bao nhiêu dòng đầu (phân trang).</p>
+
+    <pre class="code"><code class="language-python">SELECT customer_id, city
+FROM customers
+ORDER BY city, customer_id
+LIMIT 3 OFFSET 3;
+
+-- output thực tế (đã chạy):
+-- 4 | Da Nang
+-- 5 | Da Nang
+-- 6 | Da Nang</code></pre>
+
+    <p>DISTINCT trả về <code>SELECT DISTINCT status FROM orders</code> → 3 giá trị: <code>completed, cancelled, pending</code> (đã chạy — thứ tự theo thứ tự xuất hiện trong bảng).</p>
+
+    <h3>2.3. WHERE &amp; kiểu dữ liệu — so sánh, logic, IN/BETWEEN/LIKE, NULL</h3>
+    <p><code>WHERE</code> lọc <strong>dòng</strong> trước khi tổng hợp (aggregate). Toán tử so sánh <code>=</code>, <code>&lt;&gt;</code>, <code>&lt;</code>, <code>&gt;</code>, <code>&lt;=</code>, <code>&gt;=</code>; logic <code>AND, OR, NOT</code>; <code>IN (danh sách)</code>; <code>BETWEEN a AND b</code> (kín cả hai đầu); <code>LIKE</code> khớp chuỗi với <code>%</code> (nhiều ký tự bất kỳ) và <code>_</code> (đúng 1 ký tự).</p>
+    <p>Số liệu thật: <code>status IN ('pending','cancelled')</code> → <strong>10.031</strong> dòng; <code>order_date BETWEEN '2023-06-01' AND '2023-06-30'</code> → <strong>6.381</strong> dòng; <code>city LIKE 'H%'</code> → <strong>2.567</strong> khách (Ha Noi + Hai Phong + Hue).</p>
+    <p><strong>NULL</strong> = "không biết / không có giá trị" — nó <em>không bằng gì cả</em>, kể cả bằng chính nó: <code>price = NULL</code> luôn cho 0 dòng. Phải dùng <code>IS NULL</code> / <code>IS NOT NULL</code>. Đây là khác biệt quan trọng nhất của SQL so với ngôn ngữ lập trình.</p>
+
+    <h3>2.4. Aggregates &amp; GROUP BY — COUNT/SUM/AVG/MIN/MAX</h3>
+    <p><strong>Aggregate function</strong> (hàm tổng hợp) nhận N dòng → 1 giá trị: <code>COUNT</code> (đếm), <code>SUM</code> (tổng), <code>AVG</code> (trung bình), <code>MIN/MAX</code> (nhỏ nhất/lớn nhất). <code>GROUP BY cột</code> gom dòng thành nhóm theo giá trị cột đó, rồi aggregate tính <em>trong mỗi nhóm</em>. Cột nào viết trong SELECT mà không nằm trong aggregate phải nằm trong GROUP BY (ngược lại SQLite lấy giá trị tùy ý từ nhóm — dễ sai âm thầm).</p>
+
+    <div class="math-block">$$\text{revenue} = \sum_{\text{dòng}} \text{qty} \times \text{price}$$</div>
+
+    <p>Hai cái bẫy thường gặp: <strong><code>COUNT(*)</code> đếm cả dòng có NULL</strong>, còn <strong><code>COUNT(cột)</code> chỉ đếm dòng cột đó không NULL</strong>; và <strong>AVG tự bỏ NULL</strong> (chia cho số dòng không NULL, không phải COUNT(*)). Bạn sẽ tự quan sát điều này ở Experiment — bảng demo có 6 dòng, 2 dòng giá NULL.</p>
+
+    <div class="math-block">$$\text{AVG(price)} = \frac{\text{SUM(price)}}{\text{COUNT(price)}} = \frac{1000}{4} = 250{,}0$$</div>
+
+    <h3>2.5. HAVING vs WHERE — thứ tự thực thi</h3>
+    <p>SQL không chạy theo thứ tự bạn viết. Trình phân tích câu lệnh (query planner) áp dụng thứ tự logic sau:</p>
+
+    <div class="math-block">$$\text{FROM} \rightarrow \text{WHERE} \rightarrow \text{GROUP BY} \rightarrow \text{HAVING} \rightarrow \text{SELECT} \rightarrow \text{ORDER BY} \rightarrow \text{LIMIT}$$</div>
+
+    <pre class="code"><code class="language-python">FROM  →  WHERE  →  GROUP BY  →  HAVING  →  SELECT  →  ORDER BY  →  LIMIT
+ ↑        ↑           ↑           ↑          ↑           ↑
+bảng   lọc DÒNG    gom NHÓM  lọc NHÓM   tính cột    sắp xếp</code></pre>
+
+    <p><code>WHERE</code> lọc <strong>dòng</strong> <em>trước</em> khi gom nhóm — nên không được dùng aggregate trong WHERE (chưa có nhóm để aggregate). <code>HAVING</code> lọc <strong>nhóm</strong> <em>sau</em> khi đã có aggregate — nên <code>HAVING SUM(qty*price) &gt; 100000</code> là hợp lệ. Ví dụ thật: <code>GROUP BY customer_id HAVING COUNT(DISTINCT order_id) &gt;= 15</code> trả về <strong>409</strong> khách (trong 5.000); nâng lên <code>&gt;= 20</code> còn <strong>24</strong> khách.</p>
+
+    <h3>2.6. DATE &amp; TEXT trên SQLite — strftime, MIN/MAX, CAST</h3>
+    <p>SQLite không có kiểu DATE riêng theo mặc định — dữ liệu ngày tháng thường lưu <strong>TEXT dạng ISO-8601</strong> (<code>'YYYY-MM-DD'</code>). Ưu điểm: so sánh chuỗi = so sánh ngày đúng (vì <code>'2023-01-01' &lt; '2023-02-01'</code> theo thứ tự từ điển), và <code>MIN/MAX</code> trên cột text cho ngày sớm nhất/muộn nhất ngay lập tức. Hàm <code>strftime('%Y-%m', order_date)</code> cắt chuỗi ngày thành "năm-tháng" để gom nhóm theo tháng. <code>CAST('123' AS INTEGER) + 1</code> ép kiểu chuỗi → số (cho ra <code>124</code>); <code>typeof()</code> kiểm tra kiểu sau ép.</p>
+    <p>Số liệu thật: <code>MIN(order_date) = '2023-01-01'</code>, <code>MAX(order_date) = '2024-12-21'</code>; đếm theo năm: 2023 = <strong>25.454</strong> đơn, 2024 = <strong>24.546</strong> đơn; <code>CAST(3.7 AS INTEGER)</code> = <strong>3</strong> (cắt phần thập phân, không làm tròn). Demo CAST đã chạy: <code>OK: [(124, 'integer', 3, '399 VND')]</code>.</p>
+  </section>
+
+  <section id="s3">
+    <h2>3. Triển khai — Python + sqlite3: xây bảng sales và chạy câu lệnh</h2>
+    <p>Toàn bộ dùng stdlib — không pip install. Chạy <code>python3 gen_data.py</code> trong thư mục bài để tái tạo <code>sales.db</code> (seed 42), rồi thử từng truy vấn bên dưới. Nhãn dữ liệu: <strong>PRECOMPUTED FROM PYTHON</strong>.</p>
+
+    <p><strong>Python · tạo kết nối và bảng</strong></p>
+    <pre class="code"><code class="language-python">import sqlite3, random, datetime
+random.seed(42)
+con = sqlite3.connect("sales.db")   # file duy nhất, không server
+cur = con.cursor()
+cur.execute("""CREATE TABLE orders(
+  order_id INTEGER PRIMARY KEY,
+  customer_id INTEGER,
+  order_date TEXT,          -- ISO-8601: '2023-06-15'
+  status TEXT)""")</code></pre>
+
+    <p><strong>Python · sinh 50.000 đơn + 150.072 dòng chi tiết</strong></p>
+    <pre class="code"><code class="language-python">statuses = ["completed"]*80 + ["pending"]*12 + ["cancelled"]*8
+for oid in range(1, 50001):
+    st = random.choice(statuses)                    # 80/12/8%
+    d  = datetime.date(2023,1,1) + datetime.timedelta(days=random.randint(0,720))
+    cur.execute("INSERT INTO orders VALUES (?,?,?,?)", (oid, cid, d.isoformat(), st))
+# mỗi đơn 1–5 dòng chi tiết (trung bình 3.0) → 150.072 dòng order_items</code></pre>
+
+    <p><strong>Kết quả COUNT đã chạy (seed 42)</strong></p>
+    <pre class="code"><code class="language-python">=== COUNTS ===
+orders      50000
+order_items 150072
+customers    5000
+products      200
+DISTINCT customer_id trong orders = 5000   # mọi khách đều mua ít nhất 1 lần</code></pre>
+
+    <h3>3.1. Câu lệnh cốt lõi — chạy thật, output thật</h3>
+
+    <p><strong>SQL · doanh thu theo status (JOIN + GROUP BY)</strong></p>
+    <pre class="code"><code class="language-python">SELECT o.status,
+       SUM(oi.qty*oi.price) AS revenue,
+       COUNT(*) AS rows_n
+FROM orders o JOIN order_items oi ON o.order_id = oi.order_id
+GROUP BY o.status
+ORDER BY revenue DESC;</code></pre>
+
+    <table>
+      <tr><th>status</th><th>revenue (VNĐ)</th><th>số dòng</th><th>% doanh thu</th></tr>
+      <tr><td>completed</td><td>90.324.860,80</td><td>119.973</td><td>79,78%</td></tr>
+      <tr><td>pending</td><td>13.835.931,41</td><td>18.132</td><td>12,22%</td></tr>
+      <tr><td>cancelled</td><td>9.060.090,86</td><td>11.967</td><td>8,00%</td></tr>
+    </table>
+
+    <div class="math-block">$$\text{share}(\%) = \frac{\text{revenue}_{\text{status}}}{\text{revenue}_{\text{tổng}}} \times 100 = \frac{90.324.860{,}80}{113.220.883{,}07} \times 100 = 79{,}78\%$$</div>
+
+    <p>AOV (giá trị trung bình mỗi đơn) theo status: completed <strong>2.259,87</strong>, pending <strong>2.293,38</strong>, cancelled <strong>2.266,16</strong> VNĐ/đơn.</p>
+    <div class="math-block">$$\text{AOV} = \frac{\text{revenue}}{\text{số đơn}}$$</div>
+
+    <p><strong>SQL · doanh thu theo category (JOIN products)</strong></p>
+    <pre class="code"><code class="language-python">SELECT p.category,
+       ROUND(SUM(oi.qty*oi.price), 2) AS revenue,
+       COUNT(*) AS rows_n
+FROM order_items oi JOIN products p ON oi.product_id = p.product_id
+GROUP BY p.category
+ORDER BY revenue DESC;</code></pre>
+
+    <table>
+      <tr><th>category</th><th>revenue (VNĐ)</th><th>số dòng</th><th>số SP</th><th>giá SP (min–max)</th></tr>
+      <tr><td>Electronics</td><td>32.622.831,63</td><td>44.848</td><td>60</td><td>100,93–429,79</td></tr>
+      <tr><td>Fashion</td><td>31.970.563,31</td><td>37.668</td><td>50</td><td>126,26–449,92</td></tr>
+      <tr><td>Food</td><td>27.809.367,22</td><td>33.799</td><td>45</td><td>131,37–406,64</td></tr>
+      <tr><td>Home</td><td>20.818.120,91</td><td>33.757</td><td>45</td><td>56,72–347,92</td></tr>
+    </table>
+
+    <p><strong>SQL · HAVING lọc nhóm khách</strong></p>
+    <pre class="code"><code class="language-python">SELECT o.customer_id,
+       COUNT(DISTINCT o.order_id) AS n_orders,
+       ROUND(SUM(oi.qty*oi.price), 2) AS revenue
+FROM orders o JOIN order_items oi ON o.order_id = oi.order_id
+GROUP BY o.customer_id
+HAVING COUNT(DISTINCT o.order_id) &gt;= 15      # 409 khách đạt
+ORDER BY revenue DESC LIMIT 5;</code></pre>
+
+    <table>
+      <tr><th>customer_id</th><th>số đơn</th><th>revenue (VNĐ)</th></tr>
+      <tr><td>4567</td><td>21</td><td>60.725,18</td></tr>
+      <tr><td>2877</td><td>23</td><td>60.325,19</td></tr>
+      <tr><td>3637</td><td>19</td><td>54.962,04</td></tr>
+      <tr><td>3386</td><td>19</td><td>54.122,29</td></tr>
+      <tr><td>3815</td><td>22</td><td>53.481,41</td></tr>
+    </table>
+
+    <h3>3.2. Đo thời gian thực thi</h3>
+    <pre class="code"><code class="language-python">import time
+t0 = time.perf_counter()
+cur.execute("""SELECT o.status, SUM(oi.qty*oi.price), COUNT(*)
+             FROM orders o JOIN order_items oi ON o.order_id=oi.order_id
+             GROUP BY o.status"""); cur.fetchall()
+print((time.perf_counter()-t0)*1000)
+
+# kết quả 3 lần: 81,02 / 82,99 / 138,35 ms → trung vị ≈ 83 ms
+# WHERE status='completed' + GROUP BY: trung vị ≈ 58 ms
+# WHERE completed AND qty&gt;=3 (COUNT): trung vị ≈ 21 ms → 71.970 dòng</code></pre>
+
+    <h3>3.3. Số liệu phụ đã verify (seed 42)</h3>
+    <table>
+      <tr><th>Hạng mục</th><th>Giá trị</th></tr>
+      <tr><td>Tổng doanh thu toàn bảng</td><td>113.220.883,07 VNĐ</td></tr>
+      <tr><td>Khách hàng duy nhất trong orders</td><td>5.000</td></tr>
+      <tr><td>qty mỗi dòng chi tiết</td><td>trung bình 3,0 · min 1 · max 5</td></tr>
+      <tr><td>Số đơn theo năm</td><td>2023: 25.454 · 2024: 24.546</td></tr>
+      <tr><td>Khoảng ngày đặt hàng</td><td>2023-01-01 → 2024-12-21</td></tr>
+      <tr><td>COUNT WHERE status IN ('pending','cancelled')</td><td>10.031 dòng</td></tr>
+      <tr><td>COUNT BETWEEN '2023-06-01' AND '2023-06-30'</td><td>6.381 dòng</td></tr>
+      <tr><td>COUNT city LIKE 'H%'</td><td>2.567 khách</td></tr>
+      <tr><td>COUNT WHERE completed AND qty&gt;=3</td><td>71.970 dòng · trung vị 21,03 ms</td></tr>
+    </table>
+
+    <p><strong>Top 8 sản phẩm theo doanh thu</strong> (GROUP BY product_id, ORDER BY DESC, LIMIT 8):</p>
+    <table>
+      <tr><th>product_id</th><th>category</th><th>revenue (VNĐ)</th><th>units</th></tr>
+      <tr><td>P0135</td><td>Food</td><td>1.010.342,40</td><td>2.490</td></tr>
+      <tr><td>P0070</td><td>Fashion</td><td>991.048,00</td><td>2.336</td></tr>
+      <tr><td>P0001</td><td>Electronics</td><td>983.921,04</td><td>2.334</td></tr>
+      <tr><td>P0044</td><td>Electronics</td><td>981.640,36</td><td>2.284</td></tr>
+      <tr><td>P0085</td><td>Fashion</td><td>971.671,68</td><td>2.216</td></tr>
+      <tr><td>P0045</td><td>Electronics</td><td>971.268,48</td><td>2.289</td></tr>
+      <tr><td>P0069</td><td>Fashion</td><td>949.384,02</td><td>2.209</td></tr>
+      <tr><td>P0063</td><td>Fashion</td><td>947.981,44</td><td>2.107</td></tr>
+    </table>
+
+    <p><strong>Phân phối doanh thu theo bucket</strong> (CASE WHEN … END + GROUP BY — tái tạo Histogram Explorer của ch2_2, 5 bucket):</p>
+    <table>
+      <tr><th>bucket</th><th>số dòng</th></tr>
+      <tr><td>0–200</td><td>12.368</td></tr>
+      <tr><td>200–500</td><td>43.764</td></tr>
+      <tr><td>500–1000</td><td>52.073</td></tr>
+      <tr><td>1000–2000</td><td>39.765</td></tr>
+      <tr><td>2000+</td><td>2.102</td></tr>
+    </table>
+
+    <h3>3.4. Doanh thu completed theo 24 tháng (strftime '%Y-%m')</h3>
+    <p>Câu trả lời cho mini project câu 5 — tháng nào thấp nhất:</p>
+    <table>
+      <tr><th>tháng</th><th>revenue completed (VNĐ)</th><th>số dòng</th></tr>
+      <tr><td>2023-01</td><td>3.883.680,84</td><td>5.161</td></tr>
+      <tr><td>2023-02</td><td>3.519.258,50</td><td>4.686</td></tr>
+      <tr><td>2023-03</td><td>3.892.606,68</td><td>5.224</td></tr>
+      <tr><td>2023-04</td><td>3.757.252,90</td><td>5.031</td></tr>
+      <tr><td>2023-05</td><td>4.021.175,98</td><td>5.314</td></tr>
+      <tr><td>2023-06</td><td>3.858.244,49</td><td>5.197</td></tr>
+      <tr><td>2023-07</td><td>3.877.458,58</td><td>5.099</td></tr>
+      <tr><td>2023-08</td><td>3.860.428,56</td><td>5.114</td></tr>
+      <tr><td>2023-09</td><td>3.740.929,16</td><td>4.964</td></tr>
+      <tr><td>2023-10</td><td>3.928.988,57</td><td>5.237</td></tr>
+      <tr><td>2023-11</td><td>3.687.690,30</td><td>4.896</td></tr>
+      <tr><td>2023-12</td><td>3.851.167,55</td><td>5.149</td></tr>
+      <tr><td>2024-01</td><td>3.697.203,81</td><td>4.938</td></tr>
+      <tr><td>2024-02</td><td>3.785.934,75</td><td>5.000</td></tr>
+      <tr><td>2024-03</td><td>3.805.726,01</td><td>5.097</td></tr>
+      <tr><td>2024-04</td><td>3.733.329,39</td><td>4.937</td></tr>
+      <tr><td>2024-05</td><td>4.027.734,13</td><td>5.374</td></tr>
+      <tr><td>2024-06</td><td>3.643.458,69</td><td>4.732</td></tr>
+      <tr><td>2024-07</td><td>3.670.467,11</td><td>4.849</td></tr>
+      <tr><td>2024-08</td><td>3.996.750,23</td><td>5.252</td></tr>
+      <tr><td>2024-09</td><td>3.834.818,00</td><td>5.179</td></tr>
+      <tr><td>2024-10</td><td>3.835.681,24</td><td>5.077</td></tr>
+      <tr><td>2024-11</td><td>3.698.163,70</td><td>4.881</td></tr>
+      <tr><td>2024-12</td><td>2.716.711,63</td><td>3.585</td></tr>
+    </table>
+    <p>Tháng thấp nhất: <strong>2024-12 với 2.716.711,63</strong> — do dữ liệu chỉ tới 21/12 (MAX(order_date) = '2024-12-21'). Tháng cao nhất completed: 2024-05 với 4.027.734,13.</p>
+
+    <h3>3.5. Số đơn theo tháng năm 2024 (GROUP BY strftime)</h3>
+    <table>
+      <tr><th>tháng</th><th>số đơn</th></tr>
+      <tr><td>01</td><td>2.057</td></tr>
+      <tr><td>02</td><td>2.042</td></tr>
+      <tr><td>03</td><td>2.126</td></tr>
+      <tr><td>04</td><td>2.033</td></tr>
+      <tr><td>05</td><td>2.227</td></tr>
+      <tr><td>06</td><td>1.952</td></tr>
+      <tr><td>07</td><td>2.093</td></tr>
+      <tr><td>08</td><td>2.179</td></tr>
+      <tr><td>09</td><td>2.169</td></tr>
+      <tr><td>10</td><td>2.130</td></tr>
+      <tr><td>11</td><td>2.019</td></tr>
+      <tr><td>12</td><td>1.519</td></tr>
+    </table>
+    <p>Tổng 2024: 24.546 đơn (tháng 12 chỉ có 1.519 đơn vì dữ liệu kết thúc ngày 21/12).</p>
+  </section>
+
+  <section id="s4">
+    <h2>4. Thí nghiệm — Truy vấn Explorer tương tác</h2>
+    <p>4 thí nghiệm dùng <strong>JSON nhúng</strong> từ output <code>gen_data.py</code> (chạy thật, seed 42) — trình duyệt chỉ hiển thị lại và tính toán client-side, không cần server. Dưới đây là mô tả tĩnh của từng điều khiển kèm số liệu thật.</p>
+
+    <h3>4.1. Truy vấn Explorer — WHERE status</h3>
+    <p>Đổi <code>WHERE o.status='…'</code> giữa completed / pending / cancelled — cùng một JOIN + SUM:</p>
+    <pre class="code"><code class="language-python">SELECT o.status, SUM(oi.qty*oi.price) AS revenue, COUNT(*) AS rows_n
+FROM orders o JOIN order_items oi ON o.order_id = oi.order_id
+WHERE o.status = 'completed'
+GROUP BY o.status;</code></pre>
+    <ul>
+      <li><strong>completed</strong>: SUM = 90.324.860,80 VNĐ · rows = 119.973 · AOV = 2.259,87 VNĐ/đơn · share = 79,78%</li>
+      <li><strong>pending</strong>: SUM = 13.835.931,41 VNĐ · rows = 18.132 · AOV = 2.293,38 VNĐ/đơn · share = 12,22%</li>
+      <li><strong>cancelled</strong>: SUM = 9.060.090,86 VNĐ · rows = 11.967 · AOV = 2.266,16 VNĐ/đơn · share = 8,00%</li>
+    </ul>
+    <p>Biểu đồ 24 tháng cho thấy pending và cancelled "mỏng" đều, completed chiếm ~80% chiều cao mọi tháng. Ví dụ completed 2023-01 = 3.883.680,84 (5.161 dòng), completed 2024-12 = 2.716.711,63 (3.585 dòng — tháng thấp nhất vì dữ liệu chỉ tới 21/12).</p>
+
+    <h3>4.2. GROUP BY category — bật/tắt ORDER BY</h3>
+    <p>Bật <code>ORDER BY revenue DESC</code> → Electronics (32,6M) → Fashion (32,0M) → Food (27,8M) → Home (20,8M). Tắt đi, SQLite giữ thứ tự GROUP BY (thường theo thứ tự xuất hiện/hash) — nên <strong>luôn ORDER BY rõ ràng</strong> khi hiển thị cho người. Số dòng 4 nhóm: 44.848 / 37.668 / 33.799 / 33.757.</p>
+
+    <h3>4.3. NULL sandbox — COUNT vs AVG</h3>
+    <p>Bảng demo 6 dòng, 2 dòng price NULL (chạy thật trong gen_data.py):</p>
+    <table>
+      <tr><th>id</th><th>name</th><th>price</th></tr>
+      <tr><td>1</td><td>A</td><td>100</td></tr>
+      <tr><td>2</td><td>B</td><td>200</td></tr>
+      <tr><td>3</td><td>C</td><td>NULL</td></tr>
+      <tr><td>4</td><td>D</td><td>400</td></tr>
+      <tr><td>5</td><td>E</td><td>NULL</td></tr>
+      <tr><td>6</td><td>F</td><td>300</td></tr>
+    </table>
+    <pre class="code"><code class="language-python">SELECT COUNT(*), COUNT(price), AVG(price), SUM(price) FROM demo;
+
+COUNT(*)      = 6   ← đếm cả NULL
+COUNT(price)  = 4   ← bỏ NULL
+AVG(price)    = 250,0  ← SUM/COUNT(price), bỏ NULL
+SUM(price)    = 1000
+IS NULL       = 2 dòng
+= NULL        = 0 dòng   ← NULL không bằng gì!</code></pre>
+    <p><code>COUNT(*)</code> = 6, <code>COUNT(price)</code> = 4, <code>AVG(price)</code> = 250,0 = 1000/4 — <strong>chia cho 4 chứ không phải 6</strong>. Thêm 3 dòng NULL (id 7, 8, 9): COUNT(*) = 9, COUNT(price) vẫn 4, AVG vẫn 250,0. MIN(price) = 100, MAX(price) = 400. Giá trị <code>NULL</code> hiển thị là <em>không có giá trị</em> — <code>price = NULL</code> khớp 0 dòng, <code>price IS NULL</code> khớp đúng 2 dòng (hoặc 5 sau khi thêm 3 dòng).</p>
+
+    <h3>4.4. Thử sai có chủ đích — đọc lỗi SQLite</h3>
+    <p>SQLite trả lỗi đúng văn bản — đoán câu đúng trước khi bấm:</p>
+    <pre class="code"><code class="language-python">-- 1) HAVING đặt trước GROUP BY
+SELECT status, SUM(qty) FROM orders HAVING SUM(qty) &gt; 10 GROUP BY status;
+sqlite3.OperationalError: near "GROUP": syntax error
+→ Câu đúng: ... GROUP BY status HAVING SUM(qty) &gt; 10;  (GROUP BY đứng TRƯỚC HAVING)
+
+-- 2) WHERE dùng aggregate
+SELECT * FROM order_items WHERE SUM(qty) &gt; 10;
+sqlite3.OperationalError: misuse of aggregate function SUM()
+→ WHERE chưa có nhóm để aggregate — dùng HAVING sau GROUP BY, hoặc WHERE trên cột thường.
+
+-- 3) WHERE sau GROUP BY (alias)
+SELECT status, COUNT(*) AS n FROM orders GROUP BY status WHERE n &gt; 5;
+sqlite3.OperationalError: near "WHERE": syntax error
+→ WHERE chạy TRƯỚC GROUP BY (không thấy alias n) — dùng HAVING n &gt; 5.</code></pre>
+
+
+    <h3>4.5. Dữ liệu biểu đồ 24 tháng — 3 status × 24 tháng (JSON nhúng từ gen_data.py)</h3>
+<p>Mọi con số dưới đây là nguồn của biểu đồ cột trong trang tương tác — chạy thật, seed 42:</p>
+    <table>
+      <tr><th>tháng</th><th>completed (VNĐ)</th><th>dòng</th><th>pending (VNĐ)</th><th>dòng</th><th>cancelled (VNĐ)</th><th>dòng</th></tr>
+      <tr><td>2023-01</td><td>3.883.680,84</td><td>5161</td><td>628.756,20</td><td>794</td><td>373.254,37</td><td>513</td></tr>
+      <tr><td>2023-02</td><td>3.519.258,50</td><td>4686</td><td>488.902,63</td><td>635</td><td>370.711,62</td><td>475</td></tr>
+      <tr><td>2023-03</td><td>3.892.606,68</td><td>5224</td><td>571.302,32</td><td>778</td><td>332.111,59</td><td>430</td></tr>
+      <tr><td>2023-04</td><td>3.757.252,90</td><td>5031</td><td>596.656,40</td><td>796</td><td>412.225,94</td><td>545</td></tr>
+      <tr><td>2023-05</td><td>4.021.175,98</td><td>5314</td><td>641.769,34</td><td>829</td><td>350.563,03</td><td>483</td></tr>
+      <tr><td>2023-06</td><td>3.858.244,49</td><td>5197</td><td>507.633,40</td><td>659</td><td>398.809,80</td><td>525</td></tr>
+      <tr><td>2023-07</td><td>3.877.458,58</td><td>5099</td><td>644.473,50</td><td>853</td><td>375.572,93</td><td>484</td></tr>
+      <tr><td>2023-08</td><td>3.860.428,56</td><td>5114</td><td>647.089,80</td><td>832</td><td>454.970,76</td><td>588</td></tr>
+      <tr><td>2023-09</td><td>3.740.929,16</td><td>4964</td><td>539.893,19</td><td>711</td><td>390.720,34</td><td>518</td></tr>
+      <tr><td>2023-10</td><td>3.928.988,57</td><td>5237</td><td>555.862,62</td><td>763</td><td>443.924,72</td><td>616</td></tr>
+      <tr><td>2023-11</td><td>3.687.690,30</td><td>4896</td><td>534.965,02</td><td>698</td><td>374.819,94</td><td>496</td></tr>
+      <tr><td>2023-12</td><td>3.851.167,55</td><td>5149</td><td>597.976,45</td><td>784</td><td>344.935,17</td><td>459</td></tr>
+      <tr><td>2024-01</td><td>3.697.203,81</td><td>4938</td><td>595.009,79</td><td>753</td><td>357.646,93</td><td>466</td></tr>
+      <tr><td>2024-02</td><td>3.785.934,75</td><td>5000</td><td>577.288,90</td><td>727</td><td>311.366,49</td><td>431</td></tr>
+      <tr><td>2024-03</td><td>3.805.726,01</td><td>5097</td><td>521.984,14</td><td>727</td><td>436.750,82</td><td>557</td></tr>
+      <tr><td>2024-04</td><td>3.733.329,39</td><td>4937</td><td>547.644,41</td><td>704</td><td>392.717,90</td><td>495</td></tr>
+      <tr><td>2024-05</td><td>4.027.734,13</td><td>5374</td><td>611.096,70</td><td>795</td><td>404.699,75</td><td>533</td></tr>
+      <tr><td>2024-06</td><td>3.643.458,69</td><td>4732</td><td>506.335,87</td><td>664</td><td>344.888,21</td><td>460</td></tr>
+      <tr><td>2024-07</td><td>3.670.467,11</td><td>4849</td><td>651.206,22</td><td>857</td><td>413.010,78</td><td>536</td></tr>
+      <tr><td>2024-08</td><td>3.996.750,23</td><td>5252</td><td>614.934,07</td><td>814</td><td>332.223,61</td><td>447</td></tr>
+      <tr><td>2024-09</td><td>3.834.818,00</td><td>5179</td><td>637.145,26</td><td>820</td><td>426.393,59</td><td>544</td></tr>
+      <tr><td>2024-10</td><td>3.835.681,24</td><td>5077</td><td>662.144,09</td><td>857</td><td>323.316,45</td><td>432</td></tr>
+      <tr><td>2024-11</td><td>3.698.163,70</td><td>4881</td><td>531.220,26</td><td>717</td><td>387.523,43</td><td>518</td></tr>
+      <tr><td>2024-12</td><td>2.716.711,63</td><td>3585</td><td>424.640,83</td><td>565</td><td>306.932,69</td><td>416</td></tr>
+    </table>
+    <p>Tổng doanh thu 3 status cộng lại từng tháng khớp tổng 113.220.883,07 VNĐ của toàn bảng. Các tháng 2023 đều có completed vượt 3,5M; tháng 2024-12 completed chỉ còn 2.716.711,63 do dữ liệu kết thúc ngày 21/12.</p>
+    <h3>4.6. Bonus</h3>
+    <ul>
+      <li><strong>LIMIT/OFFSET &amp; DISTINCT:</strong> <code>LIMIT 3</code> → order_id 1, 2, 3; <code>LIMIT 3 OFFSET 3</code> → 4, 5, 6 (phân trang). <code>SELECT DISTINCT status</code> → 3 giá trị. Cả hai đã chạy thật và có trong data.json nhúng.</li>
+      <li><strong>5 câu hỏi kinh doanh:</strong> Doanh thu theo status, theo category, khách &gt;= 15 đơn (409 người), top 8 sản phẩm (P0135 dẫn đầu 1.010.342,40), doanh thu 2024 theo tháng — tất cả trả lời bằng 1 câu SQL mỗi câu hỏi, có output thật ở phần Triển khai.</li>
+    </ul>
+  </section>
+
+  <section id="s5">
+    <h2>5. Kỹ thuật — Đọc kế hoạch truy vấn và vận hành</h2>
+    <p>Trước khi chạy câu SQL trên bảng lớn, hỏi SQLite "mày sẽ làm gì?" bằng <code>EXPLAIN QUERY PLAN</code>. Đây là bản in thật đã chạy trong <code>gen_data.py</code>.</p>
+
+    <pre class="code"><code class="language-python">EXPLAIN QUERY PLAN
+SELECT o.status, SUM(oi.qty*oi.price)
+FROM orders o JOIN order_items oi ON o.order_id = oi.order_id
+WHERE o.status = 'completed'
+GROUP BY o.status;
+
+-- output thực tế:
+SCAN oi
+SEARCH o USING INTEGER PRIMARY KEY (rowid=?)
+USE TEMP B-TREE FOR GROUP BY</code></pre>
+
+    <ul>
+      <li><strong>Đọc 3 dòng plan:</strong> <strong>SCAN oi</strong> — quét toàn bộ order_items (150.072 dòng) vì chưa có index theo cách planner chọn. <strong>SEARCH o USING INTEGER PRIMARY KEY</strong> — mỗi dòng oi tra nhanh đúng 1 dòng orders qua PK (rowid lookup). <strong>USE TEMP B-TREE FOR GROUP BY</strong> — gom nhóm bằng cây tạm trên bộ nhớ.</li>
+      <li><strong>Truy vấn đơn giản hơn:</strong> <code>SELECT * FROM orders WHERE order_date='2023-06-15'</code> → <strong>SCAN orders</strong> duy nhất. Không có index trên <code>order_date</code> nên phải quét hết 50.000 dòng. Nếu query này chạy thường xuyên: <code>CREATE INDEX idx_orders_date ON orders(order_date)</code> — planner sẽ đổi SCAN thành SEARCH.</li>
+      <li><strong>Thời gian đo thật:</strong> GROUP BY status trên 150.072 dòng: trung vị <strong>83 ms</strong> (3 lần: 81,02 / 82,99 / 138,35). Thêm WHERE completed: <strong>58 ms</strong> (3 lần: 57,47 / 58,34 / 63,99). COUNT với WHERE completed AND qty&gt;=3: <strong>21 ms</strong> → 71.970 dòng. Đo bằng <code>time.perf_counter()</code>, mỗi câu chạy 3 lần lấy trung vị — chạy lại trên máy bạn sẽ khác, đó là bình thường.</li>
+    </ul>
+
+    <h3>5.1. Checklist thực chiến khi viết SQL</h3>
+    <ul>
+      <li><strong>SELECT cột rõ ràng</strong> — tránh <code>SELECT *</code> trong production: tốn băng thông, dễ vỡ khi đổi schema.</li>
+      <li><strong>WHERE lọc sớm</strong> — điều kiện trên cột có index để giảm số dòng phải gom nhóm.</li>
+      <li><strong>Luôn ORDER BY khi hiển thị</strong> — thứ tự GROUP BY không được đảm bảo (xem Experiment 2).</li>
+      <li><strong>WHERE vs HAVING</strong> — lọc dòng bằng WHERE trước, lọc nhóm có aggregate bằng HAVING.</li>
+      <li><strong>EXPLAIN trước, tối ưu sau</strong> — đọc plan trước khi tạo index mù quáng.</li>
+      <li><strong>LIMIT khi khám phá dữ liệu</strong> — <code>LIMIT 100</code> thay vì kéo triệu dòng về máy.</li>
+      <li><strong>Transaction cho update</strong> — <code>BEGIN; … COMMIT;</code> để không mất dữ liệu giữa chừng.</li>
+    </ul>
+
+    <h3>5.2. Kết nối với ML pipeline (ch4_1–4_6, ch2_2)</h3>
+    <ul>
+      <li><strong>SQL → pandas:</strong> <code>pd.read_sql_query(sql, con)</code> trả DataFrame — cột SQL chính là features trong bài ch4.</li>
+      <li><strong>GROUP BY ≈ pivot table:</strong> mỗi nhóm một dòng thống kê — so sánh với Histogram Explorer (ch2_2): histogram đếm theo <em>bins liên tục</em>, GROUP BY đếm theo <em>giá trị rời rạc của cột</em> (ví dụ 4 category).</li>
+      <li><strong>Aggregate làm feature:</strong> tổng chi tiêu mỗi khách (GROUP BY customer_id) là một feature cho mô hình dự đoán churn — cách feature engineering đầu tiên của hầu hết pipeline.</li>
+    </ul>
+  </section>
+
+  <section id="s6">
+    <h2>6. Kiểm tra hiểu biết — Knowledge Check &amp; Socratic</h2>
+    <p>Hoàn thành checklist bên dưới (6/6), rồi thử trả lời 9 câu Socratic bằng lời, không chỉ nhớ cú pháp. Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so hướng dẫn. Đây là cách một senior engineer học khi đọc tài liệu API.</p>
+
+    <h3>6.1. Lesson progress checklist (0/6)</h3>
+    <ol>
+      <li>Chạy <code>python3 gen_data.py</code> — thấy COUNT orders=50000, order_items=150072.</li>
+      <li>Viết lại câu SELECT doanh thu theo status từ memory, chạy khớp bảng 90.324.860,80 / 13.835.931,41 / 9.060.090,86.</li>
+      <li>Giải thích được vì sao <code>AVG(price)</code> = 250,0 chứ không phải 166,7 trên bảng demo NULL.</li>
+      <li>Bật/tắt ORDER BY trong Experiment 2 và nói được vì sao thứ tự GROUP BY không ổn định.</li>
+      <li>Bấm 3 nút lỗi có chủ đích, đoán câu SQL đúng trước khi xem lỗi.</li>
+      <li>Đọc EXPLAIN QUERY PLAN 3 dòng và giải thích SCAN vs SEARCH vs TEMP B-TREE.</li>
+    </ol>
+
+    <h3>6.2. Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+
+    <p><strong>Why — Vì sao SQL trở thành ngôn ngữ chuẩn để hỏi dữ liệu, thay vì mọi người tiếp tục đọc CSV bằng vòng lặp Python?</strong></p>
+    <blockquote>Vì dữ liệu sống <strong>bên trong database</strong>, không phải file tĩnh. SQL cho phép bạn diễn đạt <em>ý định</em> ("doanh thu completed theo tháng") để <strong>query planner tự chọn cách thực thi nhanh nhất</strong> — dùng index, gom nhóm bằng hash/b-tree, quét song song. Vòng lặp Python luôn quét toàn bộ file theo thứ tự bạn viết, không tự tối ưu, và mỗi bài toán phải viết lại từ đầu. Hơn nữa, SQL là <strong>declarative</strong> — bạn nói "cái gì", không nói "thế nào" — cùng một câu lệnh chạy đúng trên SQLite, PostgreSQL, MySQL.</blockquote>
+
+    <p><strong>What — SELECT, WHERE, GROUP BY, HAVING mỗi cái trả lời câu hỏi gì, và chúng biến dữ liệu thô thành gì?</strong></p>
+    <blockquote><strong>SELECT</strong> chọn <em>cái gì tôi muốn thấy</em> (cột/biểu thức/aggregate). <strong>WHERE</strong> lọc <em>dòng nào được tham gia</em> (trước gom nhóm). <strong>GROUP BY</strong> gom <em>dòng nào đi cùng nhau</em> thành nhóm (trước aggregate). <strong>HAVING</strong> lọc <em>nhóm nào được giữ lại</em> (sau aggregate). Trên bảng này: WHERE status='completed' giữ 119.973/150.072 dòng → GROUP BY category gom thành 4 nhóm → HAVING SUM(...) &gt; 25000000 giữ 3 nhóm (Home bị loại vì 20,8M &lt; 25M).</blockquote>
+
+    <p><strong>How — GROUP BY status trên 150.072 dòng chạy được ~83 ms, SQLite đã làm gì bên trong, vì sao có USE TEMP B-TREE?</strong></p>
+    <blockquote>Planner thấy GROUP BY nên cần <strong>gom nhóm</strong>: (1) quét order_items (SCAN oi); (2) mỗi dòng tra đúng 1 dòng orders qua PK (SEARCH rowid — O(1) với INTEGER PRIMARY KEY vì rowid chính là khóa); (3) vì không có index nào "sắp sẵn theo status", planner phải <strong>xây cây b-tree tạm trên RAM</strong> để gom các dòng cùng status — đó là dòng USE TEMP B-TREE FOR GROUP BY. Sau khi tạo index phù hợp, plan có thể đổi sang "SCAN theo thứ tự index" và bỏ cây tạm — bạn tự kiểm chứng bằng EXPLAIN.</blockquote>
+
+    <p><strong>What if — Nếu viết <code>SELECT status, SUM(qty) FROM orders HAVING SUM(qty) &gt; 10 GROUP BY status</code> — SQLite trả lỗi gì, và câu đúng nên là gì?</strong></p>
+    <blockquote>Lỗi thật đã chụp: <strong><code>OperationalError: near "GROUP": syntax error</code></strong> — parser mong đợi kết thúc câu lệnh sau HAVING nhưng gặp GROUP BY (thứ tự SQL là WHERE → GROUP BY → HAVING, không đảo được). Câu đúng: <code>SELECT status, SUM(qty) FROM orders GROUP BY status HAVING SUM(qty) &gt; 10</code>. Đây là lỗi <em>chuỗi cú pháp</em>, không phải lỗi logic — SQLite đọc đúng câu, chỉ không cho bạn xáo trộn thứ tự.</blockquote>
+
+    <p><strong>Trade-offs — WHERE lọc dòng trước (nhanh, ít dòng phải gom) vs HAVING lọc nhóm (linh hoạt, dùng được aggregate) — khi nào chọn cái nào?</strong></p>
+    <blockquote><strong>Chọn WHERE</strong> khi điều kiện không phụ thuộc aggregate: lọc status, ngày, giá — làm sớm để GROUP BY xử lý ít dòng hơn (WHERE completed giảm 150.072 → 119.973 dòng trước khi gom). <strong>Chọn HAVING</strong> khi điều kiện cần SUM/COUNT/AVG đã tính: "khách có &gt;= 15 đơn" không thể viết trong WHERE vì COUNT chưa tồn tại ở bước WHERE. Trade-off: viết nhầm aggregate vào WHERE → lỗi "misuse of aggregate" (đã chụp); viết điều kiện lọc dòng vào HAVING → chạy được nhưng <strong>chậm hơn</strong> vì phải gom nhóm xong rồi mới loại.</blockquote>
+
+    <p><strong>Failure — Điều gì xảy ra với <code>price = NULL</code>, và vì sao <code>AVG</code> "im lặng" bỏ qua dòng NULL thay vì báo lỗi?</strong></p>
+    <blockquote><code>price = NULL</code> trả về <strong>0 dòng</strong> — vì NULL là "giá trị không xác định", mọi phép so sánh với NULL (kể cả NULL = NULL) cho UNKNOWN, mà WHERE chỉ giữ TRUE. Bạn phải dùng <code>IS NULL</code> (bắt được 2 dòng demo). <code>AVG(price)</code> = 250,0 = (100+200+400+300)/4 — chia cho 4 dòng không NULL, không phải 6. Đây là <strong>thiết kế SQL chuẩn</strong> (ISO), không phải bug: nó cho phép tính trên dữ liệu thiếu. Nhưng đó cũng là cái bẫy: AVG/SUM/COUNT(cột) có thể cho kết quả "đúng nhưng khác bạn mong đợi" — luôn kiểm tra COUNT(*) vs COUNT(cột) khi nghi ngờ.</blockquote>
+
+    <p><strong>Verification — Làm sao chứng minh được doanh thu completed = 90.324.860,80 không phải số bịa, và kiểm tra chéo bằng cách khác?</strong></p>
+    <blockquote><strong>Cách 1 — chạy lại:</strong> <code>python3 gen_data.py</code> (seed 42) in ra đúng bảng doanh thu — số sinh deterministic. <strong>Cách 2 — tính tay:</strong> SUM(qty×price) với qty trung bình 3, giá SP trung bình ~250, ~120K dòng completed → 120K × 3 × 250 ≈ 90M — khớp đơn vị. <strong>Cách 3 — chéo:</strong> tổng 3 status = 90.324.860,80 + 13.835.931,41 + 9.060.090,86 = <strong>113.220.883,07</strong> = SUM(qty*price) toàn bảng (đã chạy, khớp tuyệt đối). <strong>Cách 4 — %:</strong> 79,78% + 12,22% + 8,00% = 100,00%.</blockquote>
+
+    <p><strong>Connection — GROUP BY liên quan thế nào đến Histogram Explorer (ch2_2), việc xây features cho mô hình ML (ch4), và bài kế tiếp 20_2 (JOINs &amp; Subqueries: Truy vấn đa bảng không mất dòng)?</strong></p>
+    <blockquote><strong>Quay lại ch2_2:</strong> Histogram Explorer đếm số mẫu trong các <em>bins liên tục</em> (0–200, 200–500, …) trên 1 biến số — <code>CASE WHEN … END + GROUP BY bucket</code> trong SQL tái tạo chính xác histogram đó (data.json có 5 bucket: 12.368 / 43.764 / 52.073 / 39.765 / 2.102). <strong>Khác biệt:</strong> GROUP BY trên cột category cho 4 nhóm rời rạc, histogram trên qty*price cho phân phối liên tục — cùng kỹ thuật "gom rồi đếm". <strong>Tiến lên ch4:</strong> GROUP BY customer_id → SUM/AVG/COUNT mỗi khách chính là cách đầu tiên tạo "per-entity features" — ví dụ RFM features cho dự đoán churn. <strong>Bài kế tiếp 20_2 (JOINs &amp; Subqueries: Truy vấn đa bảng không mất dòng):</strong> mở rộng từ 1 bảng sang nhiều bảng — JOIN theo PK/FK, anti-join, và cách đo cardinality để không mất dòng âm thầm.</blockquote>
+
+    <p><strong>Application — Trong dự án ML thật, khi nào bạn truy vấn SQL trước rồi mới load pandas, thay vì load toàn bộ bảng rồi lọc?</strong></p>
+    <blockquote><strong>Truy vấn trước khi load</strong> khi: (1) bảng lớn hơn RAM — <code>WHERE + LIMIT</code> giảm dữ liệu ngay tại database; (2) cần aggregate làm feature ngay (<code>GROUP BY customer_id</code> server-side nhanh hơn pandas groupby trên laptop); (3) nhiều service cùng dùng một nguồn — câu SQL chuẩn hóa ở một nơi. <strong>Load toàn bộ rồi lọc</strong> khi: khám phá dữ liệu (muốn thấy phân phối tổng thể), hoặc pipeline nhỏ chạy offline như bài này. Pattern production: <code>pd.read_sql_query("SELECT … WHERE order_date &gt;= ?", con, params=[cutoff])</code> — filter early, load ít, reproducible.</blockquote>
+  </section>
+
+  <section id="s7">
+    <h2>7. Mastery Checklist</h2>
+
+    <h3>7.1. Mức độ thành thạo L0–L4</h3>
+    <ul>
+      <li><strong>L0 — Unfamiliar:</strong> chưa phân biệt được SELECT vs WHERE; không biết NULL ≠ 0.</li>
+      <li><strong>L1 — Recognition:</strong> nhớ cú pháp SELECT/WHERE/GROUP BY, giải thích được WHERE lọc dòng và HAVING lọc nhóm.</li>
+      <li><strong>L2 — Understanding:</strong> giải thích được AVG bỏ NULL, COUNT(*) vs COUNT(cột), thứ tự thực thi FROM→WHERE→GROUP BY→HAVING→SELECT→ORDER BY.</li>
+      <li><strong>L3 — Application:</strong> tự viết được JOIN 2 bảng + GROUP BY + HAVING cho câu hỏi kinh doanh mới, đọc được EXPLAIN QUERY PLAN 3 dòng cơ bản.</li>
+      <li><strong>L4 — Transfer:</strong> thiết kế được index cho query chậm, chọn đúng WHERE vs HAVING để tối ưu, và chuyển câu hỏi kinh doanh thành pipeline SQL → pandas → feature cho mô hình.</li>
+    </ul>
+
+    <h3>7.2. Mini project — 5 câu hỏi kinh doanh bằng SQL</h3>
+    <p>Mở <code>sales.db</code> bằng <code>sqlite3 sales.db</code> hoặc Python, trả lời <strong>đúng 5 câu</strong> dưới đây — mỗi câu 1 truy vấn, đối chiếu với số đã verify ở trang này:</p>
+    <ol>
+      <li>Doanh thu từng status (cả 3) và % đóng góp — đối chiếu bảng Triển khai (90.324.860,80 / 13.835.931,41 / 9.060.090,86).</li>
+      <li>Doanh thu từng category, sắp xếp giảm dần — đối chiếu 32,6M / 32,0M / 27,8M / 20,8M.</li>
+      <li>Số khách có từ 15 đơn trở lên — đối chiếu 409; khách chi tiêu nhất là customer_id 4567 với 60.725,18.</li>
+      <li>Top 8 sản phẩm theo doanh thu (GROUP BY product_id, ORDER BY DESC, LIMIT 8) — mở đầu bằng P0135?</li>
+      <li>Doanh thu completed theo tháng năm 2024 (strftime '%Y-%m') — tháng nào thấp nhất (2024-12 với 2.716.711,63 do dữ liệu chỉ tới 21/12)?</li>
+    </ol>
+    <p><strong>Bonus:</strong> thêm <code>CREATE INDEX idx_orders_status ON orders(status)</code>, chạy lại EXPLAIN, và viết 3 câu cảm nhận plan khác gì.</p>
+
+    <h3>7.3. Bảng tổng hợp các con số cần nhớ (đều đã verify, seed 42)</h3>
+    <table>
+      <tr><th>Nhóm số liệu</th><th>Chi tiết</th></tr>
+      <tr><td>Quy mô dữ liệu</td><td>50.000 orders · 150.072 order_items · 5.000 customers · 200 products · 4 category</td></tr>
+      <tr><td>Doanh thu theo status</td><td>completed 90.324.860,80 (79,78%) · pending 13.835.931,41 (12,22%) · cancelled 9.060.090,86 (8,00%)</td></tr>
+      <tr><td>Tổng doanh thu</td><td>113.220.883,07 VNĐ — bằng đúng tổng 3 status</td></tr>
+      <tr><td>Doanh thu theo category</td><td>Electronics 32.622.831,63 · Fashion 31.970.563,31 · Food 27.809.367,22 · Home 20.818.120,91</td></tr>
+      <tr><td>Giá SP trung bình theo category</td><td>Electronics 243,15 · Fashion 282,97 · Food 274,64 · Home 206,56</td></tr>
+      <tr><td>HAVING khách ≥ 15 / ≥ 20 đơn</td><td>409 khách / 24 khách (trong 5.000)</td></tr>
+      <tr><td>Top khách chi tiêu</td><td>customer_id 4567 — 21 đơn — 60.725,18 VNĐ</td></tr>
+      <tr><td>Top sản phẩm</td><td>P0135 (Food) — 1.010.342,40 VNĐ — 2.490 units</td></tr>
+      <tr><td>NULL demo</td><td>COUNT(*)=6 · COUNT(price)=4 · AVG=250,0 · IS NULL=2 dòng · = NULL=0 dòng</td></tr>
+      <tr><td>Lỗi có chủ đích</td><td>near "GROUP" · misuse of aggregate function SUM() · near "WHERE"</td></tr>
+      <tr><td>EXPLAIN QUERY PLAN</td><td>SCAN oi · SEARCH o USING INTEGER PRIMARY KEY (rowid=?) · USE TEMP B-TREE FOR GROUP BY</td></tr>
+      <tr><td>Thời gian (trung vị 3 lần)</td><td>GROUP BY status 83 ms · WHERE completed + GROUP BY 58 ms · COUNT completed AND qty≥3 21 ms (71.970 dòng)</td></tr>
+      <tr><td>Khoảng ngày / theo năm</td><td>2023-01-01 → 2024-12-21 · 2023: 25.454 đơn · 2024: 24.546 đơn</td></tr>
+      <tr><td>Tháng completed thấp nhất</td><td>2024-12 — 2.716.711,63 VNĐ (dữ liệu chỉ tới 21/12)</td></tr>
+      <tr><td>Histogram 5 bucket</td><td>12.368 / 43.764 / 52.073 / 39.765 / 2.102</td></tr>
+      <tr><td>Điều kiện lọc thường dùng</td><td>IN pending+cancelled: 10.031 dòng · June 2023: 6.381 dòng · LIKE 'H%': 2.567 khách</td></tr>
+    </table>
+
+    <h3>7.4. Danh sách kiểm tra tổng hợp</h3>
+    <ul>
+      <li>[ ] Đã chạy <code>python3 gen_data.py</code> và đối chiếu COUNT: orders 50000 · order_items 150072 · customers 5000 · products 200.</li>
+      <li>[ ] Viết lại được câu SELECT doanh thu theo status khớp bảng 90.324.860,80 / 13.835.931,41 / 9.060.090,86.</li>
+      <li>[ ] Giải thích được AVG(price) = 250,0 = 1000/4 trên bảng demo NULL (6 dòng, 2 dòng NULL).</li>
+      <li>[ ] Nói được vì sao thứ tự GROUP BY không ổn định và luôn ORDER BY khi hiển thị.</li>
+      <li>[ ] Đọc được 3 lỗi có chủ đích: near "GROUP" / misuse of aggregate SUM() / near "WHERE".</li>
+      <li>[ ] Đọc EXPLAIN QUERY PLAN: SCAN oi · SEARCH o USING INTEGER PRIMARY KEY · USE TEMP B-TREE FOR GROUP BY.</li>
+      <li>[ ] Hoàn thành 5 câu mini project và đối chiếu số liệu đã verify.</li>
+      <li>[ ] Trả lời được 9 câu Socratic bằng lời của riêng mình.</li>
+    </ul>
+
+    <p><em>AIBook · Lesson 20.1 — SQL Fundamentals trên SQLite · Số liệu: PRECOMPUTED FROM PYTHON (gen_data.py, seed 42) · Không có số nào bịa.</em></p>
+  </section>
+
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

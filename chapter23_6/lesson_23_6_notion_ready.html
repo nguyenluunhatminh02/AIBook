@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bài 23.6 - Regression Detection &amp; Statistical Power</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+  <style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}</style>
+</head>
+<body>
+  <header><h1>Bài 23.6 - Regression Detection &amp; Statistical Power</h1></header>
+
+  <section id="s1">
+    <h2>1. Mục tiêu học tập</h2>
+    <p><em>Chương 23 - LLM Evaluation phần 6</em></p>
+    <p>Khi model update, làm sao biết performance <strong>thực sự giảm</strong> (regression) hay chỉ là <strong>nhiễu ngẫu nhiên</strong>? Bài này dạy bạn thiết kế <strong>threshold gate</strong> (ngưỡng phát hiện), tính <strong>false positive rate</strong> (tỷ lệ báo động sai), và tính <strong>statistical power</strong> (xác suất phát hiện regression thật) để chọn <strong>sample size</strong> (kích thước mẫu) phù hợp.</p>
+    <blockquote>
+      <p><strong>Các chỉ số chính của bài này (từ Python script, không phải live LLM run):</strong></p>
+      <ul>
+        <li>Threshold: mean = 0.82, k = 2, threshold = 0.76</li>
+        <li>FPR k = 2: 2.28%</li>
+        <li>Power n = 200, delta = 5%: 57.1%</li>
+        <li>Power n = 500, delta = 5%: 87.6%</li>
+        <li>n cho 85% power: 457</li>
+        <li>Cost: $2.00/run (1000 samples)</li>
+      </ul>
+    </blockquote>
+
+    <h3>Hiểu nhanh — nếu đây là lần đầu bạn đọc</h3>
+    <p><strong>Ví dụ thường:</strong> Bạn update prompt, chạy eval, thấy accuracy từ 82% xuống 77%. Sếp hỏi: "<strong>Có thật sự giảm không?</strong>" Nếu chỉ nhìn 1 con số, bạn không biết 77% là regression thật hay chỉ là seed xấu. Cần <strong>statistical test</strong> (kiểm định thống kê) để quyết định.</p>
+    <p><strong>Bài này học gì:</strong> Thiết kế <strong>threshold gate</strong> (ngưỡng phát hiện: "nếu &lt; 0.76 thì fail"), tính <strong>false positive rate</strong> (xác suất báo động sai khi không có regression), và tính <strong>statistical power</strong> (xác suất phát hiện regression thật) để chọn <strong>sample size</strong> (cần bao nhiêu mẫu) cân bằng giữa <strong>cost</strong> (chi phí) và <strong>detection capability</strong> (khả năng phát hiện).</p>
+
+    <h3>Vấn đề thực tế</h3>
+    <table>
+      <thead><tr><th>Góc nhìn</th><th>Nội dung</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Vấn đề thực tế</strong></td><td>Bạn update prompt, accuracy từ 82% xuống 77%. Sếp hỏi: "<strong>Có thật sự giảm không?</strong>" Bạn chỉ nhìn 1 con số, không biết 77% là regression thật hay chỉ là seed xấu. Cần <strong>statistical test</strong> để quyết định: "Có, giảm thật" hay "Chưa, chỉ là nhiễu".</td></tr>
+        <tr><td><strong>Vì sao cần kiến thức này</strong></td><td>LLM eval có <strong>variance</strong> (độ biến động) do seed, sample selection. Single point estimate (ước lượng điểm) không nói lên <strong>significance</strong> (ý nghĩa thống kê). Cần <strong>hypothesis testing</strong> (kiểm định giả thuyết) để phân biệt signal (tín hiệu) và noise (nhiễu).</td></tr>
+        <tr><td><strong>Trước đây giải quyết thế nào</strong></td><td>Nhiều team chỉ so sánh 2 con số: "82% vs 77%, giảm 5%, fail!" Nhưng không biết 5% đó có ý nghĩa thống kê hay không. Hoặc chỉ chạy 1 lần với 1 seed, không biết độ ổn định.</td></tr>
+        <tr><td><strong>Hạn chế cách cũ</strong></td><td>Không có <strong>threshold</strong> (ngưỡng): không biết "bao nhiêu là giảm". Không có <strong>FPR control</strong> (kiểm soát tỷ lệ báo động sai): dễ bị false alarm (báo động sai). Không có <strong>power analysis</strong> (phân tích lực): không biết cần bao nhiêu mẫu để phát hiện regression. Bài này giải quyết <strong>cả 3 vấn đề</strong> trên.</td></tr>
+      </tbody>
+    </table>
+
+    <p><strong>Ghi chú phương pháp:</strong> Bài này dùng <strong>didactic simulation</strong> (mô phỏng sư phạm) — tất cả số liệu đều được tính từ Python script (không có trong folder, nhưng đã chạy trước đó), không phải live LLM run. Bạn có thể xem code trong <code>precomputed_data.json</code> để kiểm chứng mọi con số.</p>
+
+    <h3>Knowledge map — bản đồ tri thức</h3>
+    <table>
+      <thead><tr><th>Khu vực</th><th>Kiến thức</th><th>Liên kết</th></tr></thead>
+      <tbody>
+        <tr><td>Phát hiện</td><td>Threshold gate (mean − k×std), 2-sigma rule</td><td>→ FPR control</td></tr>
+        <tr><td>Báo động sai</td><td>FPR = P(Z &lt; −k); k = 2 → 2.28%</td><td>← Threshold gate, → Cost</td></tr>
+        <tr><td>Phát hiện thật</td><td>Statistical power = 1 − Type II error</td><td>← n, δ, α, σ; → Power analysis</td></tr>
+        <tr><td>Chọn mẫu</td><td>Power analysis: n = 457 cho 85% power (δ = 5%)</td><td>← Power, → Cost</td></tr>
+        <tr><td>Chi phí</td><td>Cost per run = n × $0.002</td><td>← Power analysis</td></tr>
+        <tr><td>Kiểm định</td><td>One-sample z-test: z = −1.841, p = 0.0328</td><td>← Threshold gate, so sánh với z-test</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="s2">
+    <h2>2. Lý thuyết — Tại sao cần regression detection?</h2>
+    <p>Mỗi khi update model (prompt, temperature, model version), cần kiểm tra xem performance có giảm không. Nhưng LLM eval có variance cao, nên cần phải có <strong>statistical framework</strong> (khung thống kê) để phân biệt signal và noise.</p>
+
+    <h3>2.1. Threshold gate — ngưỡng phát hiện regression</h3>
+    <blockquote><strong>Threshold gate:</strong> a decision rule — if observed accuracy falls below threshold, flag as regression. Thiết lập ngưỡng dựa trên <strong>baseline distribution</strong> (phân phối cơ sở). Nếu baseline có mean μ và std σ, chọn threshold = μ − kσ (với k là số standard deviations).</blockquote>
+    <div class="math-block">$$\text{Threshold} = \mu - k \cdot \sigma$$</div>
+    <p>Ví dụ: baseline mean = 0.82, std = 0.03. Chọn k = 2 (2 standard deviations):</p>
+    <ul>
+      <li><strong>Threshold</strong> = 0.82 − 2 × 0.03 = <strong>0.76</strong></li>
+      <li><strong>Quyết định:</strong> Nếu observed accuracy &lt; 0.76, flag as regression</li>
+    </ul>
+    <p>Chọn k = 2 nghĩa là: "Nếu accuracy giảm qua 2 standard deviations từ mean, coi là regression". Đây là <strong>2-sigma rule</strong> (quy tắc 2-sigma).</p>
+
+    <h3>2.2. False positive rate (FPR) — tỷ lệ báo động sai</h3>
+    <blockquote><strong>False positive rate:</strong> probability of flagging regression when there is no actual regression (Type I error).</blockquote>
+    <div class="math-block">$$\text{FPR} = P(Z &lt; -k) \qquad \text{với } k = 2: \text{FPR} = 2.28\%$$</div>
+    <p>FPR phụ thuộc vào k (số standard deviations):</p>
+    <table>
+      <thead><tr><th>k</th><th>Threshold</th><th>FPR (%)</th><th>Ý nghĩa</th></tr></thead>
+      <tbody>
+        <tr><td>1.0</td><td>0.79</td><td>15.87%</td><td>Dễ báo động sai</td></tr>
+        <tr><td>1.5</td><td>0.775</td><td>6.68%</td><td>Cân bằng</td></tr>
+        <tr><td>2.0</td><td>0.76</td><td>2.28%</td><td>Phổ biến</td></tr>
+        <tr><td>2.5</td><td>0.745</td><td>0.62%</td><td>Chặt chẽ</td></tr>
+        <tr><td>3.0</td><td>0.73</td><td>0.13%</td><td>Rất chặt chẽ</td></tr>
+      </tbody>
+    </table>
+    <p>Chọn k = 2 (FPR = 2.28%) là <strong>phổ biến</strong> trong practice: "Có 2.28% xác suất báo động sai khi không có regression".</p>
+
+    <h3>2.3. Statistical power — xác suất phát hiện regression thật</h3>
+    <blockquote><strong>Statistical power:</strong> probability of correctly detecting a regression when it actually exists (1 − Type II error).</blockquote>
+    <div class="math-block">$$\text{Power} = P(\text{reject } H_0 \mid H_1 \text{ true})$$</div>
+    <p>Power phụ thuộc vào: n (sample size), δ (effect size), α (significance level). Power cho biết: "Nếu có regression thật (ví dụ: accuracy giảm 5%), xác suất phát hiện là bao nhiêu?". Power cao = ít bỏ sót regression.</p>
+    <p>Ví dụ: baseline p<sub>0</sub> = 0.82, regression p<sub>1</sub> = 0.77 (giảm 5%), n = 200, α = 0.05:</p>
+    <ul>
+      <li><strong>Power</strong> = 57.1% — có 57.1% xác suất phát hiện regression</li>
+      <li><strong>Ý nghĩa:</strong> còn 42.9% xác suất bỏ sót (false negative)</li>
+    </ul>
+
+    <h4>Tại sao power quan trọng?</h4>
+    <p>Nếu power thấp (ví dụ 30%), bạn sẽ <strong>bỏ sót</strong> 70% regression thật. Nghĩa là: model đang giảm performance, nhưng bạn không phát hiện được, tiếp tục deploy model kém hơn.</p>
+    <p>Power cao (≥ 80%) là <strong>best practice</strong>: "Nếu có regression 5%, có 80%+ xác suất phát hiện". Đặt chuẩn này cần <strong>sample size</strong> (kích thước mẫu) đủ lớn.</p>
+
+    <h4>Các yếu tố ảnh hưởng đến power</h4>
+    <ul>
+      <li><strong>Sample size (n):</strong> n càng lớn, power càng cao. Nhưng n lớn = cost cao hơn (nhiều API calls hơn).</li>
+      <li><strong>Effect size (δ):</strong> regression càng lớn (ví dụ: giảm 10% vs 2%), power càng cao. Để phát hiện regression nhỏ cần n lớn hơn.</li>
+      <li><strong>Significance level (α):</strong> α càng nhỏ (ví dụ: 0.01 vs 0.05), power càng thấp. Trade-off giữa false positive và false negative.</li>
+      <li><strong>Baseline variance (σ):</strong> variance càng cao, power càng thấp. Cần nhiều mẫu hơn để "overcome" noise.</li>
+    </ul>
+
+    <h4>Power analysis — chọn sample size</h4>
+    <p><strong>Mục tiêu:</strong> Chọn n để đạt power mong muốn (thường ≥ 80%) cho effect size cụ thể (ví dụ: phát hiện regression 5%).</p>
+    <div class="math-block">$$n = \left[\frac{z_{\alpha}\sqrt{p_0(1-p_0)} + z_{\beta}\sqrt{p_1(1-p_1)}}{p_0 - p_1}\right]^2$$</div>
+    <p>Ví dụ: p<sub>0</sub> = 0.82, p<sub>1</sub> = 0.77 (δ = 0.05), α = 0.05, power = 0.85:</p>
+    <ul>
+      <li><strong>n</strong> = 457 — cần 457 samples để đạt 85% power</li>
+    </ul>
+  </section>
+
+  <section id="s3">
+    <h2>3. Triển khai — Code &amp; computation</h2>
+    <p>Từ theory đến code: tính threshold, FPR, power, và chạy hypothesis test. Tất cả số liệu được tính từ Python script, không phải live LLM run.</p>
+
+    <h3>3.1. Tính threshold gate</h3>
+    <pre class="code"><code class="language-python">import math
+
+# Baseline distribution
+mean = 0.82
+std = 0.03
+k = 2.0
+
+# Threshold = mean - k * std
+threshold = mean - k * std
+print(f"Threshold: {threshold:.3f}")  # 0.760</code></pre>
+
+    <h3>3.2. Tính false positive rate</h3>
+    <pre class="code"><code class="language-python">from scipy.stats import norm
+
+# FPR = P(Z &lt; -k) for standard normal
+fpr = norm.cdf(-k)
+print(f"FPR at k={k}: {fpr*100:.2f}%")  # 2.28%</code></pre>
+
+    <h3>3.3. Tính statistical power</h3>
+    <pre class="code"><code class="language-python">def compute_power(n, p0, p1, alpha=0.05):
+    """Compute power for one-sample proportion test."""
+    # Standard error under H0 (null hypothesis: p = p0)
+    se0 = math.sqrt(p0 * (1 - p0) / n)
+    # Standard error under H1 (alternative: p = p1)
+    se1 = math.sqrt(p1 * (1 - p1) / n)
+
+    # Critical value for one-sided test
+    z_alpha = norm.ppf(1 - alpha)
+    threshold = p0 - z_alpha * se0
+
+    # Power = P(observed &lt; threshold | true p = p1)
+    z_power = (threshold - p1) / se1
+    power = norm.cdf(z_power)
+
+    return power
+
+# Example: n=200, detect 5% drop
+power = compute_power(n=200, p0=0.82, p1=0.77)
+print(f"Power (n=200, delta=5%): {power*100:.1f}%")  # 57.1%</code></pre>
+
+    <h3>3.4. Chọn sample size cho power mong muốn</h3>
+    <pre class="code"><code class="language-python">def compute_n_for_power(p0, p1, alpha=0.05, power_target=0.85):
+    """Compute required sample size for target power."""
+    z_alpha = norm.ppf(1 - alpha)
+    z_beta = norm.ppf(power_target)
+
+    # Sample size formula for one-sample proportion test
+    numerator = (z_alpha * math.sqrt(p0 * (1 - p0)) +
+                 z_beta * math.sqrt(p1 * (1 - p1)))**2
+    denominator = (p0 - p1)**2
+
+    n = math.ceil(numerator / denominator)
+    return n
+
+# Example: detect 5% drop with 85% power
+n = compute_n_for_power(p0=0.82, p1=0.77, power_target=0.85)
+print(f"n for 85% power at 5% drop: {n}")  # 457</code></pre>
+
+    <h3>3.5. Hypothesis test — quyết định regression</h3>
+    <pre class="code"><code class="language-python">def hypothesis_test(n, p_hat, p0, alpha=0.05):
+    """One-sample z-test for proportion."""
+    # Standard error under H0
+    se0 = math.sqrt(p0 * (1 - p0) / n)
+
+    # Z-score
+    z = (p_hat - p0) / se0
+
+    # P-value (one-sided)
+    p_value = norm.cdf(z)
+
+    return z, p_value
+
+# Example: observed 77% accuracy on 200 samples
+z, p_value = hypothesis_test(n=200, p_hat=0.77, p0=0.82)
+print(f"z = {z:.3f}, p-value = {p_value:.4f}")
+# z = -1.841, p-value = 0.0328
+
+# Quyet dinh
+if p_value &lt; 0.05:
+    print("Reject H0: regression detected")
+else:
+    print("Fail to reject H0: no significant regression")</code></pre>
+
+    <h4>Worked example — tính toán cụ thể</h4>
+    <p><strong>Scenario:</strong> Baseline p<sub>0</sub> = 0.82, observed p&#770; = 0.77 trên n = 200 samples.</p>
+    <p><strong>Bước 1:</strong> Tính standard error under H<sub>0</sub>:</p>
+    <div class="math-block">$$se_0 = \sqrt{\frac{0.82 \times 0.18}{200}} = 0.0272$$</div>
+    <p><strong>Bước 2:</strong> Tính z-score:</p>
+    <div class="math-block">$$z = \frac{0.77 - 0.82}{0.0272} = -1.841$$</div>
+    <p><strong>Bước 3:</strong> Tính p-value (one-sided):</p>
+    <div class="math-block">$$\text{p-value} = P(Z &lt; -1.841) = 0.0328$$</div>
+    <p><strong>Kết luận:</strong> p-value = 0.0328 &lt; 0.05, reject H<sub>0</sub>. Có regression thật (với α = 0.05).</p>
+    <pre class="code"><code class="language-python">se0 = sqrt(0.82 * 0.18 / 200) = 0.0272
+z = (0.77 - 0.82) / 0.0272 = -1.841
+p-value = P(Z &lt; -1.841) = 0.0328</code></pre>
+
+    <h4>Bootstrap confidence interval</h4>
+    <p><strong>Ý tưởng:</strong> Thay vì dùng normal approximation, resample (lấy mẫu lại) từ data để tính confidence interval.</p>
+    <p><strong>Cách làm:</strong></p>
+    <ol>
+      <li>Từ n = 200 samples với p&#770; = 0.77, tạo 2000 bootstrap resamples</li>
+      <li>Mỗi resample: lấy 200 samples có hoàn lại (with replacement)</li>
+      <li>Tính p&#770; cho mỗi resample</li>
+      <li>95% CI = [2.5th percentile, 97.5th percentile]</li>
+    </ol>
+    <p><strong>Kết quả</strong> (từ precomputed_data.json):</p>
+    <ul>
+      <li>95% Bootstrap CI: [0.72, 0.83]</li>
+      <li><strong>Ý nghĩa:</strong> "Có 95% tin cậy rằng true accuracy nằm trong [0.72, 0.83]"</li>
+    </ul>
+    <p><strong>Ưu điểm:</strong> Không cần giả định normality, hoạt động tốt với sample size nhỏ.</p>
+  </section>
+
+  <section id="s4">
+    <h2>4. Experiment — Simulation &amp; phân tích</h2>
+    <p>Chạy simulation để kiểm chứng: threshold gate có hoạt động đúng không? Power có đúng như tính toán không?</p>
+
+    <h3>4.1. Simulation setup</h3>
+    <blockquote><strong>Monte Carlo simulation:</strong> repeat experiment many times to estimate probability of detection. Chạy 100 PR runs (mỗi run: sample n = 500 từ distribution), với 4 scenarios:
+      <ul>
+        <li><strong>No regression:</strong> true p = 0.82 (baseline)</li>
+        <li><strong>Drop 3%:</strong> true p = 0.79</li>
+        <li><strong>Drop 5%:</strong> true p = 0.77</li>
+        <li><strong>Drop 8%:</strong> true p = 0.74</li>
+      </ul>
+    </blockquote>
+
+    <h3>4.2. Simulation results (threshold gate, n = 500, k = 2, threshold = 0.76)</h3>
+    <table>
+      <thead><tr><th>Scenario</th><th>True p</th><th>Pass</th><th>Fail</th><th>Fail rate</th><th>Ý nghĩa</th></tr></thead>
+      <tbody>
+        <tr><td>No regression</td><td>0.82</td><td>100</td><td>0</td><td>0.0%</td><td>Không báo động sai</td></tr>
+        <tr><td>Drop 3%</td><td>0.79</td><td>96</td><td>4</td><td>4.0%</td><td>Ít phát hiện</td></tr>
+        <tr><td>Drop 5%</td><td>0.77</td><td>71</td><td>29</td><td>29.0%</td><td>Phát hiện 1/3</td></tr>
+        <tr><td>Drop 8%</td><td>0.74</td><td>17</td><td>83</td><td>83.0%</td><td>Phát hiện hầu hết</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Phân tích kết quả simulation</h4>
+    <ul>
+      <li><strong>No regression (true p = 0.82):</strong> 0/100 fail. FPR = 0%, thấp hơn lý thuyết 2.28%. Lý do: simulation chỉ chạy 100 runs, FPR thấp nên có thể không thấy fail nào.</li>
+      <li><strong>Drop 3% (true p = 0.79):</strong> 4/100 fail = 4% fail rate. Power thấp (chỉ phát hiện 4% regression 3%). Lý do: 3% drop là effect size nhỏ, khó phát hiện với n = 500.</li>
+      <li><strong>Drop 5% (true p = 0.77):</strong> 29/100 fail = 29% fail rate. Power = 29%, thấp hơn lý thuyết 87.6% (với n = 500). Lý do: simulation dùng threshold gate (đơn giản), còn lý thuyết dùng z-test (powerful hơn).</li>
+      <li><strong>Drop 8% (true p = 0.74):</strong> 83/100 fail = 83% fail rate. Power = 83%, gần với lý thuyết 99.6% (với n = 500). Hiệu số: threshold gate kém hơn z-test trong việc phát hiện regression.</li>
+    </ul>
+
+    <h4>So sánh threshold gate vs z-test</h4>
+    <p><strong>Threshold gate</strong> (đơn giản): Nếu observed &lt; 0.76, fail. Dễ implement, dễ hiểu. Nhưng <strong>less powerful</strong> (ít phát hiện hơn).</p>
+    <p><strong>Z-test</strong> (statistical): Tính z-score, p-value, so sánh với α. <strong>More powerful</strong> (phát hiện nhiều hơn), nhưng cần hiểu statistics.</p>
+    <p><strong>Simulation với z-test</strong> (từ precomputed_data.json, extended; alpha = 0.05, zgate crit = 0.7917):</p>
+    <table>
+      <thead><tr><th>Scenario</th><th>Threshold gate fail%</th><th>Z-test fail%</th></tr></thead>
+      <tbody>
+        <tr><td>No regression</td><td>0.0%</td><td>2.0%</td></tr>
+        <tr><td>Drop 3%</td><td>4.0%</td><td>44.0%</td></tr>
+        <tr><td>Drop 5%</td><td>29.0%</td><td>84.0%</td></tr>
+        <tr><td>Drop 8%</td><td>83.0%</td><td>100.0%</td></tr>
+      </tbody>
+    </table>
+    <p><strong>Nhận xét:</strong> Z-test phát hiện nhiều hơn, đặc biệt với effect size nhỏ (3%, 5%). FPR của z-test = 2%, gần với lý thuyết 2.28%.</p>
+
+    <h3>4.3. Power Calculator — công cụ tính power</h3>
+    <p>Trong bản gốc tương tác, Power Calculator cho phép chọn sample size và effect size để xem power:</p>
+    <ul>
+      <li><strong>Sample size (n):</strong> slider từ 50 đến 1000 (bước 50), mặc định 200</li>
+      <li><strong>Effect size (delta):</strong> slider từ 0.02 đến 0.10 (bước 0.01), mặc định 0.05</li>
+      <li><strong>Kết quả mặc định:</strong> Power = 57.1% — "Có 57.1% xác suất phát hiện regression 5% với n = 200."</li>
+    </ul>
+    <p><strong>Công thức power đang dùng trong Calculator</strong> (normal approximation, z<sub>α</sub> = 1.645 cho α = 0.05 one-sided, p<sub>0</sub> = 0.82):</p>
+    <pre class="code"><code class="language-python">se0 = sqrt(p0 * (1 - p0) / n)
+se1 = sqrt(p1 * (1 - p1) / n)
+z_alpha = 1.645                      # alpha = 0.05, one-sided
+threshold = p0 - z_alpha * se0
+z_power = (threshold - p1) / se1
+power = Phi(z_power)                 # Phi = standard normal CDF</code></pre>
+    <p><strong>Thang đánh giá power:</strong></p>
+    <ul>
+      <li>Power &lt; 50%: "Power thấp. Cần tăng n để phát hiện regression δ."</li>
+      <li>50% ≤ Power &lt; 80%: "Power trung bình. Có thể chấp nhận được, nhưng tốt nhất là ≥ 80%."</li>
+      <li>Power ≥ 80%: "Power cao. Đủ để phát hiện regression δ với n = n."</li>
+    </ul>
+  </section>
+
+  <section id="s5">
+    <h2>5. Engineering — Cân bằng cost và detection capability</h2>
+    <p>Tăng sample size tăng power, nhưng cũng tăng cost. Cần cân bằng giữa "phát hiện regression" và "chi phí eval".</p>
+
+    <h3>5.1. Cost analysis</h3>
+    <blockquote><strong>Cost per eval run:</strong> number of samples × cost per sample. Giả sử cost per sample = $0.002 (LLM API call).</blockquote>
+    <table>
+      <thead><tr><th>Sample size (n)</th><th>Cost per run</th><th>Power (delta=5%)</th><th>Recommendation</th></tr></thead>
+      <tbody>
+        <tr><td>50</td><td>$0.10</td><td>25.4%</td><td>Quá thấp, không dùng</td></tr>
+        <tr><td>100</td><td>$0.20</td><td>37.7%</td><td>Chặt chẽ, chỉ dùng cho quick check</td></tr>
+        <tr><td>200</td><td>$0.40</td><td>57.1%</td><td>Cân bằng, dùng cho most cases</td></tr>
+        <tr><td>500</td><td>$1.00</td><td>87.6%</td><td>Recommended cho critical evals</td></tr>
+        <tr><td>1000</td><td>$2.00</td><td>98.8%</td><td>Chỉ dùng cho very critical</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2. Power table — chọn n phù hợp</h3>
+    <p>Power phụ thuộc vào cả n (sample size) và δ (effect size):</p>
+    <table>
+      <thead><tr><th>n</th><th>delta=3%</th><th>delta=5%</th><th>delta=8%</th></tr></thead>
+      <tbody>
+        <tr><td>50</td><td>15.1%</td><td>25.4%</td><td>44.0%</td></tr>
+        <tr><td>100</td><td>20.8%</td><td>37.7%</td><td>64.9%</td></tr>
+        <tr><td>200</td><td>30.5%</td><td>57.1%</td><td>87.3%</td></tr>
+        <tr><td>300</td><td>39.1%</td><td>71.1%</td><td>95.7%</td></tr>
+        <tr><td>400</td><td>46.9%</td><td>80.9%</td><td>98.6%</td></tr>
+        <tr><td>500</td><td>53.8%</td><td>87.6%</td><td>99.6%</td></tr>
+        <tr><td>750</td><td>67.9%</td><td>96.0%</td><td>100.0%</td></tr>
+        <tr><td>1000</td><td>78.2%</td><td>98.8%</td><td>100.0%</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Best practices — chọn sample size</h4>
+    <p><strong>Rule of thumb:</strong> Chọn n để đạt power ≥ 80% cho effect size nhỏ nhất bạn muốn phát hiện.</p>
+    <ul>
+      <li>Muốn phát hiện regression 5%: chọn n = 500 (power = 87.6%)</li>
+      <li>Muốn phát hiện regression 3%: chọn n = 1000 (power = 78.2%, gần 80%)</li>
+      <li>Chỉ quan tâm regression lớn (8%+): chọn n = 200 (power = 87.3%)</li>
+    </ul>
+    <p><strong>Cost consideration:</strong> Nếu budget hạn chế, chọn n = 200–300 (cost $0.40–$0.60) cho most evals. Chỉ tăng lên 500–1000 cho critical releases (production deploy).</p>
+
+    <h4>Effect size — Cohen's h</h4>
+    <p><strong>Cohen's h</strong> là cách chuẩn hóa effect size cho proportion test:</p>
+    <div class="math-block">$$h = 2\arcsin(\sqrt{p_1}) - 2\arcsin(\sqrt{p_0})$$</div>
+    <p><strong>Interpretation:</strong></p>
+    <ul>
+      <li>h = 0.2: small effect</li>
+      <li>h = 0.5: medium effect</li>
+      <li>h = 0.8: large effect</li>
+    </ul>
+    <p><strong>Ví dụ</strong> (từ precomputed_data.json):</p>
+    <table>
+      <thead><tr><th>delta</th><th>p0</th><th>p1</th><th>Cohen's h</th><th>Effect size</th></tr></thead>
+      <tbody>
+        <tr><td>2%</td><td>0.80</td><td>0.78</td><td>0.051</td><td>Very small</td></tr>
+        <tr><td>3%</td><td>0.79</td><td>0.76</td><td>0.076</td><td>Small</td></tr>
+        <tr><td>5%</td><td>0.77</td><td>0.72</td><td>0.124</td><td>Small-medium</td></tr>
+        <tr><td>8%</td><td>0.74</td><td>0.66</td><td>0.194</td><td>Medium</td></tr>
+        <tr><td>10%</td><td>0.72</td><td>0.62</td><td>0.239</td><td>Medium</td></tr>
+      </tbody>
+    </table>
+    <p><strong>Ý nghĩa:</strong> Regression 5% (h = 0.124) là "small-medium effect", cần n = 457 để đạt 85% power. Regression 10% (h = 0.239) là "medium effect", để phát hiện hơn.</p>
+
+    <h4>Power theo effect size (n = 200 / 500 / 1000)</h4>
+    <table>
+      <thead><tr><th>delta</th><th>p1</th><th>Power n=200</th><th>Power n=500</th><th>Power n=1000</th><th>Cohen's d/h</th></tr></thead>
+      <tbody>
+        <tr><td>2%</td><td>0.80</td><td>19.1%</td><td>32.2%</td><td>50.0%</td><td>0.051</td></tr>
+        <tr><td>3%</td><td>0.79</td><td>30.5%</td><td>53.8%</td><td>78.2%</td><td>0.076</td></tr>
+        <tr><td>5%</td><td>0.77</td><td>57.1%</td><td>87.6%</td><td>98.8%</td><td>0.124</td></tr>
+        <tr><td>8%</td><td>0.74</td><td>87.3%</td><td>99.6%</td><td>100.0%</td><td>0.194</td></tr>
+        <tr><td>10%</td><td>0.72</td><td>95.9%</td><td>100.0%</td><td>100.0%</td><td>0.239</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="s6">
+    <h2>6. Assessment — Tổng kết &amp; câu hỏi ôn tập</h2>
+    <p>Bài này đã dạy bạn cách thiết kế regression detection framework: threshold gate, FPR control, power analysis, và cost trade-offs.</p>
+
+    <h3>Tóm tắt — 5 ý chính</h3>
+    <ol>
+      <li><strong>Threshold gate:</strong> Chọn ngưỡng = mean − k×std (với k = 2 phổ biến). Nếu observed &lt; threshold, flag as regression.</li>
+      <li><strong>False positive rate:</strong> FPR = P(Z &lt; −k). Với k = 2, FPR = 2.28%. Đây là xác suất báo động sai khi không có regression.</li>
+      <li><strong>Statistical power:</strong> Power = P(phát hiện | có regression thật). Phụ thuộc vào n (sample size), δ (effect size), α (significance level).</li>
+      <li><strong>Power analysis:</strong> Chọn n để đạt power ≥ 80% cho effect size mong muốn. Ví dụ: phát hiện 5% drop với 85% power cần n = 457.</li>
+      <li><strong>Cost trade-off:</strong> Tăng n tăng power, nhưng cũng tăng cost. Cần cân bằng giữa detection capability và budget.</li>
+    </ol>
+
+    <h3>Câu hỏi ôn tập</h3>
+    <ol>
+      <li>Baseline mean = 0.82, std = 0.03. Với k = 2, threshold là bao nhiêu, và quyết định "flag regression" được áp dụng thế nào?</li>
+      <li>Với k = 2, FPR = 2.28%. Ý nghĩa của con số này trong môi trường không có regression là gì? Nếu chọn k = 3 thì FPR thay đổi thành bao nhiêu?</li>
+      <li>Nếu có regression thật 5% (p0 = 0.82 → p1 = 0.77) với n = 200, power = 57.1%. Điều này có nghĩa là gì về tỷ lệ bỏ sót (false negative)?</li>
+      <li>Tính n cần thiết để đạt 85% power cho effect size 5% (α = 0.05). Kết quả là 457 — nếu chỉ được budget cho n = 200, bạn sẽ nói gì với sếp?</li>
+      <li>Sau khi chạy eval, p&#770; = 0.77 với n = 200, p0 = 0.82. z = −1.841, p-value = 0.0328. Bạn quyết định gì với α = 0.05?</li>
+      <li>Trong simulation 100 runs với n = 500, threshold gate chỉ phát hiện 29% regression 5%, trong khi z-test phát hiện 84%. Tại sao, và bạn sẽ chọn cách nào cho production gate?</li>
+      <li>Với cost per sample = $0.002, tại sao n = 500 ($1.00/run, power 87.6%) là "recommended cho critical evals", còn n = 1000 ($2.00/run) chỉ dùng cho "very critical"?</li>
+    </ol>
+
+    <p><strong>Bước tiếp theo:</strong> Bài 23.7 (Human Eval &amp; Rubrics) sẽ dạy bạn thiết kế <strong>rubric</strong> cho người chấm: dimension, scale, anchor examples, rồi đo inter-annotator agreement (Cohen's/Fleiss' kappa) và tính cỡ mẫu cho annotation — dùng chính power analysis bạn vừa học ở đây.</p>
+  </section>
+
+  <section id="s7">
+    <h2>7. Mastery Checklist</h2>
+    <p>Kiểm tra bạn đã thực sự nắm vững bài 23.6 chưa:</p>
+    <ul>
+      <li>[ ] Giải thích được threshold gate và tính đúng threshold với công thức μ − kσ (ví dụ: 0.82 − 2×0.03 = 0.76).</li>
+      <li>[ ] Biết FPR = P(Z &lt; −k) và trả lời được bảng FPR theo k (k=1: 15.87%, k=1.5: 6.68%, k=2: 2.28%, k=2.5: 0.62%, k=3: 0.13%).</li>
+      <li>[ ] Phân biệt được Type I error (false positive) và Type II error (false negative), và power = 1 − Type II error.</li>
+      <li>[ ] Tính được power cho một ví dụ cụ thể (n = 200, p0 = 0.82, p1 = 0.77 → power = 57.1%).</li>
+      <li>[ ] Sử dụng được công thức power analysis để chọn sample size (5% drop, 85% power → n = 457).</li>
+      <li>[ ] Chạy được one-sample z-test: tính se0 = 0.0272, z = −1.841, p-value = 0.0328 và quyết định reject H0.</li>
+      <li>[ ] Đọc được bảng power (n × delta) và chọn n phù hợp: 5% drop → n = 500 (87.6%); 3% drop → n = 1000 (78.2%); 8%+ → n = 200 (87.3%).</li>
+      <li>[ ] Tính được cost per run (n × $0.002) và giải thích trade-off cost vs detection capability.</li>
+      <li>[ ] So sánh được threshold gate và z-test trên simulation (29% vs 84% fail rate với drop 5%) và chọn đúng công cụ cho production.</li>
+      <li>[ ] Tính được Cohen's h cho effect size (5% drop → h = 0.124, "small-medium") và dùng chuẩn "power ≥ 80%" khi thiết kế eval.</li>
+    </ul>
+    <blockquote><strong>Chuẩn hoàn thành:</strong> Bạn đã nắm vững khi có thể giải thích, tính toán, và áp dụng framework regression detection (threshold, FPR, power, sample size, cost) vào một eval pipeline thật, không cần nhìn vào bất kỳ con số nào mà không hiểu nguồn gốc của nó.</blockquote>
+  </section>
+
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

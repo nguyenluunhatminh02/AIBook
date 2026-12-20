@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bai 20.6 - Data Quality &amp; Indexing</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+  <style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}.math-block{margin:16px 0;text-align:center;overflow-x:auto}code{background:#f4f4f8;padding:2px 5px;border-radius:4px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:0.9em}</style>
+</head>
+<body>
+  <header><h1>Bài 20.6 - Data Quality &amp; Indexing</h1></header>
+
+  <section id="s1">
+    <h2>1. Mục tiêu học tập</h2>
+    <p>Bài 20.6 về Data Quality và Indexing trong SQLite: EXPLAIN QUERY PLAN, tạo index đúng chỗ, đo tốc độ, kiểm tra dữ liệu bẩn (orphan FK, duplicate, enum sai).</p>
+    <blockquote><strong>Hiểu nhanh</strong><br>
+    <strong>Vấn đề:</strong> Dữ liệu SQL thường bị "bẩn" (trùng lặp, khóa ngoại lỗi, giá trị âm vô lý). Train mô hình trên dữ liệu này dẫn đến kết quả sai lệch.<br>
+    <strong>Giải pháp:</strong> Dùng SQL để đếm vi phạm (Quality Checks) và Index để tăng tốc truy vấn (Indexing).<br>
+    <strong>Kết quả:</strong> Bạn sẽ biết cách đọc EXPLAIN để thấy máy đang "quét toàn bộ bảng" (SCAN) hay "tìm nhanh qua chỉ mục" (SEARCH).</blockquote>
+    <p><strong>Nhãn dữ liệu:</strong> PRECOMPUTED FROM PYTHON — mọi con số lấy từ <code>build_lesson_data.py</code> (seed 42 / seed 7).</p>
+    <p><strong>Điều kiện tiên quyết:</strong> ch20.lesson1, ch20.lesson2, ch20.lesson4.</p>
+  </section>
+
+  <section id="s2">
+    <h2>2. Lý thuyết nền tảng</h2>
+    <p>Bốn ô khung dưới đây đặt vấn đề: vì sao cần kiểm tra chất lượng dữ liệu và đọc query plan trước khi tối ưu. Mọi con số lấy từ <code>build_lesson_data.py</code> (seed 42 / seed 7).</p>
+    <table>
+      <tr><th>Khung</th><th>Nội dung</th></tr>
+      <tr><td><strong>Vấn đề thực tế</strong></td><td>Bạn có một database bán hàng với 76.000 đơn hàng. Một câu JOIN mất hơn 200 ms. Làm sao biết nó chậm ở đâu?</td></tr>
+      <tr><td><strong>Vì sao cần kiến thức này</strong></td><td>EXPLAIN QUERY PLAN cho bạn thấy "bản đồ" thực thi của SQLite. Index biến câu point-query từ 6,884 ms xuống 0,057 ms — nhưng nếu dùng sai sẽ tốn dung lượng vô ích.</td></tr>
+      <tr><td><strong>Trước đây giải quyết thế nào</strong></td><td>Lập trình viên thường thêm index bừa bãi hoặc chấp nhận chờ đợi. Với dữ liệu bẩn, họ thường viết code Python dài dòng để lọc thay vì dùng SQL trực tiếp.</td></tr>
+      <tr><td><strong>Hạn chế cách cũ</strong></td><td>Code Python chạy chậm hơn SQL gốc rất nhiều. Index bừa bãi làm chậm thao tác INSERT/UPDATE. Cần một quy trình chuẩn: Check chất lượng → Tạo Index → Đo lường.</td></tr>
+    </table>
+
+    <h3>2.1. 5 Luật kiểm tra chất lượng dữ liệu (Data Quality)</h3>
+    <ul>
+      <li><strong>Completeness:</strong> Kiểm tra các trường bắt buộc (NOT NULL).</li>
+      <li><strong>Validity:</strong> Giá trị phải nằm trong tập cho phép (ENUM/CHECK).</li>
+      <li><strong>Uniqueness:</strong> Không được trùng lặp (PRIMARY KEY/UNIQUE).</li>
+      <li><strong>Consistency:</strong> Khóa ngoại (FK) phải trỏ đến bản ghi tồn tại.</li>
+      <li><strong>Timeliness:</strong> Dữ liệu phải cập nhật (thường do logic nghiệp vụ).</li>
+    </ul>
+
+    <h3>2.2. EXPLAIN QUERY PLAN — 3 từ khóa chính</h3>
+    <ul>
+      <li><code>SCAN table</code>: Quét toàn bộ bảng (chậm nhất).</li>
+      <li><code>SEARCH table USING INDEX</code>: Tìm kiếm qua chỉ mục (nhanh).</li>
+      <li><code>USE TEMP B-TREE</code>: Phải tạo bảng tạm để sắp xếp/nhóm (tốn tài nguyên).</li>
+    </ul>
+
+    <blockquote><strong>Mẹo đọc EXPLAIN</strong><br>
+    <strong>Điểm mấu chốt:</strong> Muốn biết index có giúp không, chạy <code>EXPLAIN QUERY PLAN</code> <em>trước</em> và <em>sau</em> khi tạo index. Nếu dòng đầu đổi từ <code>SCAN</code> sang <code>SEARCH ... USING INDEX</code> là index đã phát huy tác dụng.<br>
+    Trong bài này: point-query đổi <code>SCAN orders</code> → <code>SEARCH orders USING COVERING INDEX</code>, thời gian giảm từ <strong>6,884 ms</strong> xuống <strong>0,057 ms</strong> (đo bằng <code>time.perf_counter</code>, 50 lần lấy trung bình).</blockquote>
+  </section>
+
+  <section id="s3">
+    <h2>3. Implementation — Quality Checks + Index</h2>
+    <p>Chạy <code>python3 build_lesson_data.py</code> để tái tạo toàn bộ số liệu (seed 42 cho quality, seed 7 cho perf).</p>
+
+    <h3>3.1. Bước 1 — 5 câu SQL kiểm tra chất lượng</h3>
+    <p>Năm câu dưới đây đếm đúng từng loại "dirt" trong database. Kết quả chạy thật trên dataset 190.872 dòng <code>order_items</code> (seed 42):</p>
+    <pre class="code"><code class="language-sql">-- 1) Orphan FK: order tro ve khach khong ton tai
+SELECT COUNT(*) FROM orders o
+LEFT JOIN customers c ON c.customer_id = o.customer_id
+WHERE c.customer_id IS NULL;
+-- result: 0
+
+-- 2) Orphan FK: item tro ve don hang khong ton tai
+SELECT COUNT(*) FROM order_items i
+LEFT JOIN orders o ON o.order_id = i.order_id
+WHERE o.order_id IS NULL;
+-- result: 0
+
+-- 3) Validity: status ngoai enum cho phep
+SELECT COUNT(*) FROM orders WHERE status NOT IN
+('NEW','PAID','SHIPPED','CANCELLED','REFUNDED');
+-- result: 0
+
+-- 4) Validity: qty &lt;= 0 hoac unit_price &lt;= 0
+SELECT COUNT(*) FROM order_items
+WHERE qty &lt;= 0 OR unit_price &lt;= 0;
+-- result: 0
+
+-- 5) Uniqueness: trung (order_id, product_id)
+SELECT COALESCE(SUM(c - 1), 0) FROM
+(SELECT COUNT(*) AS c FROM order_items
+ GROUP BY order_id, product_id HAVING c &gt; 1);
+-- result: 947   &lt;-- duplicate row count</code></pre>
+    <div class="math-block">$$\text{duplicate} = \sum_{g:\,n_g &gt; 1} (n_g - 1)$$</div>
+    <p>trong đó <em>g</em> là mỗi nhóm <code>(order_id, product_id)</code> và <em>n<sub>g</sub></em> là số dòng trong nhóm đó — chính là phép tính của câu SQL số 5.</p>
+
+    <table>
+      <tr><th>Check</th><th>Trước inject</th><th>Sau inject 5 dòng hỏng</th></tr>
+      <tr><td>orphan_orders</td><td>0</td><td>1</td></tr>
+      <tr><td>orphan_items</td><td>0</td><td>1</td></tr>
+      <tr><td>bad_status</td><td>0</td><td>1</td></tr>
+      <tr><td>nonpositive</td><td>0</td><td>1</td></tr>
+      <tr><td>duplicate</td><td>947</td><td>948</td></tr>
+    </table>
+
+    <h3>3.2. Bước 2 — Inject 5 dòng hỏng có chủ đích</h3>
+    <p>Tắt <code>PRAGMA foreign_keys=OFF</code> rồi chèn 5 dòng hỏng để mô phỏng "vùng landing không có gate" (ETL không chặn):</p>
+    <pre class="code"><code class="language-python">conn.execute("PRAGMA foreign_keys=OFF")
+# 1) orphan order
+cur.execute("INSERT INTO orders VALUES (990001, 999999, 'NEW', '2026-01-01')")
+# 2) orphan item (order_id khong ton tai)
+cur.execute("INSERT INTO order_items VALUES (990001, 888888, 1, 1, 10.0)")
+# 3) status ngoai enum
+cur.execute("INSERT INTO orders VALUES (990002, 1, 'LOST_IN_SPACE', '2026-01-02')")
+# 4) qty &lt;= 0
+cur.execute("INSERT INTO order_items VALUES (990002, 1, 1, -3, 5.0)")
+# 5) duplicate (order_id, product_id)
+cur.execute("INSERT INTO order_items VALUES (990003, ?, ?, ?, ?)",
+            (row[1], row[2], row[3], row[4]))</code></pre>
+
+    <h3>3.3. Bước 3 — Enforcement: CHECK / UNIQUE / FOREIGN KEY chặn lỗi</h3>
+    <p>Ba cơ chế dưới đây <em>chặn</em> dữ liệu bẩn ngay khi INSERT — không cần chạy check định kỳ. Thông báo lỗi thật đã đo:</p>
+    <pre class="code"><code class="language-text">CHECK constraint failed: status IN ('NEW','PAID')
+CHECK constraint failed: qty &gt; 0
+UNIQUE constraint failed: t.email
+FOREIGN KEY constraint failed</code></pre>
+
+    <h3>3.4. Bước 4 — Tạo 2 index</h3>
+    <pre class="code"><code class="language-sql">CREATE INDEX idx_o_cust ON orders(customer_id);
+CREATE INDEX idx_o_status_date ON orders(status, order_date);</code></pre>
+    <p><code>idx_o_cust</code> hỗ trợ point-query theo khách; <code>idx_o_status_date</code> hỗ trợ lọc theo status + ngày. Cả hai làm database phình thêm <strong>37,86%</strong> (7.270.400 → 10.022.912 bytes) — cái giá phải trả cho tốc độ.</p>
+  </section>
+
+  <section id="s4">
+    <h2>4. Experiment — Đo EXPLAIN + timing trước/sau index</h2>
+    <p>Chạy trên seed 7, 76.000 đơn hàng, 190.967 dòng items. Probe customer <code>2453</code> (khách nhiều đơn nhất). Mỗi câu chạy 50 lần (<code>time.perf_counter</code>), lấy trung bình.</p>
+
+    <h3>4.1. Lab 1 — Query plan: SCAN → SEARCH</h3>
+    <pre class="code"><code class="language-sql">-- TRUOC index:
+SCAN orders
+
+-- SAU index:
+SEARCH orders USING COVERING INDEX idx_o_cust (customer_id=?)
+
+-- SELECT * TRUOC:
+SCAN orders
+
+-- SELECT * SAU:
+SEARCH orders USING INDEX idx_o_cust (customer_id=?)</code></pre>
+    <p>Điểm khác biệt: <code>COVERING INDEX</code> nghĩa là index chứa <em>đủ</em> cột cần SELECT nên SQLite không phải quay lại bảng gốc (table lookup). Khi đổi sang <code>SELECT *</code>, index không còn "covering" → <code>USING INDEX</code> thay vì <code>COVERING INDEX</code>.</p>
+
+    <h3>4.2. Lab 2 — Timing: 6,884 ms → 0,057 ms</h3>
+    <table>
+      <tr><th>Query</th><th>Trước index</th><th>Sau index</th><th>Speedup</th></tr>
+      <tr><td>Point query (COUNT per customer)</td><td>6,884 ms</td><td>0,057 ms</td><td>~121x</td></tr>
+      <tr><td>SELECT * WHERE customer_id</td><td>6,324 ms</td><td>0,867 ms</td><td>~7x</td></tr>
+      <tr><td>JOIN 3 bảng + GROUP BY</td><td>225,850 ms</td><td>214,468 ms</td><td>~1,05x</td></tr>
+    </table>
+    <div class="math-block">$$\text{speedup} = \frac{t_{\text{trước index}}}{t_{\text{sau index}}}$$</div>
+    <p><strong>JOIN gần như không cải thiện</strong> — vì JOIN đã dùng <code>order_id</code> (PRIMARY KEY) làm khóa, index customer_id không giúp được gì ở đây. Bài học: index chỉ nhanh khi <em>câu query thực sự filter theo cột đó</em>.</p>
+
+    <h3>4.3. Lab 3 — Assertion gate: dữ liệu có "sạch" không?</h3>
+    <table>
+      <tr><th>Gate check</th><th>Giá trị</th></tr>
+      <tr><td>orders</td><td>76.000</td></tr>
+      <tr><td>order_items</td><td>190.967</td></tr>
+      <tr><td>customers</td><td>8.000</td></tr>
+      <tr><td>null_customer_id / null_qty</td><td>0 / 0</td></tr>
+      <tr><td>qty range</td><td>1 – 5</td></tr>
+      <tr><td>unit_price range</td><td>4,35 – 569,16</td></tr>
+      <tr><td>status values</td><td>CANCELLED, NEW, PAID, REFUNDED, SHIPPED</td></tr>
+      <tr><td>total_revenue</td><td>130.612.653,65</td></tr>
+      <tr><td>customers_for_80pct</td><td>4.128 / 8.000</td></tr>
+    </table>
+    <p>Assertion gate chạy <em>trước</em> khi train: nếu <code>null_customer_id &gt; 0</code> hoặc <code>qty_min &lt;= 0</code> thì dừng pipeline, không train. Đây là "cửa chặn" (gate) cuối cùng trước ML.</p>
+
+    <h3>4.4. Lab 4 — File size: cái giá của index</h3>
+    <pre class="code"><code class="language-text">file_before : 7.270.400 bytes  (1.775 pages)
+file_after  : 10.022.912 bytes  (2.447 pages)
+growth      : +37.86%</code></pre>
+    <div class="math-block">$$\text{growth} = \frac{\text{bytes}_{\text{after}} - \text{bytes}_{\text{before}}}{\text{bytes}_{\text{before}}} \times 100\% = 37{,}86\%$$</div>
+    <p>Index không miễn phí: mỗi index là một B-tree riêng phải cập nhật khi INSERT/UPDATE. Chỉ tạo index cho cột mà query <em>thực sự</em> filter.</p>
+  </section>
+
+  <section id="s5">
+    <h2>5. Engineering — Quy trình production</h2>
+    <p>Ba bước chuẩn áp dụng mọi khi chạm vào database mới: Check → Index → Đo. Không bỏ bước nào.</p>
+
+    <h3>5.1. Checklist pipeline an toàn</h3>
+    <ol>
+      <li><strong>Quality gate:</strong> Chạy 5 câu SQL check trước khi load vào warehouse / train.</li>
+      <li><strong>Enforcement:</strong> Bật <code>PRAGMA foreign_keys=ON</code> + CHECK/UNIQUE constraints — chặn lỗi ngay khi INSERT.</li>
+      <li><strong>EXPLAIN trước khi optimize:</strong> Đọc query plan, xác định SCAN vs SEARCH trước khi tạo index.</li>
+      <li><strong>Tạo index có mục đích:</strong> Chỉ index cột mà WHERE/JOIN thực sự dùng.</li>
+      <li><strong>Đo trước/sau:</strong> <code>time.perf_counter</code> 50 lần, so trung bình — không tin cảm tính.</li>
+      <li><strong>Nhìn file size:</strong> Index phình DB bao nhiêu %? Có chấp nhận được không?</li>
+    </ol>
+
+    <h3>5.2. Anti-patterns cần tránh</h3>
+    <ul>
+      <li><strong>Index bừa:</strong> Tạo index cho mọi cột → INSERT chậm, DB phình to, planner thậm chí chọn sai index.</li>
+      <li><strong>Quên CHECK constraint:</strong> Để <code>qty = -3</code> lọt vào DB rồi phát hiện muộn khi train → model học sai.</li>
+      <li><strong>Không đọc EXPLAIN:</strong> Tạo index rồi tưởng nhanh, thực ra query vẫn SCAN vì sai cột / sai thứ tự composite.</li>
+      <li><strong>Filter trong Python thay vì SQL:</strong> Load 190k rows rồi <code>df[df.qty &gt; 0]</code> — chậm hơn WHERE trong SQL nhiều lần.</li>
+    </ul>
+
+    <h3>5.3. Pattern: Check → Index → Measure</h3>
+    <pre class="code"><code class="language-python"># 1. Quality gate
+violations = run_5_checks(db_path)
+assert violations["orphan_orders"] == 0
+assert violations["duplicate"] &lt; threshold
+
+# 2. Read plan BEFORE
+plan_before = explain("SELECT ... WHERE customer_id = ?")
+
+# 3. Create index
+conn.execute("CREATE INDEX idx ON orders(customer_id)")
+
+# 4. Read plan AFTER + time it
+plan_after = explain("SELECT ... WHERE customer_id = ?")
+assert "SEARCH" in plan_after  # index da phat huy tac dung
+t = timeit("SELECT ...", reps=50)</code></pre>
+
+    <h3>5.4. Khi nào KHÔNG cần index?</h3>
+    <ul>
+      <li>Table nhỏ (&lt; vài nghìn dòng) — SCAN đã đủ nhanh.</li>
+      <li>Query luôn chọn toàn bộ bảng (không WHERE).</li>
+      <li>Cột có cực ít distinct values (ví dụ boolean) — index không phân biệt được nhiều.</li>
+      <li>Table ghi nhiều, đọc ít (write-heavy) — index làm INSERT/UPDATE chậm.</li>
+    </ul>
+  </section>
+
+  <section id="s6">
+    <h2>6. Kiểm tra hiểu biết</h2>
+    <p>Hoàn thành checklist khi chạy script — tiến độ lưu ngay trong trình duyệt của bạn. Rồi thử trả lời 9 câu Socratic bên dưới bằng lời, không chỉ nhớ cú pháp.</p>
+
+    <h3>6.1. Lesson progress (0/6)</h3>
+    <ol>
+      <li>Chạy <code>python3 build_lesson_data.py</code> — thấy JSON kết quả trong <code>outputs/</code></li>
+      <li>Đọc bảng quality checks — verify duplicate=947 trước inject, 948 sau inject</li>
+      <li>Chạy EXPLAIN QUERY PLAN trước/sau CREATE INDEX — thấy SCAN đổi thành SEARCH</li>
+      <li>Đo thời gian point-query 50 lần trước/sau index — thấy 6,884 ms → 0,057 ms</li>
+      <li>Giải thích vì sao JOIN 225 ms gần như không cải thiện sau khi tạo index</li>
+      <li>Tự viết 1 câu SQL check "giá trị âm" cho bảng mới và chạy nó</li>
+    </ol>
+
+    <h3>6.2. Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p>Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so hướng dẫn. Đây là cách một senior engineer học khi đọc tài liệu database.</p>
+
+    <p><strong>[Why] Vì sao phải kiểm tra chất lượng dữ liệu <em>trước</em> khi train model, thay vì train rồi mới phát hiện lỗi?</strong></p>
+    <blockquote>Model học pattern từ dữ liệu — nếu dữ liệu có <code>qty = -3</code> hay orphan FK, model sẽ học pattern <em>sai</em> mà <em>không báo lỗi</em>. Kết quả: RMSE/AUC trông có vẻ tốt trên data bẩn, nhưng sai khi deploy. Quality gate chặn lỗi <em>upstream</em> — rẻ hơn nhiều so với debug model downstream.</blockquote>
+
+    <p><strong>[What] 5 luật Completeness, Validity, Uniqueness, Consistency, Timeliness mỗi cái kiểm tra gì? Cho 1 ví dụ SQL cho mỗi luật.</strong></p>
+    <blockquote><strong>Completeness:</strong> <code>SELECT COUNT(*) WHERE col IS NULL</code> — trường bắt buộc bị thiếu. <strong>Validity:</strong> <code>WHERE status NOT IN (...)</code> — giá trị ngoài enum. <strong>Uniqueness:</strong> <code>GROUP BY pk HAVING COUNT(*) &gt; 1</code> — trùng PK. <strong>Consistency:</strong> <code>LEFT JOIN ... WHERE ref IS NULL</code> — FK mồ côi. <strong>Timeliness:</strong> <code>WHERE updated_at &lt; datetime('now', '-30 days')</code> — dữ liệu quá cũ.</blockquote>
+
+    <p><strong>[How] Làm sao dùng <code>EXPLAIN QUERY PLAN</code> để xác định index có thực sự giúp query?</strong></p>
+    <blockquote>Chạy <code>EXPLAIN QUERY PLAN &lt;query&gt;</code> trước khi tạo index → ghi lại plan (SCAN / SEARCH). Tạo index. Chạy lại EXPLAIN. Nếu dòng đầu đổi từ <code>SCAN table</code> sang <code>SEARCH table USING INDEX ...</code> thì index đã được planner chọn. Sau đó đo <code>time.perf_counter</code> 50 lần để confirm speedup thực tế — plan đúng chưa chắc nhanh (có thể do cache).</blockquote>
+
+    <p><strong>[What if] Nếu bạn tạo index nhưng EXPLAIN vẫn hiển thị SCAN — chuyện gì xảy ra?</strong></p>
+    <blockquote>Planner không chọn index vì: (1) query filter theo cột <em>không</em> nằm trong index; (2) index theo thứ tự sai (composite index <code>(a,b)</code> chỉ hữu ích khi WHERE có <code>a</code>, không chỉ <code>b</code>); (3) table quá nhỏ nên SCAN nhanh hơn (planner ước tính cost); (4) cột có function bọc quanh (<code>WHERE LOWER(name) = ...</code> không khớp index trên <code>name</code>). Fix: đọc lại câu query, check thứ tự cột trong index, hoặc tạo expression index.</blockquote>
+
+    <p><strong>[Trade-offs] Index giúp query nhanh hơn nhưng làm INSERT/UPDATE chậm hơn — khi nào chọn tạo, khi nào bỏ?</strong></p>
+    <blockquote><strong>Tạo index khi:</strong> query chạy thường xuyên (dashboard, API), table đọc nhiều ghi ít, latency yêu cầu thấp. <strong>Bỏ index khi:</strong> table write-heavy (log, event stream), query ít chạy, table nhỏ (&lt; 10k rows), cột có ít distinct values. Quy tắc ngón tay: nếu SELECT chiếm &gt; 80% operation thì index đáng giá; ngược lại cân nhắc lại.</blockquote>
+
+    <p><strong>[Failure] Điều gì xảy ra nếu quên <code>PRAGMA foreign_keys=ON</code> rồi INSERT dòng có FK mồ côi?</strong></p>
+    <blockquote>SQLite <em>không chặn</em> — dòng được insert bình thường vì FK enforcement tắt theo mặc định trong mỗi connection. Kết quả: orphan FK lọt vào DB, JOIN mất dòng lặng lẽ (INNER JOIN drop), LEFT JOIN trả NULL. Đây là lỗi <em>silent corruption</em> — không crash, chỉ sai dữ liệu. Fix: luôn <code>PRAGMA foreign_keys=ON</code> ở đầu mỗi connection, hoặc dùng <code>CREATE TABLE ... REFERENCES</code> + bật FK khi connect.</blockquote>
+
+    <p><strong>[Verification] Làm sao chứng minh "duplicate=947" không phải số bịa? Kiểm chứng chéo bằng cách nào?</strong></p>
+    <blockquote>Chạy câu SQL duplicate count trực tiếp trên file SQLite: <code>sqlite3 outputs/quality_seed42.sqlite "SELECT COALESCE(SUM(c-1),0) FROM (SELECT COUNT(*) c FROM order_items GROUP BY order_id, product_id HAVING c&gt;1)"</code> → phải ra 947. Hoặc tái chạy <code>build_lesson_data.py</code> với cùng seed → cùng kết quả (deterministic). Cross-check: <code>SELECT COUNT(*) FROM order_items</code> = 190.872, và <code>SELECT COUNT(DISTINCT order_id||'-'||product_id)</code> = 190.872 - 947 = 189.925.</blockquote>
+
+    <p><strong>[Connection] Chất lượng dữ liệu SQL liên quan thế nào đến bài trước 20_4 (pandas + SQLAlchemy), bài trước 20_5 (PostgreSQL trong Docker vs SQLite), và pipeline train ML?</strong></p>
+    <blockquote><strong>Bài trước 20_4:</strong> 20_4 dùng <code>assert</code> trong pandas để chặn sai lệch <em>sau khi</em> load vào DataFrame. <strong>Bài này 20_6:</strong> dùng SQL checks để chặn <em>trước khi</em> load — chặn sớm hơn, rẻ hơn. Trong pipeline ML: SQL quality gate → load pandas → pandas assert → train. Hai lớp defence bổ sung cho nhau: SQL chặn dirt ở source, pandas chặn transformation errors. Quên lớp nào cũng được nhưng cả hai thì an toàn gấp đôi. <strong>Bài trước 20_5:</strong> sau khi chọn SQLite hay PostgreSQL, áp dụng cùng quy trình Check → Index → Measure trên engine đã chọn — EXPLAIN/index đổi tên bảng nhưng logic đọc plan giữ nguyên.</blockquote>
+
+    <p><strong>[Application] Trong dự án ML của bạn (1 notebook, 1 SQLite file), bạn sẽ áp quy trình Check → Index → Measure thế nào?</strong></p>
+    <blockquote><strong>Check:</strong> Trước mỗi cell load data, chạy 3-5 câu <code>SELECT COUNT(*)</code> kiểm tra NULL/duplicate/range — đặt trong function <code>run_quality_gate()</code>. <strong>Index:</strong> Chỉ tạo index cho cột mà notebook query thường xuyên (ví dụ <code>CREATE INDEX IF NOT EXISTS idx ON orders(customer_id)</code> đầu notebook). <strong>Measure:</strong> Dùng <code>time.perf_counter</code> bọc query chính, in ra ms — so sánh trước/sau index, commit kết quả vào markdown cell. Deliverable: notebook có section "Data Quality Report" + "Index Impact" với số thật.</blockquote>
+  </section>
+
+  <section id="s7">
+    <h2>7. Mastery Checklist</h2>
+    <ul>
+      <li>Tôi giải thích được 5 luật data quality và viết được SQL check cho từng luật</li>
+      <li>Tôi đọc được EXPLAIN QUERY PLAN và phân biệt SCAN / SEARCH / TEMP B-TREE</li>
+      <li>Tôi đo được trước/sau index bằng time.perf_counter và giải thích speedup</li>
+      <li>Tôi giải thích được vì sao JOIN không cải thiện nhiều sau khi tạo index</li>
+      <li>Tôi biết khi nào KHÔNG nên tạo index (write-heavy, table nhỏ, cột low-cardinality)</li>
+      <li>Tôi xây được pipeline Check → Index → Measure hoàn chỉnh cho dataset mới</li>
+    </ul>
+  </section>
+
+  <section id="s8">
+    <h2>8. Mini Project</h2>
+    <p>Áp dụng quy trình cho database <code>sales.db</code> (bài 20.1):</p>
+    <ol>
+      <li>Viết 5 câu SQL quality check cho <code>orders</code> + <code>order_items</code></li>
+      <li>Chạy check trên data thật — đếm NULL / duplicate / orphan FK</li>
+      <li>Đọc EXPLAIN QUERY PLAN cho câu query chính của bạn</li>
+      <li>Tạo index phù hợp — verify plan đổi SCAN → SEARCH</li>
+      <li>Đo trước/sau bằng <code>time.perf_counter</code> 50 lần — ghi lại ms</li>
+      <li>So sánh file size trước/sau index — tính % growth</li>
+      <li>Viết brief report: plan, timing, size, recommendation (index hay không)</li>
+    </ol>
+    <blockquote><strong>Độ khó:</strong> ⭐⭐⭐ · <strong>Thời gian dự kiến:</strong> 30-45 phút · <strong>Deliverable:</strong> Python script + brief report (plan, time, size).</blockquote>
+  </section>
+
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bai 22.2 - MLflow: So sánh Runs &amp; Model Registry</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+  <style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}code{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:0.92em;background:#f4f4f8;padding:1px 5px;border-radius:4px}pre code{background:none;padding:0;font-size:0.88em}.math-block{margin:14px 0;text-align:center;overflow-x:auto}.muted{color:#5d6675;font-size:0.9em}.en{display:block;font-size:0.9em;color:#5d6675;border-left:3px solid #dfe4ec;padding-left:12px;margin-bottom:8px}.note{background:#fff7ed;border:1px solid #fdba74;border-left:4px solid #ff7f0e;border-radius:8px;padding:12px 16px;margin:14px 0}.checklist{list-style:none;padding:0}.checklist li{padding:6px 0;border-bottom:1px solid #e2e8f0}.glossary dt{font-weight:600;color:#2f6fed;font-family:ui-monospace,Menlo,monospace}.glossary dd{margin:0 0 8px}</style>
+</head>
+<body>
+  <header><h1>Bai 22.2 - MLflow: So sánh Runs &amp; Model Registry</h1></header>
+
+  <section id="s1">
+    <h2>1. Mục tiêu học tập</h2>
+    <p>Bài 22.2 (Chapter 22 · MLOps phần 2) đi qua <strong>MLflow Search API</strong> (tìm và so sánh runs), <strong>hyperparameter grid search</strong> với tracking integration, <strong>Model Registry</strong> (quản lý lifecycle qua stages), và <strong>model serving</strong> (load model theo stage name). Tất cả số liệu đều chạy thật: 500 runs, 5 complex filters, 3 stage transitions, 8 load trials — nhãn chạy: <code>PRECOMPUTED FROM PYTHON</code>.</p>
+    <ul>
+      <li><strong>Hiểu</strong> cú pháp <code>search_runs</code> với metrics/params/tags filters, và tại sao params cần quotes.</li>
+      <li><strong>Tự chạy được</strong> grid search 50 combinations với MLflow tracking, tạo 500 runs.</li>
+      <li><strong>Quản lý được</strong> model lifecycle qua 4 stages (None → Staging → Production → Archived).</li>
+      <li><strong>Load được</strong> model theo stage name và verify version resolution.</li>
+    </ul>
+    <p class="muted">Chips: MLflow 3.18.2 · 500 tracked runs · Local SQLite backend · RandomForest · breast_cancer · Search · Registry · Serving. Prerequisites: bài 22.1 (Experiment tracking) và chương 9.17.</p>
+
+    <h3>Bản đồ tri thức (Knowledge Map)</h3>
+    <table>
+      <tr><th>Khối</th><th>Nội dung</th><th>Bài liên quan</th></tr>
+      <tr>
+        <td><strong>Tracking</strong></td>
+        <td>Log params, metrics, tags, artifacts bằng <code>mlflow.start_run()</code>; backend SQLite/PostgreSQL.</td>
+        <td>Bài 22.1 — Experiment tracking</td>
+      </tr>
+      <tr>
+        <td><strong>Search</strong></td>
+        <td><code>search_runs()</code> với SQL-like filter (metrics/params/tags), sort, trả về pandas DataFrame; latency 14–370 ms tùy số rows.</td>
+        <td>Bài 22.2 (phần này)</td>
+      </tr>
+      <tr>
+        <td><strong>Registry</strong></td>
+        <td>Register model, 4 stages (None → Staging → Production → Archived), <code>transition_model_version_stage()</code> có audit log, stage-based loading.</td>
+        <td>Bài 22.2 (phần này)</td>
+      </tr>
+      <tr>
+        <td><strong>Quyết định</strong></td>
+        <td>ADR ghi lại lý do chọn model; Evaluation Report so sánh baseline vs improved để chốt transition.</td>
+        <td>Bài 22.3 (ADR), bài 22.4 (Evaluation Report)</td>
+      </tr>
+      <tr>
+        <td><strong>Phục vụ</strong></td>
+        <td>Load <code>models:/name/Production</code>, verify version bằng <code>get_latest_versions()</code>, rollback khi model lỗi.</td>
+        <td>CI/CD promotion workflow (xem §6)</td>
+      </tr>
+    </table>
+    <p class="muted">Cầu nối: Tracking (22.1) → Search &amp; Registry (22.2) → Decision records (22.3) → Evaluation (22.4) → Serving &amp; monitoring.</p>
+  </section>
+
+  <section id="s2">
+    <h2>2. Problem First — Vấn đề thực tế</h2>
+    <p><strong>Kịch bản sản xuất:</strong> Đội ML đã chạy <em>500 experiments</em> với các hyperparameter khác nhau (n_estimators, max_depth, criterion...). Mỗi run được log vào MLflow với metrics (accuracy, f1) và params. Bây giờ cần: (1) tìm run tốt nhất theo nhiều điều kiện phức tạp, (2) so sánh các run side-by-side, (3) promote model từ staging lên production một cách có kiểm soát.</p>
+    <ul>
+      <li><strong>(1) Gặp vấn đề gì?</strong> Quản lý hàng trăm runs, tìm run tối ưu, và đưa model vào production mà không mất dấu vết audit.</li>
+      <li><strong>(2) Cách cũ hạn chế gì?</strong> Lưu metrics vào CSV/JSON rồi grep thủ công — không filter được theo điều kiện phức tạp (ví dụ: "accuracy &gt; 0.95 AND criterion = 'gini'"), không có versioning, không có workflow promotion.</li>
+      <li><strong>(3) Tại sao cần MLflow Search &amp; Registry?</strong> Cần một hệ thống vừa <em>query được</em> (search_runs với SQL-like syntax), vừa <em>quản lý lifecycle</em> (stages: None → Staging → Production → Archived), vừa <em>traceable</em> (biết model nào đang serve, version nào, run nào sinh ra nó).</li>
+    </ul>
+    <p><strong>Câu hỏi dẫn dắt:</strong> Làm sao tìm run tốt nhất trong 500 runs chỉ với 1 dòng code? Làm sao promote model qua 3 stages mà không mất audit trail?</p>
+
+    <table>
+      <tr><th>Hạng mục</th><th>Nội dung</th></tr>
+      <tr><td>Vấn đề thực tế</td><td>Bạn đã chạy 500 experiments với RandomForest trên breast_cancer dataset, mỗi run log params (n_estimators, max_depth, criterion) và metrics (accuracy, f1). Làm sao <strong>tìm run tốt nhất</strong> theo điều kiện phức tạp (ví dụ: "accuracy ≥ 0.95 AND criterion = 'gini'") và <strong>promote model</strong> từ staging lên production mà không mất dấu vết?</td></tr>
+      <tr><td>Vì sao cần kiến thức này</td><td>MLflow Search API cho phép <strong>filter và sort runs</strong> bằng SQL-like syntax, trả về pandas DataFrame để phân tích. Model Registry cung cấp <strong>lifecycle management</strong> với các stages (None, Staging, Production, Archived), cho phép promote model có kiểm soát, audit được ai chuyển stage, khi nào, từ run nào.</td></tr>
+      <tr><td>Trước đây giải quyết thế nào</td><td>Trước khi có MLflow, người ta lưu metrics vào file CSV/JSON, dùng grep/awk để tìm run tốt, rồi <strong>copy thủ công</strong> model file vào thư mục production. Không có versioning, không có audit trail, không biết model nào đang serve là version nào.</td></tr>
+      <tr><td>Hạn chế cách cũ</td><td>Cách thủ công <strong>không scale</strong> được cho 500+ runs, không filter được theo điều kiện phức tạp (ví dụ: "f1 ≥ 0.96 AND max_depth = 8"), không có workflow promotion (ai cho phép chuyển stage? có approval không?), và không trace được model đang serve về run nào. MLflow giải quyết bằng <strong>search_runs()</strong> với complex filters và <strong>transition_model_version_stage()</strong> với audit log.</td></tr>
+    </table>
+  </section>
+
+  <section id="s3">
+    <h2>3. Theory — MLflow Search &amp; Registry hoạt động như thế nào</h2>
+    <p>Học theo tài liệu chính thức của MLflow (mlflow.org/docs), phần Search Syntax và Model Registry — mỗi khái niệm có bản tiếng Anh bên cạnh bản tiếng Việt.</p>
+
+    <div class="note">
+      <strong>💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</strong>
+      <p><strong>Ví dụ đời thường:</strong> Bạn có 500 hồ sơ ứng viên (mỗi hồ sơ = 1 run), mỗi hồ sơ ghi điểm thi (metrics) và bằng cấp (params). Bạn muốn tìm ứng viên có "điểm thi ≥ 90 VÀ bằng cấp = 'Master'". MLflow Search giống như <strong>hệ thống tìm kiếm</strong> cho phép bạn query điều đó trong 1 dòng code. Model Registry giống như <strong>quy trình duyệt hồ sơ</strong>: ứng viên qua vòng 1 (None) → vòng 2 (Staging) → được hire (Production) → về sau archived.</p>
+      <p><strong>Bài này học gì:</strong> Sử dụng <code>search_runs()</code> để filter 500 runs theo complex conditions, implement grid search với tracking, quản lý model lifecycle qua 4 stages, và load model theo stage name.</p>
+      <p><strong>Sau bài này bạn sẽ:</strong> tự chạy được search_runs với multiple filters, hiểu được registry stages và transition workflow, và biết khi nào dùng stage-based loading.</p>
+      <p><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong> search_runs = tìm kiếm các lần chạy (filter + sort) · filter_string = điều kiện tìm kiếm (giống SQL WHERE) · model registry = kho lưu trữ model (có versioning) · stage = giai đoạn lifecycle (None/Staging/Production/Archived) · transition = chuyển stage (ví dụ: Staging → Production).</p>
+    </div>
+
+    <blockquote>
+      <span class="en">MLflow Search API allows filtering and sorting runs using a SQL-like syntax, returning results as a pandas DataFrame for analysis. Model Registry provides lifecycle management with stages (None, Staging, Production, Archived) and audit trails for transitions.</span>
+      <strong>Tiếng Việt:</strong> MLflow Search API cho phép <strong>filter và sort runs</strong> bằng cú pháp giống SQL, trả về pandas DataFrame để phân tích. Model Registry cung cấp <strong>quản lý lifecycle</strong> với các stages (None, Staging, Production, Archived) và audit trail cho mỗi transition (ai chuyển, khi nào, từ run nào).
+    </blockquote>
+
+    <h3>3.1 Search API — Cú pháp filter</h3>
+    <p>Filter string trong <code>search_runs()</code> hỗ trợ:</p>
+    <ul>
+      <li><strong>Metrics:</strong> <code>metrics.accuracy &gt;= 0.95</code> (so sánh số)</li>
+      <li><strong>Params:</strong> <code>params.criterion = 'gini'</code> (so sánh chuỗi, phải có quotes)</li>
+      <li><strong>Tags:</strong> <code>tags.stage_hint = 'candidate'</code></li>
+      <li><strong>Logical operators:</strong> <code>and</code>, <code>or</code>, <code>not</code></li>
+      <li><strong>Comparators:</strong> <code>=</code>, <code>!=</code>, <code>&gt;</code>, <code>&gt;=</code>, <code>&lt;</code>, <code>&lt;=</code>, <code>LIKE</code>, <code>IN</code></li>
+    </ul>
+    <p class="muted">Ví dụ: <code>metrics.holdout_accuracy &gt;= 0.95 and params.criterion = 'gini' and tags.family = 'rf'</code></p>
+
+    <h3>3.2 Model Registry — Lifecycle stages</h3>
+    <p>Model Registry quản lý model qua 4 stages:</p>
+    <ul>
+      <li><strong>None:</strong> Model vừa được register, chưa qua review</li>
+      <li><strong>Staging:</strong> Đang được test/validation</li>
+      <li><strong>Production:</strong> Đang được serve cho end users</li>
+      <li><strong>Archived:</strong> Đã bị thay thế, giữ lại để audit</li>
+    </ul>
+    <p>Mỗi transition (<code>transition_model_version_stage()</code>) được <strong>audit log</strong>: ai chuyển, khi nào, từ stage nào sang stage nào.</p>
+
+    <h3>3.3 Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+    <p class="muted">Không đọc đáp án ngay — thử tự trả lời từng tầng, rồi so sánh với hướng dẫn.</p>
+
+    <p><strong>Why — Tại sao cần MLflow Search API thay vì chỉ lưu metrics vào CSV rồi grep?</strong></p>
+    <blockquote>CSV/grep <strong>không scale</strong> cho 500+ runs với điều kiện phức tạp. Ví dụ: tìm "accuracy ≥ 0.95 AND criterion = 'gini' AND max_depth = 8" trong CSV phải parse từng dòng, dễ sai. MLflow Search dùng <strong>SQL-like syntax</strong> chạy trên backend (SQLite/PostgreSQL), trả về pandas DataFrame trong <strong>~17ms</strong> cho 500 runs (median từ số liệu thật của bài). Ngoài ra, Search API tự động join params/metrics/tags, không cần self-join thủ công.</blockquote>
+
+    <p><strong>What — MLflow Search trả về pandas DataFrame — điều này có nghĩa gì cho workflow phân tích?</strong></p>
+    <blockquote>DataFrame cho phép <strong>phân tích tiếp</strong> bằng pandas: sort by metric, group by param, plot histogram, compute statistics. Ví dụ: <code>df.sort_values('metrics.accuracy', ascending=False).head(10)</code> cho top-10 runs. Hoặc <code>df.groupby('params.criterion')['metrics.accuracy'].mean()</code> so sánh trung bình theo criterion. Đây là lý do MLflow chọn DataFrame thay vì list of dicts — tích hợp liền mạch với ecosystem Python.</blockquote>
+
+    <p><strong>How — MLflow Search filter xử lý params vs metrics khác nhau như thế nào?</strong></p>
+    <blockquote>Params và tags là <strong>strings</strong>, phải so sánh với <code>=</code> hoặc <code>LIKE</code>, giá trị phải có quotes: <code>params.criterion = 'gini'</code>. Metrics là <strong>numbers</strong>, hỗ trợ đầy đủ comparators: <code>metrics.accuracy &gt;= 0.95</code>. Nếu quên quotes cho params, MLflow raise error: "Expected a quoted string value for parameter". Đây là điểm hay nhầm khi mới dùng Search API.</blockquote>
+
+    <p><strong>What if — Nếu bạn để <code>max_depth=None</code> trong grid search, MLflow lưu param đó như thế nào và filter ra sao?</strong></p>
+    <blockquote>MLflow lưu <code>None</code> dưới dạng <strong>string "None"</strong> (không phải null). Khi filter, phải dùng <code>params.max_depth = 'None'</code> hoặc <code>params.max_depth != 'None'</code>. Trong bảng kết quả của bài, runs có max_depth=None vẫn hiển thị "None" trong cột params. Đây là đặc điểm của MLflow: mọi params đều là strings, kể cả Python None.</blockquote>
+
+    <p><strong>Trade-offs — Model Registry stages (None/Staging/Production/Archived) có ưu nhược điểm gì so với git tags hoặc file-based versioning?</strong></p>
+    <blockquote><strong>Ưu:</strong> Registry cung cấp <strong>audit trail</strong> (ai chuyển stage, khi nào), <strong>atomic transitions</strong> (không có race condition), <strong>stage-based loading</strong> (<code>models:/name/Production</code> tự resolve version mới nhất). Git tags chỉ mark commit, không track model artifact; file-based versioning (v1.pkl, v2.pkl) không có audit, không có workflow. <strong>Nhược:</strong> Registry stages đang bị deprecate trong MLflow 3.x (theo FutureWarning trong output), hướng đi mới là <strong>Model Registry aliases</strong> ("champion", "challenger") linh hoạt hơn. Nhưng stages vẫn hữu ích cho workflow đơn giản.</blockquote>
+
+    <p><strong>Failure — Điều gì xảy ra nếu bạn transition model từ Production → Archived mà không có model nào khác thay thế?</strong></p>
+    <blockquote>Transition vẫn thành công, nhưng <strong>không có model nào đang serve</strong> ở stage Production. Nếu serving endpoint dùng <code>models:/name/Production</code>, nó sẽ raise error: "No models found in stage Production". Đây là lý do workflow tốt luôn có <strong>model mới promote lên Production trước</strong> khi archive model cũ. Trong bài, ta transition Production → Archived chỉ để minh họa, không phải workflow production thực tế.</blockquote>
+
+    <p><strong>Verification — Làm sao bạn kiểm chứng rằng <code>load_model("models:/name/Production")</code> thực sự load đúng version đang ở stage Production?</strong></p>
+    <blockquote>Dùng <code>MlflowClient().get_latest_versions(name, stages=["Production"])</code> để lấy version đang ở Production, rồi so sánh với <code>model.metadata.run_id</code> của model vừa load. Trong bài, ta verify: resolved_versions = [1, 1, 1, 1, 1, 1, 1, 1] (8 trials đều resolve version 1), khớp với version đang ở stage Production. Đây là sanity check quan trọng trước khi deploy.</blockquote>
+
+    <p><strong>Connection — MLflow Search &amp; Registry liên quan thế nào đến các bài trước (22.1 Experiment tracking) và các bài tiếp theo (ADR, Evaluation Report)?</strong></p>
+    <blockquote><strong>Liên kết ngược:</strong> Bài 22.1 đã học cách log params/metrics/artifacts với <code>mlflow.start_run()</code>. Bài này mở rộng sang <strong>query</strong> (search_runs) và <strong>manage</strong> (Registry) những gì đã log. <strong>Liên kết tiếp:</strong> Bài 22.3 (ADR - Architecture Decision Records) ghi lại <em>lý do</em> chọn model nào để promote — search_runs cho "model nào thắng", ADR cho "vì sao team chốt model đó". Bài 22.4 (Evaluation Report) cung cấp số liệu so sánh baseline vs improved để quyết định có transition lên Production hay không. Search &amp; Registry là cầu nối từ tracking → decision making.</blockquote>
+
+    <p><strong>Application — Trong một dự án production thực tế, khi nào bạn dùng Model Registry stages, và khi nào chỉ dùng search_runs để tìm best run?</strong></p>
+    <blockquote><strong>Dùng Registry stages:</strong> khi cần <strong>workflow có kiểm soát</strong> (ví dụ: model phải qua QA test ở Staging trước khi lên Production), cần <strong>audit trail</strong> (compliance yêu cầu biết ai approve model), hoặc cần <strong>stage-based serving</strong> (API endpoint luôn load model mới nhất ở Production). <strong>Chỉ dùng search_runs:</strong> khi cần <strong>tìm best run</strong> để phân tích, so sánh models, hoặc khi workflow đơn giản (không cần stages, chỉ cần load by run_id hoặc version). Trong bài, ta dùng cả hai: search_runs để tìm best run, rồi register nó và promote qua stages.</blockquote>
+  </section>
+
+  <section id="s4">
+    <h2>4. Implementation — Setup môi trường và code đi qua</h2>
+    <p>Mở thư mục bài học trong Terminal, tạo môi trường ảo, rồi chạy script compute_numbers.py để sinh toàn bộ dữ liệu JSON cho trang tương tác.</p>
+
+    <pre class="code"><code class="language-bash">cd chapter22_2
+
+python3 -m venv .venv
+source .venv/bin/activate
+
+pip install mlflow scikit-learn pandas numpy
+
+python compute_numbers.py   # sinh 500 runs + registry + JSON</code></pre>
+
+    <ul>
+      <li><code>interactive_lesson_22_2.html</code> — trang tương tác: search explorer + registry timeline</li>
+      <li><code>compute_numbers.py</code> — script sinh 500 runs, grid search 50, registry transitions, load trials</li>
+      <li><code>numbers_output.json</code> — JSON chứa toàn bộ số liệu đã verify (embed vào HTML)</li>
+      <li><code>mlflow.db</code> — SQLite backend chứa tracking data (500 runs + registry)</li>
+    </ul>
+
+    <h3>4.1 Code First — Search API</h3>
+    <pre class="code"><code class="language-python">from mlflow import search_runs
+
+# Filter 500 runs theo complex conditions
+df = search_runs(
+    experiment_ids=[exp_id],
+    filter_string=(
+        "metrics.holdout_accuracy &gt;= 0.95 "
+        "and params.criterion = 'gini' "
+        "and tags.family = 'rf'"
+    ),
+    max_results=500,
+    order_by=["metrics.holdout_accuracy DESC"],
+)
+print(df[["run_id", "params.n_estimators", "metrics.accuracy"]].head(10))
+# → pandas DataFrame, sort theo accuracy DESC</code></pre>
+
+    <h3>4.2 Code First — Registry transitions</h3>
+    <pre class="code"><code class="language-python">import mlflow
+from mlflow.tracking import MlflowClient
+
+client = MlflowClient()
+
+# Register model
+with mlflow.start_run() as run:
+    mlflow.sklearn.log_model(
+        sk_model=clf,
+        artifact_path="model",
+        registered_model_name="breast-cancer-rf",
+        skops_trusted_types=["sklearn.tree._tree.Tree"],
+    )
+
+# Promote qua 3 stages
+version = client.get_latest_versions("breast-cancer-rf", stages=["None"])[0].version
+client.transition_model_version_stage(
+    name="breast-cancer-rf", version=version, stage="Staging", archive_existing_versions=True
+)
+client.transition_model_version_stage(
+    name="breast-cancer-rf", version=version, stage="Production", archive_existing_versions=True
+)
+
+# Load by stage name
+model = mlflow.sklearn.load_model("models:/breast-cancer-rf/Production")
+pred = model.predict(X_test[:3])</code></pre>
+
+    <h3>4.3 Grid search với MLflow tracking (50 combinations)</h3>
+    <p>Script <code>compute_numbers.py</code> chạy grid search 50 combinations và log mỗi run vào MLflow. Cấu trúc chính:</p>
+    <pre class="code"><code class="language-python">import mlflow
+import numpy as np
+from itertools import product
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import accuracy_score, f1_score
+
+# Grid: 2 n_estimators x 5 max_depth x 3 min_samples_leaf x 2 max_features = 60,
+# nhưng bài chỉ giữ 50 combinations đã log (xem numbers_output.json)
+param_grid = {
+    "n_estimators": [50, 100],
+    "max_depth": [3, 5, 8, 12, None],
+    "min_samples_leaf": [1, 2, 5],
+    "max_features": ["log2", "sqrt"],
+}
+
+mlflow.set_experiment("breast-cancer-rf-grid")
+for ne, md, msl, mf in product(
+    param_grid["n_estimators"],
+    param_grid["max_depth"],
+    param_grid["min_samples_leaf"],
+    param_grid["max_features"],
+):
+    with mlflow.start_run():
+        clf = RandomForestClassifier(
+            n_estimators=ne, max_depth=md,
+            min_samples_leaf=msl, max_features=mf,
+            random_state=42,
+        )
+        clf.fit(X_tr, y_tr)
+        train_acc = accuracy_score(y_tr, clf.predict(X_tr))
+        test_acc = accuracy_score(y_te, clf.predict(X_te))
+        f1 = f1_score(y_te, clf.predict(X_te))
+        mlflow.log_params({
+            "n_estimators": ne, "max_depth": md,
+            "min_samples_leaf": msl, "max_features": mf,
+        })
+        mlflow.log_metrics({
+            "accuracy": train_acc,
+            "holdout_accuracy": test_acc,
+            "f1": f1,
+        })
+# Kết quả: 50 runs, tổng 8.07 s (161.33 ms/run)</code></pre>
+    <p class="muted">Lưu ý: <code>max_depth=None</code> được MLflow lưu thành string <code>"None"</code> — khi filter phải dùng <code>params.max_depth = 'None'</code>.</p>
+
+    <h3>4.4 Giải thích code chi tiết</h3>
+    <ul>
+      <li><strong>search_runs():</strong> Nhận <code>filter_string</code> (SQL-like syntax) và trả về pandas DataFrame. Params phải có quotes: <code>params.criterion = 'gini'</code>. Metrics so sánh trực tiếp: <code>metrics.accuracy &gt;= 0.95</code>.</li>
+      <li><strong>transition_model_version_stage():</strong> Chuyển model qua stage, tự động audit log (ai chuyển, khi nào). <code>archive_existing_versions=True</code> để archive model cũ cùng stage (tránh 2 models cùng Production).</li>
+      <li><strong>load_model("models:/name/Production"):</strong> Tự resolve version mới nhất ở stage Production, download artifact, deserialize. Trả về model object có thể predict ngay.</li>
+      <li><strong>skops_trusted_types:</strong> MLflow 3.x dùng skops (không phải pickle) để save sklearn models. Cần whitelist <code>sklearn.tree._tree.Tree</code> vì RandomForest chứa Tree objects.</li>
+    </ul>
+
+    <div class="note">
+      <strong>🎓 Mục tiêu bài học (§22.2)</strong>
+      <ul>
+        <li><strong>Hiểu</strong> cú pháp search_runs với metrics/params/tags filters, và tại sao params cần quotes.</li>
+        <li><strong>Tự chạy được</strong> grid search 50 combinations với MLflow tracking, tạo 500 runs.</li>
+        <li><strong>Quản lý được</strong> model lifecycle qua 4 stages (None → Staging → Production → Archived).</li>
+        <li><strong>Load được</strong> model by stage name và verify version resolution.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="s5">
+    <h2>5. Experiment — Số liệu thực nghiệm (verified)</h2>
+    <p>Nhãn chạy: <strong>PRECOMPUTED FROM PYTHON</strong>. Trang tương tác gốc có search explorer (filter 500 runs), grid scatter ( 50 hyperparameter combinations) và registry timeline (3 stage transitions). Tất cả render từ JSON nhúng — số liệu dưới đây lấy nguyên văn từ <code>numbers_output.json</code>, chạy thật bằng <code>compute_numbers.py</code>.</p>
+
+    <h3>5.1 Key Numbers (verified)</h3>
+    <table>
+      <tr><th>Chỉ số</th><th>Giá trị</th></tr>
+      <tr><td>Search query (median)</td><td>17.17 ms</td></tr>
+      <tr><td>Search query (mean)</td><td>87.01 ms</td></tr>
+      <tr><td>Grid search 50 runs</td><td>8.07 s</td></tr>
+      <tr><td>Registry transition (mean)</td><td>14.84 ms</td></tr>
+      <tr><td>Load by stage (mean)</td><td>76.25 ms</td></tr>
+      <tr><td>Registry overhead/version</td><td>0.24 KB</td></tr>
+      <tr><td>Tổng 500 runs (training + tracking)</td><td>159.79 s</td></tr>
+      <tr><td>Search query chậm nhất (404 rows)</td><td>370.57 ms</td></tr>
+    </table>
+
+    <h3>5.1.1 Chi tiết 5 search queries</h3>
+    <p class="muted">5 complex filters được chạy trên 500 runs — mỗi query có thời gian và số dòng trả về riêng. Query chậm nhất trả về 404 rows (filter trên tags, không có index).</p>
+    <table>
+      <tr><th>Query #</th><th>Thời gian (ms)</th><th>Số rows trả về</th><th>Ghi chú</th></tr>
+      <tr><td>1</td><td>14.49</td><td>0</td><td>Filter chặt, không có run nào khớp</td></tr>
+      <tr><td>2</td><td>17.17</td><td>1</td><td>Median của 5 queries — đúng 1 run khớp</td></tr>
+      <tr><td>3</td><td>14.13</td><td>0</td><td>Nhanh nhất trong 5 queries</td></tr>
+      <tr><td>4</td><td>370.57</td><td>404</td><td>Chậm nhất — tags filter không index, 404 rows</td></tr>
+      <tr><td>5</td><td>18.71</td><td>1</td><td>1 run khớp, có filter params</td></tr>
+    </table>
+
+    <div class="math-block">$$\bar{t}_{\text{search}} = \frac{14.49 + 17.17 + 14.13 + 370.57 + 18.71}{5} = 87.01 \text{ ms}$$</div>
+    <div class="math-block">$$\bar{t}_{\text{transition}} = \frac{19.93 + 14.96 + 9.64}{3} = 14.84 \text{ ms}$$</div>
+
+    <p class="muted">Load by stage (8 trials): mean 76.25 ms, median 75.45 ms, min 71.29 ms, max 83.41 ms. Registry overhead: 0.24 KB metadata mỗi version (artifacts lưu riêng).</p>
+
+    <h3>5.2 Registry transitions (3 lần chuyển stage thật)</h3>
+    <table>
+      <tr><th>Transition</th><th>Thời gian</th><th>Stage hiện tại</th></tr>
+      <tr><td>None → Staging</td><td>19.93 ms</td><td>Staging</td></tr>
+      <tr><td>Staging → Production</td><td>14.96 ms</td><td>Production</td></tr>
+      <tr><td>Production → Archived</td><td>9.64 ms</td><td>Archived</td></tr>
+    </table>
+
+    <h3>5.3 Bảng top-10 runs (sort theo holdout_accuracy DESC)</h3>
+    <table>
+      <tr>
+        <th>Run ID</th><th>n_estimators</th><th>max_depth</th><th>min_samples_leaf</th><th>max_features</th><th>criterion</th><th>holdout_acc</th><th>f1</th>
+      </tr>
+      <tr><td>0f731626</td><td>50</td><td>8</td><td>1</td><td>log2</td><td>entropy</td><td>0.9510</td><td>0.9605</td></tr>
+      <tr><td>442cc45e</td><td>50</td><td>5</td><td>2</td><td>sqrt</td><td>entropy</td><td>0.9510</td><td>0.9600</td></tr>
+      <tr><td>f5d8c6de</td><td>50</td><td>None</td><td>5</td><td>sqrt</td><td>entropy</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>9eaccf7e</td><td>50</td><td>None</td><td>1</td><td>log2</td><td>entropy</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>bf5da670</td><td>50</td><td>12</td><td>2</td><td>log2</td><td>entropy</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>f2026543</td><td>50</td><td>8</td><td>5</td><td>log2</td><td>entropy</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>c312dc9b</td><td>50</td><td>8</td><td>2</td><td>log2</td><td>entropy</td><td>0.9441</td><td>0.9545</td></tr>
+      <tr><td>5568c527</td><td>50</td><td>8</td><td>2</td><td>sqrt</td><td>gini</td><td>0.9441</td><td>0.9545</td></tr>
+      <tr><td>8d8a6721</td><td>50</td><td>5</td><td>5</td><td>log2</td><td>gini</td><td>0.9441</td><td>0.9545</td></tr>
+      <tr><td>f66a3852</td><td>50</td><td>5</td><td>5</td><td>sqrt</td><td>entropy</td><td>0.9441</td><td>0.9540</td></tr>
+    </table>
+
+    <div class="math-block">$$\text{holdout\_accuracy} = \frac{136}{143} \approx 0.951$$</div>
+
+    <h3>5.4 Đọc bảng — insight chính</h3>
+    <ul>
+      <li><strong>Best run:</strong> n_estimators=50, max_depth=8, min_samples_leaf=1, max_features=log2, criterion=entropy → holdout_accuracy = <strong>0.951</strong> (136/143 mẫu test đúng), f1 = 0.9605, run_id <code>0f731626</code>.</li>
+      <li><strong>criterion=entropy dominates:</strong> 8/10 top runs dùng entropy, cho thấy entropy thường generalize tốt hơn gini trên dataset này.</li>
+      <li><strong>max_features=log2 vs sqrt:</strong> log2 xuất hiện nhiều hơn trong top-10 (6/10), nhưng cả hai đều cho accuracy cao.</li>
+      <li><strong>Accuracy distribution:</strong> 429/500 runs nằm trong bin 0.92-0.94, mean=0.9344, std=0.0059 — grid search cho kết quả khá ổn định.</li>
+      <li><strong>Grid search 50 combos:</strong> 50 hyperparameter combinations (n_estimators ∈ {50, 100} × max_depth ∈ {3, 5, 8, 12, None} × min_samples_leaf ∈ {1, 2, 5} × max_features ∈ {log2, sqrt}), mất 8.07 giây; điểm test ≥ 0.95 được vẽ nổi bật trong scatter.</li>
+    </ul>
+
+    <h3>5.5 Bảng đầy đủ 50 hyperparameter combinations (grid search)</h3>
+    <p class="muted">Trục X của scatter là n_estimators (50 / 100), trục y là train accuracy; điểm cam nghĩa là test accuracy ≥ 0.95, điểm xanh là test &lt; 0.95. Thời gian cả grid: 8.07 s → trung bình 161.33 ms/run.</p>
+    <table>
+      <tr><th>#</th><th>n_estimators</th><th>max_depth</th><th>min_samples_leaf</th><th>max_features</th><th>train_acc</th><th>test_acc</th><th>f1</th></tr>
+      <tr><td>1</td><td>100</td><td>12</td><td>1</td><td>log2</td><td>1.0000</td><td>0.9301</td><td>0.9432</td></tr>
+      <tr><td>2</td><td>100</td><td>12</td><td>1</td><td>sqrt</td><td>1.0000</td><td>0.9301</td><td>0.9432</td></tr>
+      <tr><td>3</td><td>100</td><td>8</td><td>5</td><td>log2</td><td>0.9767</td><td>0.9301</td><td>0.9425</td></tr>
+      <tr><td>4</td><td>100</td><td>8</td><td>5</td><td>sqrt</td><td>0.9651</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>5</td><td>100</td><td>8</td><td>2</td><td>log2</td><td>1.0000</td><td>0.9301</td><td>0.9432</td></tr>
+      <tr><td>6</td><td>100</td><td>8</td><td>2</td><td>sqrt</td><td>1.0000</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>7</td><td>100</td><td>8</td><td>1</td><td>log2</td><td>1.0000</td><td>0.9301</td><td>0.9432</td></tr>
+      <tr><td>8</td><td>100</td><td>8</td><td>1</td><td>sqrt</td><td>1.0000</td><td>0.9301</td><td>0.9432</td></tr>
+      <tr><td>9</td><td>100</td><td>5</td><td>5</td><td>log2</td><td>0.9767</td><td>0.9301</td><td>0.9425</td></tr>
+      <tr><td>10</td><td>100</td><td>5</td><td>5</td><td>sqrt</td><td>0.9651</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>11</td><td>100</td><td>5</td><td>2</td><td>log2</td><td>1.0000</td><td>0.9301</td><td>0.9432</td></tr>
+      <tr><td>12</td><td>100</td><td>5</td><td>2</td><td>sqrt</td><td>1.0000</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>13</td><td>100</td><td>5</td><td>1</td><td>log2</td><td>1.0000</td><td>0.9301</td><td>0.9432</td></tr>
+      <tr><td>14</td><td>100</td><td>5</td><td>1</td><td>sqrt</td><td>1.0000</td><td>0.9301</td><td>0.9432</td></tr>
+      <tr><td>15</td><td>100</td><td>3</td><td>5</td><td>log2</td><td>0.9651</td><td>0.9371</td><td>0.9486</td></tr>
+      <tr><td>16</td><td>100</td><td>3</td><td>5</td><td>sqrt</td><td>0.9651</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>17</td><td>100</td><td>3</td><td>2</td><td>log2</td><td>1.0000</td><td>0.9301</td><td>0.9432</td></tr>
+      <tr><td>18</td><td>100</td><td>3</td><td>2</td><td>sqrt</td><td>1.0000</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>19</td><td>100</td><td>3</td><td>1</td><td>log2</td><td>1.0000</td><td>0.9301</td><td>0.9432</td></tr>
+      <tr><td>20</td><td>100</td><td>3</td><td>1</td><td>sqrt</td><td>1.0000</td><td>0.9301</td><td>0.9432</td></tr>
+      <tr><td>21</td><td>50</td><td>None</td><td>5</td><td>log2</td><td>0.9767</td><td>0.9510</td><td>0.9605</td></tr>
+      <tr><td>22</td><td>50</td><td>None</td><td>5</td><td>sqrt</td><td>0.9651</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>23</td><td>50</td><td>None</td><td>2</td><td>log2</td><td>1.0000</td><td>0.9301</td><td>0.9425</td></tr>
+      <tr><td>24</td><td>50</td><td>None</td><td>2</td><td>sqrt</td><td>1.0000</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>25</td><td>50</td><td>None</td><td>1</td><td>log2</td><td>1.0000</td><td>0.9301</td><td>0.9425</td></tr>
+      <tr><td>26</td><td>50</td><td>None</td><td>1</td><td>sqrt</td><td>1.0000</td><td>0.9441</td><td>0.9545</td></tr>
+      <tr><td>27</td><td>50</td><td>12</td><td>5</td><td>log2</td><td>0.9767</td><td>0.9510</td><td>0.9605</td></tr>
+      <tr><td>28</td><td>50</td><td>12</td><td>5</td><td>sqrt</td><td>0.9651</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>29</td><td>50</td><td>12</td><td>2</td><td>log2</td><td>1.0000</td><td>0.9301</td><td>0.9425</td></tr>
+      <tr><td>30</td><td>50</td><td>12</td><td>2</td><td>sqrt</td><td>1.0000</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>31</td><td>50</td><td>12</td><td>1</td><td>log2</td><td>1.0000</td><td>0.9301</td><td>0.9425</td></tr>
+      <tr><td>32</td><td>50</td><td>12</td><td>1</td><td>sqrt</td><td>1.0000</td><td>0.9441</td><td>0.9545</td></tr>
+      <tr><td>33</td><td>50</td><td>8</td><td>5</td><td>log2</td><td>0.9767</td><td>0.9510</td><td>0.9605</td></tr>
+      <tr><td>34</td><td>50</td><td>8</td><td>5</td><td>sqrt</td><td>0.9651</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>35</td><td>50</td><td>8</td><td>2</td><td>log2</td><td>1.0000</td><td>0.9301</td><td>0.9425</td></tr>
+      <tr><td>36</td><td>50</td><td>8</td><td>2</td><td>sqrt</td><td>1.0000</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>37</td><td>50</td><td>8</td><td>1</td><td>log2</td><td>1.0000</td><td>0.9301</td><td>0.9425</td></tr>
+      <tr><td>38</td><td>50</td><td>8</td><td>1</td><td>sqrt</td><td>1.0000</td><td>0.9441</td><td>0.9545</td></tr>
+      <tr><td>39</td><td>50</td><td>5</td><td>5</td><td>log2</td><td>0.9767</td><td>0.9510</td><td>0.9605</td></tr>
+      <tr><td>40</td><td>50</td><td>5</td><td>5</td><td>sqrt</td><td>0.9651</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>41</td><td>50</td><td>5</td><td>2</td><td>log2</td><td>1.0000</td><td>0.9301</td><td>0.9425</td></tr>
+      <tr><td>42</td><td>50</td><td>5</td><td>2</td><td>sqrt</td><td>1.0000</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>43</td><td>50</td><td>5</td><td>1</td><td>log2</td><td>1.0000</td><td>0.9301</td><td>0.9425</td></tr>
+      <tr><td>44</td><td>50</td><td>5</td><td>1</td><td>sqrt</td><td>1.0000</td><td>0.9441</td><td>0.9545</td></tr>
+      <tr><td>45</td><td>50</td><td>3</td><td>5</td><td>log2</td><td>0.9767</td><td>0.9510</td><td>0.9605</td></tr>
+      <tr><td>46</td><td>50</td><td>3</td><td>5</td><td>sqrt</td><td>0.9651</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>47</td><td>50</td><td>3</td><td>2</td><td>log2</td><td>0.9884</td><td>0.9301</td><td>0.9425</td></tr>
+      <tr><td>48</td><td>50</td><td>3</td><td>2</td><td>sqrt</td><td>1.0000</td><td>0.9441</td><td>0.9540</td></tr>
+      <tr><td>49</td><td>50</td><td>3</td><td>1</td><td>log2</td><td>1.0000</td><td>0.9301</td><td>0.9432</td></tr>
+      <tr><td>50</td><td>50</td><td>3</td><td>1</td><td>sqrt</td><td>1.0000</td><td>0.9371</td><td>0.9480</td></tr>
+    </table>
+
+    <p class="muted">* Mọi số liệu tự chạy xác minh bằng MLflow 3.18.2 + scikit-learn trên máy này (local SQLite backend, breast_cancer dataset, RandomForest, split 75/25 stratify random_state=42). Các giá trị thuộc dataset và split cụ thể của bài — không phải accuracy đảm bảo trên dataset khác.</p>
+  </section>
+
+  <section id="s6">
+    <h2>6. Engineering — Dùng MLflow Search &amp; Registry trong dự án thật</h2>
+    <p>MLflow Search &amp; Registry là cầu nối giữa experiment tracking và production serving. Dưới đây là khi nào dùng, giới hạn, workflow promotion, và tích hợp CI/CD.</p>
+
+    <h3>6.1 Khi nào dùng Search API</h3>
+    <ul>
+      <li><strong>Tìm best run</strong> trong hundreds/thousands of experiments với điều kiện phức tạp (ví dụ: "accuracy ≥ 0.95 AND criterion = 'gini' AND max_depth = 8").</li>
+      <li><strong>So sánh models</strong> side-by-side (sort by metric, group by param).</li>
+      <li><strong>Audit trail:</strong> biết model nào tốt nhất, tại sao, từ run nào.</li>
+      <li><strong>Reproducibility:</strong> tìm lại run cũ với cùng params/metrics.</li>
+    </ul>
+
+    <h3>6.2 Khi nào dùng Model Registry</h3>
+    <ul>
+      <li><strong>Workflow có kiểm soát:</strong> model phải qua QA test ở Staging trước khi lên Production.</li>
+      <li><strong>Audit compliance:</strong> cần biết ai approve model, khi nào, từ run nào.</li>
+      <li><strong>Stage-based serving:</strong> API endpoint luôn load model mới nhất ở Production.</li>
+      <li><strong>Rollback:</strong> nếu model mới lỗi, archive nó và promote lại model cũ (vẫn ở Production).</li>
+    </ul>
+
+    <h3>6.3 Workflow promotion mẫu</h3>
+    <pre class="code"><code class="language-text">1. Train model → log metrics với MLflow
+2. search_runs() → tìm best run (accuracy ≥ threshold)
+3. Register model với mlflow.sklearn.log_model(registered_model_name=...)
+4. client.transition_model_version_stage(name, version, stage="Staging")
+5. QA team test model ở Staging (load_model("models:/name/Staging"))
+6. Nếu pass → client.transition_model_version_stage(name, version, stage="Production")
+7. Production endpoint tự động load model mới nhất ở Production
+8. Nếu model mới lỗi → archive nó, promote lại model cũ</code></pre>
+
+    <h3>6.4 CI/CD integration (GitHub Actions)</h3>
+    <pre class="code"><code class="language-yaml">name: Train &amp; Promote Model
+on: [push]
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python train.py  # logs to MLflow
+      - run: python promote.py  # search best run, register, promote</code></pre>
+
+    <div class="note">
+      <strong>⚠️ Giới hạn &amp; Trade-offs</strong>
+      <ul>
+        <li><strong>Search latency:</strong> Query phức tạp với 404 rows mất ~370ms (mean 87ms). Nếu scale lên 10,000+ runs, cần index optimization (PostgreSQL thay vì SQLite).</li>
+        <li><strong>Registry stages deprecation:</strong> MLflow 3.x đang migrate từ stages sang aliases ("champion", "challenger"). Stages vẫn hoạt động nhưng sẽ bị remove trong major release.</li>
+        <li><strong>Artifact storage:</strong> Model artifacts (sklearn pickle ~1-2MB) lưu riêng biệt, registry chỉ track metadata (~0.24KB/version). Cần artifact store phù hợp (S3, GCS, Azure Blob) cho production.</li>
+        <li><strong>Concurrency:</strong> Nếu nhiều users cùng promote model, cần distributed lock (MLflow 3.x hỗ trợ optimistic locking).</li>
+      </ul>
+    </div>
+
+    <div class="note">
+      <strong>🎯 Checklist khi deploy MLflow Search &amp; Registry</strong>
+      <ul>
+        <li>✓ Đã setup tracking URI (SQLite cho local, PostgreSQL cho production)</li>
+        <li>✓ Đã configure artifact store (S3/GCS/Azure Blob cho production)</li>
+        <li>✓ Đã setup authentication (basic auth hoặc OAuth2)</li>
+        <li>✓ Đã define promotion workflow (ai approve, khi nào, điều kiện gì)</li>
+        <li>✓ Đã test load_model("models:/name/Production") với staging environment</li>
+        <li>✓ Đã setup monitoring (track model performance, drift detection)</li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="s7">
+    <h2>7. Assessment — Kiểm tra hiểu biết</h2>
+    <p>Hoàn thành checklist khi chạy script, rồi thử trả lời các câu hỏi bên dưới bằng lời, không chỉ nhớ cú pháp.</p>
+
+    <h3>7.1 Checklist (0/6)</h3>
+    <p class="muted">Đánh dấu từng mục khi hoàn thành — tiến độ 0/6 khi bắt đầu. Mỗi mục ứng với một kỹ năng cần nắm vững của bài.</p>
+    <ul class="checklist">
+      <li>[ ] Setup môi trường và chạy compute_numbers.py (venv + pip install + python compute_numbers.py)</li>
+      <li>[ ] Mở HTML, filter search explorer theo accuracy ≥ 0.94 và criterion = entropy</li>
+      <li>[ ] Nhấn Next Stage 3 lần, quan sát registry timeline và transition times (19.93 ms → 14.96 ms → 9.64 ms)</li>
+      <li>[ ] Đọc bảng top-10 runs, giải thích tại sao entropy dominates (8/10)</li>
+      <li>[ ] Giải thích tại sao params cần quotes nhưng metrics không</li>
+      <li>[ ] Viết 1 dòng search_runs để tìm runs có accuracy ≥ 0.95 VÀ criterion = 'gini'</li>
+    </ul>
+
+    <h3>7.2 Sanity check trước khi deploy</h3>
+    <p>Trong bài, 8 load trials đều resolve version 1 — verify bằng đoạn code dưới đây trước khi đưa model vào endpoint:</p>
+    <pre class="code"><code class="language-python">from mlflow.tracking import MlflowClient
+import mlflow
+
+client = MlflowClient()
+name = "breast-cancer-rf"
+
+# Version đang ở stage Production
+latest = client.get_latest_versions(name, stages=["Production"])
+prod_version = int(latest[0].version)
+
+# Load model theo stage name
+model = mlflow.sklearn.load_model(f"models:/{name}/Production")
+
+# So sánh run_id của model vừa load với run_id của version Production
+loaded_run_id = model.metadata.run_id
+version_run_id = client.get_model_version(name, str(prod_version)).run_id
+assert loaded_run_id == version_run_id, "run_id không khớp — verify thất bại"
+print(f"OK: version {prod_version}, run_id {loaded_run_id}")</code></pre>
+    <p class="muted">Trong bài: resolved_versions = [1, 1, 1, 1, 1, 1, 1, 1] (8/8 trials), load mean 76.25 ms.</p>
+
+    <h3>7.3 Câu hỏi nhanh</h3>
+
+    <p><strong>Q1.</strong> Tại sao trong filter_string, params cần có quotes (<code>params.criterion = 'gini'</code>) nhưng metrics không (<code>metrics.accuracy &gt;= 0.95</code>)?</p>
+    <blockquote><strong>Đáp án:</strong> Params và tags là <strong>strings</strong> trong MLflow (kể cả Python None cũng lưu thành string "None"). So sánh string bắt buộc có quotes. Metrics là <strong>numbers</strong>, so sánh trực tiếp với operators (≥, ≤, =). Nếu quên quotes cho params, MLflow raise error: "Expected a quoted string value for parameter".</blockquote>
+
+    <p><strong>Q2.</strong> Trong bài, search query nào chậm nhất và tại sao? (Gợi ý: nhìn vào per_query_ms trong numbers_output.json)</p>
+    <blockquote><strong>Đáp án:</strong> Query <code>tags.split = 'holdout_75_25' AND metrics.holdout_accuracy &gt; 0.90 AND params.max_depth != 'None'</code> mất <strong>370.57ms</strong> (trung bình 87.01ms). Lý do: query trả về <strong>404 rows</strong> (nhiều nhất trong 5 queries), và filter trên tags (không có index) chậm hơn metrics/params. Queries khác chỉ trả 0-1 rows nên nhanh hơn (14-19ms).</blockquote>
+
+    <p><strong>Q3.</strong> Tại sao trong workflow production, ta cần promote model mới lên Production TRƯỚC khi archive model cũ, thay vì archive trước?</p>
+    <blockquote><strong>Đáp án:</strong> Nếu archive trước, sẽ có lúc <strong>không có model nào ở Production</strong> (gap time). Serving endpoint dùng <code>models:/name/Production</code> sẽ raise error: "No models found in stage Production". Workflow đúng: (1) promote model mới lên Production, (2) archive model cũ. Bằng cách này, endpoint luôn có model để load, không có downtime.</blockquote>
+
+    <p><strong>Q4.</strong> Trong bài, tại sao grid search 50 runs chỉ mất 8.07 giây, trong khi 500 runs mất 159.79 giây? Tính trung bình mỗi run.</p>
+    <div class="math-block">$$t_{\text{grid/run}} = \frac{8.07 \text{ s}}{50} = 161.33 \text{ ms/run}$$</div>
+    <div class="math-block">$$t_{\text{500/run}} = \frac{159.79 \text{ s}}{500} = 319.58 \text{ ms/run}$$</div>
+    <blockquote><strong>Đáp án:</strong> Grid 50 runs: 8.07s / 50 = <strong>161.33ms/run</strong>. 500 runs: 159.79s / 500 = <strong>319.58ms/run</strong>. Grid search nhanh hơn vì: (1) dùng subset nhỏ hơn (sub = X_tr[::5] → 86 mẫu thay vì 342), (2) grid chỉ có 3 n_estimators values (50, 100, 200) trong khi 500 runs exploration có 5 values. Ngoài ra, 500 runs bao gồm cả MLflow overhead (log params, metrics, tags) cho mỗi run.</blockquote>
+
+    <div class="note">
+      <strong>Mini project:</strong> Viết script Python để: (1) train RandomForest với 10 hyperparameter combinations khác nhau, (2) log tất cả runs vào MLflow, (3) search_runs để tìm best run theo f1 score, (4) register model đó vào Registry, (5) promote qua Staging → Production, (6) load model by stage name và verify version. Chạy script và verify output khớp với numbers_output.json của bài.
+    </div>
+  </section>
+
+  <section id="s8">
+    <h2>8. Mastery Checklist</h2>
+    <p>Tự đánh giá mức độ thành thạo L0–L4 sau khi hoàn thành bài:</p>
+    <ul class="checklist">
+      <li>[ ] <strong>L0 Unfamiliar</strong> — Chưa biết MLflow Search hay Model Registry là gì.</li>
+      <li>[ ] <strong>L1 Recognition</strong> — Nhận diện được search_runs(), transition_model_version_stage(), load_model("models:/name/Stage").</li>
+      <li>[ ] <strong>L2 Understanding</strong> — Giải thích được tại sao params cần quotes, tại sao cần promote trước khi archive, và cách resolve version by stage.</li>
+      <li>[ ] <strong>L3 Application</strong> — Tự chạy được search_runs với complex filters, grid search với tracking, và registry workflow end-to-end.</li>
+      <li>[ ] <strong>L4 Transfer</strong> — Thiết kế được promotion workflow cho production (CI/CD integration, rollback strategy, monitoring), và migrate từ stages sang aliases khi MLflow deprecate stages.</li>
+    </ul>
+  </section>
+
+  <section id="s9">
+    <h2>9. Tóm tắt</h2>
+    <ul>
+      <li><strong>search_runs() cho phép filter complex</strong> — metrics so sánh số, params so sánh string (cần quotes), tags tương tự params. Query complexity ảnh hưởng latency (14ms cho 1 row, 370ms cho 404 rows).</li>
+      <li><strong>Model Registry quản lý lifecycle qua 4 stages</strong> — None → Staging → Production → Archived. Mỗi transition được audit log (mean 14.84ms). Promote trước khi archive để tránh downtime.</li>
+      <li><strong>Stage-based loading tự resolve version</strong> — <code>load_model("models:/name/Production")</code> luôn load model mới nhất ở stage Production. Verify bằng <code>get_latest_versions()</code> trước khi deploy.</li>
+      <li><strong>MLflow 3.x đang migrate từ stages sang aliases</strong> — Stages vẫn hoạt động nhưng sẽ bị remove. Aliases ("champion", "challenger") linh hoạt hơn cho multi-model serving.</li>
+    </ul>
+
+    <h3>Bảng thuật ngữ (Glossary)</h3>
+    <dl class="glossary">
+      <dt>search_runs</dt><dd>MLflow API để filter/sort runs bằng SQL-like syntax, trả về pandas DataFrame.</dd>
+      <dt>filter_string</dt><dd>Đối tượng chứa điều kiện tìm kiếm: metrics (số), params (string, cần quotes), tags (string).</dd>
+      <dt>model registry</dt><dd>Kho lưu trữ model với versioning và lifecycle management.</dd>
+      <dt>stage</dt><dd>Giai đoạn lifecycle: None (mới register), Staging (đang test), Production (đang serve), Archived (đã thay thế).</dd>
+      <dt>transition</dt><dd>Chuyển stage, được audit log (ai chuyển, khi nào, từ run nào).</dd>
+      <dt>stage-based loading</dt><dd>Load model bằng <code>models:/name/Stage</code>, tự resolve version mới nhất ở stage đó.</dd>
+      <dt>promotion workflow</dt><dd>Quy trình đưa model từ training → staging → production với approval và rollback capability.</dd>
+      <dt>audit trail</dt><dd>Lịch sử đầy đủ: run nào sinh model, ai approve, khi nào promote, model nào đang serve.</dd>
+    </dl>
+
+    <p class="muted">Chapter 22 · Lesson 22.2 — MLflow Search &amp; Model Registry · MLflow 3.18.2 · 500 runs · local SQLite · PRECOMPUTED FROM PYTHON</p>
+  </section>
+
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

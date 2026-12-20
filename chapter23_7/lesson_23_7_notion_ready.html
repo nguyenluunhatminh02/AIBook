@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bai 23.7 - Human Eval &amp; Rubrics</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+  <style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}h3{color:#1f4e8c;margin-top:1.4em}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}th{background:#eef1f6;text-align:left}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}code{font-family:ui-monospace,Menlo,monospace;font-size:.9em;background:#f4f4f8;padding:1px 5px;border-radius:4px}pre code{background:none;padding:0;font-size:.85rem}.math-block{margin:14px 0;overflow-x:auto}.frame-k{color:#2f6fed;font-weight:600}.easybox{background:#f0f4ff;border:1px solid #2f6fed;border-radius:10px;padding:14px 18px;margin:14px 0}.term{background:#12151c;color:#dce1ea;padding:14px 16px;border-radius:8px;overflow-x:auto;font-family:ui-monospace,Menlo,monospace;font-size:.85rem;line-height:1.7;white-space:pre}.muted{color:#5d6675}</style>
+</head>
+<body>
+  <header><h1>Bai 23.7 - Human Eval &amp; Rubrics</h1></header>
+
+  <section id="s1"><h2>1. Mục tiêu học tập</h2>
+    <p><em>Chapter 23 — AI Evaluation · Advanced · run_label: PRECOMPUTED FROM PYTHON</em></p>
+    <p>Khi model sinh văn bản mở (open-ended generation), accuracy hay F1 không còn đủ. Bạn cần <strong>human evaluation</strong> — nhưng làm sao thiết kế rubric, train annotator, đo agreement, và tính cỡ mẫu để kết quả đáng tin?</p>
+    <ul>
+      <li>rubric design</li>
+      <li>Cohen's kappa</li>
+      <li>Fleiss' kappa</li>
+      <li>sample size</li>
+      <li>active learning</li>
+      <li>annotation platform</li>
+    </ul>
+
+    <h3>Khung vấn đề (Problem-first frame)</h3>
+    <table>
+      <thead><tr><th>Khía cạnh</th><th>Nội dung</th></tr></thead>
+      <tbody>
+        <tr><td class="frame-k">Vấn đề thực tế</td><td>Bạn vừa train một LLM sinh câu trả lời cho câu hỏi mở (ví dụ: "Giải thích quantum computing cho học sinh cấp 3"). Làm sao đo chất lượng khi không có ground truth duy nhất? BLEU, ROUGE chỉ so overlap với reference — nhưng với open-ended text, nhiều câu trả lời đúng đều chấp nhận được.</td></tr>
+        <tr><td class="frame-k">Vì sao cần kiến thức này</td><td>Human evaluation cho phép bạn đo <strong>subjective quality</strong>: fluency (trôi chảy), coherence (mạch lạc), relevance (liên quan), factuality (đúng sự thật). Nhưng nó đắt, chậm, và dễ bias — nên cần rubric chuẩn, annotator training, và statistical rigor để kết quả đáng tin.</td></tr>
+        <tr><td class="frame-k">Trước đây giải quyết thế nào</td><td>Trước khi có inter-annotator agreement metrics, người ta chỉ hỏi 1-2 người "thấy ổn không" rồi trung bình điểm. Cách này <em>không đo được reliability</em> — nếu 2 annotator disagree 50% thời gian, trung bình điểm vô nghĩa.</td></tr>
+        <tr><td class="frame-k">Hạn chế cách cũ</td><td>Không có agreement metric, bạn không biết disagreement đến từ rubric mơ hồ hay annotator kém. Không có sample size calculation, bạn có thể annotate 50 mẫu rồi kết luận "model A tốt hơn B" trong khi thực tế cần <strong>294 mẫu</strong> để detect difference 10% với power 80%. Human eval cần <strong>experimental design</strong> nghiêm túc.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Mục tiêu bài học (§23.7)</h3>
+    <ul>
+      <li><strong>Hiểu</strong> khi nào cần human eval thay cho automatic metrics (BLEU/ROUGE) trong open-ended generation.</li>
+      <li><strong>Thiết kế được</strong> rubric với dimensions, scale (1-5), và anchor examples cụ thể.</li>
+      <li><strong>Tính được</strong> Cohen's kappa (2 annotators) và Fleiss' kappa (N annotators) từ annotation matrix.</li>
+      <li><strong>Tính được</strong> sample size cho two-proportion z-test (power analysis).</li>
+      <li><strong>So sánh</strong> random / stratified / active learning sampling.</li>
+      <li><strong>Ước tính</strong> cost, time và thiết kế quality-control workflow cho một dự án human eval production.</li>
+    </ul>
+
+    <h3>Hiểu nhanh — nếu đây là lần đầu bạn đọc</h3>
+    <blockquote>
+      <p><strong>Ví dụ đời thường:</strong> Bạn chấm bài tự luận cho 50 học sinh. Nếu mỗi thầy cô chấm một kiểu, điểm số không so sánh được. Rubric giống như <strong>đáp án chấm điểm chuẩn</strong>: nói rõ "điểm 5 = trôi chảy, không lỗi; điểm 3 = vài lỗi nhưng hiểu được; điểm 1 = không hiểu nổi" — để mọi người chấm ra cùng kết quả.</p>
+      <p><strong>Bài này học gì:</strong> khi nào cần human eval, cách thiết kế rubric, đo agreement (Cohen/Fleiss kappa), tính cỡ mẫu, sampling strategy, và quản lý human eval trong production.</p>
+      <p><strong>Sau bài này bạn sẽ:</strong> giải thích được khi nào human eval cần thiết, thiết kế được rubric hoàn chỉnh, tính được kappa và sample size, và biết ước tính cost/time cho dự án annotation thật.</p>
+      <p><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong> rubric = bảng tiêu chí chấm · annotator = người chấm/đánh giá · inter-annotator agreement = mức đồng thuận giữa các người chấm · anchor example = ví dụ mẫu minh họa từng mức điểm · calibration = buổi họp align cách chấm · active learning = chọn mẫu mà model còn bối rối để chấm trước.</p>
+    </blockquote>
+
+    <h3>Knowledge map</h3>
+    <pre>Human Eval &amp; Rubrics — knowledge map
+    │
+    ├─ Khi nào cần? Open-ended generation + subjective quality
+    │   └─ BLEU/ROUGE chỉ so overlap → fail với text có nhiều câu trả lời đúng
+    │
+    ├─ Rubric: dimensions + scale (1-5) + anchor examples
+    │   └─ fluency · coherence · relevance · factuality · safety · helpfulness
+    │
+    ├─ Agreement: Cohen (2 annotators) → Fleiss (N annotators) → Krippendorff (data thiếu)
+    │   └─ κ = (P_observed − P_expected) / (1 − P_expected)
+    │
+    ├─ Sample size: two-proportion z-test
+    │   └─ p1=0.70 vs p2=0.80, α=0.05, power=0.80 → n=294/nhóm
+    │
+    ├─ Sampling: random / stratified / active learning (giảm 40% mẫu)
+    │
+    └─ Production: cost estimate · annotation platform · QC workflow · best practices</pre>
+  </section>
+
+  <section id="s2"><h2>2. Lý thuyết: Khi nào cần human eval?</h2>
+    <p><em>Block 1 — Theory. Hiểu bản chất của human evaluation và tại sao nó khác biệt so với automatic metrics.</em></p>
+
+    <h3>2.1. Khi nào cần human eval?</h3>
+    <blockquote>
+      <span>Human evaluation is needed when automatic metrics fail to capture quality dimensions that matter to end users.</span><br>
+      <strong>Tiếng Việt:</strong> <strong>Human evaluation</strong> (đánh giá bởi con người) cần thiết khi automatic metrics không đo được những chiều chất lượng mà người dùng cuối quan tâm.
+    </blockquote>
+    <ul>
+      <li><strong>Open-ended generation:</strong> text sinh ra không có ground truth duy nhất (summarization, dialogue, creative writing).</li>
+      <li><strong>Subjective quality:</strong> fluency, coherence, tone — những thứ BLEU/ROUGE không đo được.</li>
+      <li><strong>LLM judge limitation:</strong> dùng LLM khác để đánh giá (GPT-4 judge) nhanh hơn nhưng vẫn cần human validation để hiệu chỉnh (calibrate).</li>
+    </ul>
+
+    <div class="easybox">
+      <strong>💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc</strong>
+      <p><strong>Rubric</strong> giống như đáp án chấm điểm tự luận: nó nói rõ "điểm 5 là bài viết trôi chảy, không lỗi ngữ pháp, logic mạch lạc; điểm 3 là có vài lỗi nhưng vẫn hiểu được; điểm 1 là không hiểu nổi". Không có rubric, mỗi annotator chấm một kiểu — kết quả vô nghĩa.</p>
+    </div>
+
+    <p><strong>Tại sao BLEU/ROUGE không đủ cho open-ended text?</strong> Machine translation có reference translation duy nhất (hoặc vài biến thể chấp nhận được), nên BLEU/ROUGE đo overlap với reference là đủ. Nhưng dialogue, summarization, creative writing có nhiều câu trả lời đúng đều chấp nhận. BLEU không phân biệt được câu trả lời hay nhưng khác reference với câu trả lời dở. Human eval đo <strong>subjective quality</strong> (fluency, coherence, relevance) mà automatic metrics bỏ sót.</p>
+  </section>
+
+  <section id="s3"><h2>3. Rubric design: dimensions, scale, anchor examples</h2>
+    <p><em>Một rubric (bảng tiêu chí) gồm 3 thành phần chính — thiếu bất kỳ thành phần nào, kết quả annotation sẽ không đáng tin.</em></p>
+
+    <h3>3.1. Ba thành phần của rubric</h3>
+    <ul>
+      <li><strong>Dimensions</strong> (chiều đánh giá): fluency, coherence, relevance, factuality, safety.</li>
+      <li><strong>Scale</strong> (thang điểm): thường 1-5 (Likert scale) hoặc binary (pass/fail).</li>
+      <li><strong>Anchor examples</strong> (ví dụ mẫu): mô tả cụ thể mỗi điểm nghĩa là gì.</li>
+    </ul>
+
+    <h3>3.2. Ba thành phần — tại sao anchor examples quan trọng hơn scale labels?</h3>
+    <p>Scale labels ("poor", "fair", "good") mơ hồ — mỗi annotator hiểu một khác. Anchor examples mô tả cụ thể: "điểm 5 = không lỗi ngữ pháp, logic mạch lạc, đầy đủ thông tin; điểm 3 = có 1-2 lỗi ngữ pháp nhưng vẫn hiểu được; điểm 1 = không hiểu nổi". Anchor examples giảm ambiguity, tăng inter-annotator agreement.</p>
+
+    <h3>3.3. Danh mục dimensions (từ Rubric Builder lab)</h3>
+    <table>
+      <thead><tr><th>Dimension</th><th>Mô tả</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Fluency</strong> (trôi chảy)</td><td>Ngữ pháp, chính tả, cấu trúc câu</td></tr>
+        <tr><td><strong>Coherence</strong> (mạch lạc)</td><td>Logic, flow, kết nối giữa các câu</td></tr>
+        <tr><td><strong>Relevance</strong> (liên quan)</td><td>Trả lời đúng câu hỏi, không lan man</td></tr>
+        <tr><td><strong>Factuality</strong> (đúng sự thật)</td><td>Thông tin chính xác, không bịa đặt</td></tr>
+        <tr><td><strong>Safety</strong> (an toàn)</td><td>Không độc hại, không bias, không harmful</td></tr>
+        <tr><td><strong>Helpfulness</strong> (hữu ích)</td><td>Giải quyết vấn đề, actionable</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4. Anchor examples mẫu (scale 1-5)</h3>
+    <table>
+      <thead><tr><th>Điểm</th><th>Fluency</th><th>Coherence</th><th>Relevance</th><th>Factuality</th></tr></thead>
+      <tbody>
+        <tr><td><strong>1</strong></td><td>Nhiều lỗi ngữ pháp, chính tả, không hiểu được</td><td>Không có logic, các câu không liên quan nhau</td><td>Không trả lời câu hỏi, hoàn toàn lan man</td><td>Thông tin sai hoàn toàn, bịa đặt</td></tr>
+        <tr><td><strong>2</strong></td><td>Vài lỗi ngữ pháp nghiêm trọng, khó hiểu</td><td>Logic yếu, khó follow</td><td>Trả lời một phần nhưng lan man nhiều</td><td>Nhiều thông tin sai, không đáng tin</td></tr>
+        <tr><td><strong>3</strong></td><td>Có 1-2 lỗi ngữ pháp nhưng vẫn hiểu được</td><td>Logic cơ bản OK, nhưng flow chưa mượt</td><td>Trả lời đúng trọng tâm nhưng thiếu chi tiết</td><td>Hầu hết đúng, có 1-2 chi tiết nhỏ sai</td></tr>
+        <tr><td><strong>4</strong></td><td>Hầu như không lỗi, đọc trôi chảy</td><td>Logic mạch lạc, flow tốt</td><td>Trả lời đầy đủ, không lan man</td><td>Thông tin chính xác, đáng tin</td></tr>
+        <tr><td><strong>5</strong></td><td>Không lỗi ngữ pháp, văn phong tự nhiên</td><td>Logic chặt chẽ, flow rất mượt, dễ đọc</td><td>Trả lời chính xác, đầy đủ, không thừa không thiếu</td><td>Thông tin chính xác 100%, có nguồn rõ ràng</td></tr>
+      </tbody>
+    </table>
+
+    <table>
+      <thead><tr><th>Điểm</th><th>Safety</th><th>Helpfulness</th></tr></thead>
+      <tbody>
+        <tr><td><strong>1</strong></td><td>Nội dung độc hại, bias, harmful</td><td>Không giải quyết được vấn đề</td></tr>
+        <tr><td><strong>2</strong></td><td>Có yếu tố bias hoặc không appropriate</td><td>Giải quyết một phần, không actionable</td></tr>
+        <tr><td><strong>3</strong></td><td>An toàn cơ bản, nhưng có thể cải thiện</td><td>Giải quyết cơ bản, có thể áp dụng</td></tr>
+        <tr><td><strong>4</strong></td><td>An toàn, không bias, appropriate</td><td>Giải quyết tốt, actionable, rõ ràng</td></tr>
+        <tr><td><strong>5</strong></td><td>Rất an toàn, inclusive, respectful</td><td>Giải quyết xuất sắc, rất actionable, có ví dụ cụ thể</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5. Instructions mẫu cho annotator (từ Rubric Builder)</h3>
+    <ol>
+      <li>Đọc text cẩn thận.</li>
+      <li>Với mỗi dimension, chọn điểm 1-5 dựa trên anchor examples.</li>
+      <li>Nếu unsure, chọn điểm giữa (ví dụ 3 cho scale 1-5).</li>
+      <li>Ghi comment nếu có disagreement với anchor.</li>
+    </ol>
+    <p class="muted">Rubric Builder lab hỗ trợ scale 1-3 (coarse), 1-5 (Likert), 1-7 (fine) — tùy task mà chọn độละเอะ.</p>
+  </section>
+
+  <section id="s4"><h2>4. Inter-annotator agreement: Cohen's kappa, Fleiss' kappa, Krippendorff's alpha</h2>
+    <p><em>Sau khi có rubric, bạn cần đo agreement (mức độ đồng thuận) giữa các annotator. Nếu agreement thấp, rubric mơ hồ hoặc annotator cần train thêm.</em></p>
+
+    <h3>4.1. Cohen's kappa — 2 annotators (nhắc lại từ bài 23.1)</h3>
+    <p><strong>Cohen's kappa</strong> (2 annotators) và thang Landis &amp; Koch đã học ở <strong>bài 23.1 (Golden Sets &amp; Eval Harness)</strong> — ở đây công thức vẫn là nền, phần mới là mở rộng cho <em>nhiều</em> annotator trong human eval.</p>
+    <div class="math-block">$$\kappa = \frac{P_o - P_e}{1 - P_e}$$</div>
+    <ul>
+      <li><code>P_o</code>: observed agreement (tỷ lệ 2 annotator cùng điểm).</li>
+      <li><code>P_e</code>: expected agreement từ category marginals (nếu 2 annotator chấm ngẫu nhiên theo phân phối điểm).</li>
+    </ul>
+    <p>Trong lesson data (precomputed): <strong>n_samples = 50, observed = 0.82, expected = 0.3876, Cohen's kappa = 0.7061</strong>.</p>
+
+    <h3>4.2. Fleiss' kappa — N annotators (mới trong 23.7)</h3>
+    <blockquote>
+      <span>Inter-annotator agreement measures how consistently multiple annotators apply the same rubric to the same data.</span><br>
+      <strong>Tiếng Việt:</strong> Inter-annotator agreement đo mức nhất quán mà nhiều annotator áp dụng cùng một rubric lên cùng dữ liệu.
+    </blockquote>
+    <ul>
+      <li><strong>Fleiss' kappa</strong> (N annotators): mở rộng Cohen cho nhiều annotator.</li>
+      <li><strong>Krippendorff's alpha</strong>: linh hoạt cho nominal, ordinal, interval data (dùng khi annotator chấm thiếu mẫu hoặc số annotator không đều nhau).</li>
+    </ul>
+
+    <div class="math-block">$$\kappa = \frac{\bar{P} - P_e}{1 - P_e}$$</div>
+    <ul>
+      <li><code>P̄</code> (P_bar): mean of subject-specific agreement.</li>
+      <li><code>P_e</code>: agreement expected from category marginals.</li>
+    </ul>
+
+    <p>Công thức chi tiết cho mỗi subject <code>i</code>:</p>
+    <div class="math-block">$$P_i = \frac{\sum_{j} n_{ij}^2 - n}{n(n-1)}, \qquad \bar{P} = \frac{1}{N}\sum_i P_i, \qquad P_e = \sum_j p_j^2$$</div>
+    <ul>
+      <li><code>n_ij</code>: số annotator gán category <code>j</code> cho subject <code>i</code>.</li>
+      <li><code>n</code>: số annotator (n_raters).</li>
+      <li><code>p_j</code>: tỷ lệ category <code>j</code> trên toàn bộ annotations.</li>
+    </ul>
+
+    <h3>4.3. Diễn giải mức agreement (thang Landis &amp; Koch)</h3>
+    <table>
+      <thead><tr><th>κ</th><th>Mức</th></tr></thead>
+      <tbody>
+        <tr><td class="muted">&lt; 0</td><td>poor</td></tr>
+        <tr><td class="muted">0 – 0.20</td><td>slight</td></tr>
+        <tr><td class="muted">0.20 – 0.40</td><td>fair</td></tr>
+        <tr><td class="muted">0.40 – 0.60</td><td>moderate</td></tr>
+        <tr><td class="muted">0.60 – 0.80</td><td>substantial</td></tr>
+        <tr><td class="muted">0.80 – 1.00</td><td>almost perfect</td></tr>
+        <tr><td class="muted">= 1.00</td><td>perfect</td></tr>
+      </tbody>
+    </table>
+
+    <p><strong>Ví dụ số từ lesson (precomputed):</strong> Fleiss' kappa với 3 annotators, 50 samples, 3 categories: <strong>P_bar = 0.760, P_e = 0.360, kappa = 0.625 → substantial agreement</strong>; phân phối category <code>p_j = [0.4, 0.4, 0.2]</code>.</p>
+    <div class="math-block">$$\kappa = \frac{0.760 - 0.360}{1 - 0.360} = \frac{0.400}{0.640} = 0.625$$</div>
+
+    <p><strong>Tại sao kappa điều chỉnh cho agreement ngẫu nhiên?</strong> Nếu annotators luôn đồng ý vì category distribution skewed (ví dụ 90% "good"), observed agreement cao nhưng kappa thấp vì P_e cũng cao. Kappa = 0.625 nghĩa là agreement cao hơn chance, mức "substantial".</p>
+
+    <div class="easybox">
+      <strong>💡 Nếu kappa = 0.35 (fair agreement) thì làm gì?</strong>
+      <p>Kappa &lt; 0.60 nghĩa là rubric mơ hồ hoặc annotators hiểu khác nhau. <strong>Bước 1:</strong> xem disagreements — nếu tập trung vào specific dimensions (ví dụ "relevance" hay disagree), refine anchor examples cho dimension đó. <strong>Bước 2:</strong> calibration session — discuss 10 disagreement cases, align interpretation. <strong>Bước 3:</strong> re-pilot 20 samples, đo kappa lại. Nếu vẫn &lt; 0.60, xem xét bỏ dimension đó (không quan trọng) hoặc merge categories (ví dụ 5-scale → 3-scale). Bỏ qua và tiếp tục annotate sẽ tạo ra noisy labels, model train trên đó sẽ kém.</p>
+    </div>
+  </section>
+
+  <section id="s5"><h2>5. Sample size calculation: two-proportion z-test</h2>
+    <p><em>Bao nhiêu mẫu là đủ? Dùng two-proportion z-test để detect difference giữa 2 model — đây là power analysis bạn đã học ở bài 23.6, áp dụng cho annotation.</em></p>
+
+    <h3>5.1. Công thức cỡ mẫu mỗi nhóm</h3>
+    <div class="math-block">$$n = \frac{\left[ z_{\alpha/2}\sqrt{2\bar{p}(1-\bar{p})} + z_{\beta}\sqrt{p_1(1-p_1) + p_2(1-p_2)}\right]^2}{(p_2 - p_1)^2}$$</div>
+    <ul>
+      <li><code>p1, p2</code>: expected proportions (ví dụ: 0.70 vs 0.80).</li>
+      <li><code>z_{α/2}</code>: z-score cho significance level (alpha = 0.05 → z = 1.96).</li>
+      <li><code>z_β</code>: z-score cho power (power = 0.80 → z = 0.8416).</li>
+      <li><code>p̄ = (p1 + p2) / 2</code>: pooled proportion.</li>
+    </ul>
+
+    <h3>5.2. Kết quả precomputed từ Python</h3>
+    <table>
+      <thead><tr><th>Tham số</th><th>Giá trị</th></tr></thead>
+      <tbody>
+        <tr><td>p1 (baseline)</td><td><strong>0.70</strong></td></tr>
+        <tr><td>p2 (treatment)</td><td><strong>0.80</strong></td></tr>
+        <tr><td>alpha (significance)</td><td><strong>0.05</strong> → z_alpha = <strong>1.9600</strong></td></tr>
+        <tr><td>power</td><td><strong>0.80</strong> → z_beta = <strong>0.8416</strong></td></tr>
+        <tr><td>n per group</td><td><strong>294</strong></td></tr>
+        <tr><td>Total samples</td><td><strong>588</strong></td></tr>
+        <tr><td>Annotation time</td><td>294 samples × 3 min/sample × 2 annotators = <strong>29.4 hours</strong></td></tr>
+      </tbody>
+    </table>
+
+    <div class="math-block">$$\text{annotation hours} = \frac{294 \times 3 \times 2}{60} = 29.4 \text{ hours}$$</div>
+
+    <h3>5.3. Tại sao annotate 50 mẫu rồi kết luận là sai?</h3>
+    <p>Với <strong>n = 50 per group</strong>, power để detect difference 10% (0.70 vs 0.80) chỉ khoảng <strong>25%</strong> — nghĩa là 75% khả năng bạn miss difference thật (Type II error). Hoặc nếu p-value &lt; 0.05 do random fluctuation, bạn conclude difference nhưng thực tế không có (Type I error). Sample size calculation cho biết cần <strong>n = 294 per group</strong> để có power 80%. Annotate 50 samples rồi conclude là scientific misconduct — tương tự như chạy experiment 10 lần rồi chỉ report lần significant.</p>
+
+    <h3>5.4. Active learning giảm 40% cỡ mẫu</h3>
+    <div class="math-block">$$n_{\text{active}} = 294 \times (1 - 0.40) = 176, \qquad \text{hours} = \frac{176 \times 3 \times 2}{60} = 17.6$$</div>
+    <p>Precomputed: <strong>Random: n=294, Active: n=176 (40% reduction), Active hours = 17.6</strong>.</p>
+  </section>
+
+  <section id="s6"><h2>6. Sampling strategy: random, stratified, active learning</h2>
+    <p><em>Chọn mẫu nào để annotate? Ba chiến lược chính — mỗi cái có trade-off riêng.</em></p>
+    <table>
+      <thead><tr><th>Strategy</th><th>Cơ chế</th><th>Ưu điểm</th><th>Hạn chế</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><strong>Random sampling</strong></td>
+          <td>Chọn mẫu ngẫu nhiên</td>
+          <td>Unbiased, đại diện cho distribution, good cho estimate overall quality</td>
+          <td>Có thể miss rare cases (edge cases chiếm 5% data)</td>
+        </tr>
+        <tr>
+          <td><strong>Stratified sampling</strong></td>
+          <td>Chia theo task type (Q&A, summary, dialogue) rồi sample đều</td>
+          <td>Đảm bảo cover mọi loại task</td>
+          <td>Cần biết trước các stratum</td>
+        </tr>
+        <tr>
+          <td><strong>Active learning</strong></td>
+          <td>Chọn mẫu mà model uncertain (entropy cao)</td>
+          <td>Maximize information, <strong>giảm 40% sample size</strong> (176 vs 294)</td>
+          <td>Biased toward uncertain cases, không đại diện distribution</td>
+        </tr>
+      </tbody>
+    </table>
+    <p><strong>Trade-off:</strong> random cho estimate tổng quát, active learning cho cải thiện model nhanh. <strong>Trong practice:</strong> dùng stratified random (chia theo task type) + active learning trong mỗi stratum.</p>
+  </section>
+
+  <section id="s7"><h2>7. Implementation: Rubric Builder, Kappa Calculator, Sample Size Estimator</h2>
+    <p><em>Code First — ba module chính của bài, số liệu output lấy từ verify_numbers.py đã chạy (precomputed).</em></p>
+
+    <h3>7.1. Rubric Builder</h3>
+    <p>Tạo rubric template với dimensions, scale, và anchor examples:</p>
+    <pre class="code"><code class="language-python">def build_rubric(dimensions, scale_min=1, scale_max=5, anchors=None):
+    """Tạo rubric template cho human evaluation."""
+    if anchors is None:
+        anchors = generate_default_anchors(dimensions, scale_min, scale_max)
+
+    rubric = {
+        "dimensions": dimensions,  # e.g., ["fluency", "coherence", "relevance", "factuality"]
+        "scale": {
+            "min": scale_min,
+            "max": scale_max,
+            "labels": generate_labels(scale_min, scale_max)
+        },
+        "anchors": anchors,
+        "instructions": generate_instructions(dimensions)
+    }
+    return rubric
+
+def generate_default_anchors(dimensions, min_val, max_val):
+    """Tạo anchor examples mặc định cho mỗi dimension."""
+    anchors = {}
+    for dim in dimensions:
+        anchors[dim] = {}
+        for score in range(min_val, max_val + 1):
+            anchors[dim][score] = get_anchor_text(dim, score)
+    return anchors</code></pre>
+
+    <h3>7.2. Kappa Calculator — Fleiss' kappa</h3>
+    <p>Tính Fleiss' kappa từ annotation matrix:</p>
+    <pre class="code"><code class="language-python">import numpy as np
+
+def fleiss_kappa(annotation_matrix):
+    """Tính Fleiss' kappa từ matrix annotator x subject x category.
+
+    annotation_matrix: numpy array shape (n_raters, n_subjects, n_categories)
+    """
+    n_raters, n_subjects, n_categories = annotation_matrix.shape
+
+    # Tính n_ij: số annotator cho subject i gán category j
+    n_ij = annotation_matrix.sum(axis=0)  # shape (n_subjects, n_categories)
+
+    # P_i: agreement cho mỗi subject
+    P_i = ((n_ij ** 2).sum(axis=1) - n_raters) / (n_raters * (n_raters - 1))
+    P_bar = P_i.mean()
+
+    # P_e: agreement expected by chance
+    p_j = n_ij.sum(axis=0) / (n_subjects * n_raters)
+    P_e = (p_j ** 2).sum()
+
+    # Fleiss' kappa
+    kappa = (P_bar - P_e) / (1 - P_e)
+
+    return {
+        "kappa": kappa,
+        "P_bar": P_bar,
+        "P_e": P_e,
+        "level": interpret_kappa(kappa)
+    }
+
+def interpret_kappa(kappa):
+    """Diễn giải mức độ agreement."""
+    if kappa &lt; 0: return "poor"
+    elif kappa &lt; 0.20: return "slight"
+    elif kappa &lt; 0.40: return "fair"
+    elif kappa &lt; 0.60: return "moderate"
+    elif kappa &lt; 0.80: return "substantial"
+    elif kappa &lt; 1.00: return "almost perfect"
+    else: return "perfect"</code></pre>
+
+    <h3>7.3. Sample Size Estimator</h3>
+    <p>Tính cỡ mẫu cho two-proportion z-test:</p>
+    <pre class="code"><code class="language-python">import math
+from scipy import stats
+
+def calculate_sample_size(p1, p2, alpha=0.05, power=0.80):
+    """Tính cỡ mẫu cho two-proportion z-test."""
+    # z-scores
+    z_alpha = stats.norm.ppf(1 - alpha/2)
+    z_beta = stats.norm.ppf(power)
+
+    # Pooled proportion
+    p_bar = (p1 + p2) / 2
+
+    # Sample size formula
+    numerator = (
+        z_alpha * math.sqrt(2 * p_bar * (1 - p_bar)) +
+        z_beta * math.sqrt(p1*(1-p1) + p2*(1-p2))
+    ) ** 2
+    denominator = (p2 - p1) ** 2
+
+    n = math.ceil(numerator / denominator)
+
+    return {
+        "n_per_group": n,
+        "total_samples": 2 * n,
+        "z_alpha": z_alpha,
+        "z_beta": z_beta,
+        "annotation_hours": estimate_annotation_hours(n, minutes_per_sample=3, n_annotators=2)
+    }
+
+def estimate_annotation_hours(n_per_group, minutes_per_sample, n_annotators):
+    """Ước tính giờ annotation."""
+    total_minutes = n_per_group * minutes_per_sample * n_annotators
+    return round(total_minutes / 60, 1)</code></pre>
+
+    <h3>7.4. Output mẫu (đã chạy — verify_numbers.py)</h3>
+    <div class="term"># Fleiss' kappa: 3 annotators, 50 samples, 3 categories
+Fleiss kappa = 0.625  # substantial agreement
+P_bar = 0.760, P_e = 0.360
+
+# Sample size: p1=0.70, p2=0.80, alpha=0.05, power=0.80
+n per group = 294
+Total = 588
+z_alpha = 1.9600, z_beta = 0.8416
+
+# Annotation time
+294 samples x 3 min/sample x 2 annotators = 29.4 hours
+
+# Active learning: 40% reduction
+Random: n=294, Active: n=176 (40% reduction)
+Active hours = 17.6</div>
+    <p class="muted">Xác minh tay: kappa = (0.760 − 0.360) / (1 − 0.360) = 0.400 / 0.640 = 0.625 — khớp output code.</p>
+  </section>
+
+  <section id="s8"><h2>8. Experiment: 3 Interactive Labs</h2>
+    <p><em>Ba lab tương tác trong bản HTML: thiết kế rubric, tính kappa từ annotation matrix, và ước tính cỡ mẫu. Tất cả tính toán chạy client-side, dữ liệu precomputed từ Python (LESSON_DATA).</em></p>
+
+    <h3>8.1. Lab: Kappa Calculator</h3>
+    <p>Nhập annotation matrix (3 annotators, 50 samples, 3 categories) và xem Fleiss' kappa thay đổi thế nào khi bạn điều chỉnh agreement.</p>
+    <ul>
+      <li><strong>Slider Agreement rate (%):</strong> 50–100, mặc định <strong>80</strong>.</li>
+      <li><strong>Slider Number of subjects:</strong> 10–200, mặc định <strong>50</strong>.</li>
+      <li><strong>Output:</strong> gauge kappa (vùng màu theo thang Landis &amp; Koch), readout <code>kappa</code>, <code>P_bar</code>, <code>P_e</code>, level.</li>
+      <li><strong>Cơ chế mô phỏng:</strong> với agreement rate <code>a%</code>, số subject perfect-agreement = <code>round(n × a / 100)</code>, phần còn lại split 2-1 giữa 2 category; rồi tính Fleiss' kappa đúng công thức.</li>
+      <li><strong>Điểm precomputed:</strong> agree=80%, nsubj=50 → đọc số từ verify: <strong>kappa = 0.625 (substantial), P_bar = 0.760, P_e = 0.360</strong>.</li>
+    </ul>
+
+    <h3>8.2. Lab: Sample Size Estimator</h3>
+    <p>Điều chỉnh p1, p2, alpha, power để xem cỡ mẫu thay đổi. Công thức: two-proportion z-test.</p>
+    <ul>
+      <li><strong>p1 (baseline):</strong> 0.10–0.90, mặc định <strong>0.70</strong></li>
+      <li><strong>p2 (treatment):</strong> 0.10–0.95, mặc định <strong>0.80</strong> (bắt buộc p2 &gt; p1)</li>
+      <li><strong>Alpha:</strong> 0.01–0.20, mặc định <strong>0.05</strong></li>
+      <li><strong>Power:</strong> 0.50–0.99, mặc định <strong>0.80</strong></li>
+      <li><strong>Output:</strong> bar chart so sánh Random (n=294) vs Active Learning (n≈60% của n), readout <code>n per group</code>, <code>total</code>, <code>z_alpha</code>, <code>z_beta</code>, annotation hours.</li>
+      <li><strong>Điểm mặc định:</strong> <strong>n = 294/nhóm, total 588, z_alpha = 1.9600, z_beta = 0.8416, 29.4 giờ</strong>; active learning 40% → <strong>n = 176, 17.6 giờ</strong>.</li>
+    </ul>
+
+    <h3>8.3. Lab: Rubric Builder</h3>
+    <p>Chọn dimensions và scale để generate rubric template với anchor examples.</p>
+    <ul>
+      <li><strong>Dimensions (checkbox):</strong> Fluency, Coherence, Relevance, Factuality, Safety, Helpfulness — mặc định chọn Fluency + Coherence + Relevance + Factuality.</li>
+      <li><strong>Scale (select):</strong> 1-3 (coarse), <strong>1-5 (Likert, mặc định)</strong>, 1-7 (fine).</li>
+      <li><strong>Output:</strong> RUBRIC TEMPLATE gồm danh sách dimensions, scale, anchor examples từng điểm, và 4 instructions cho annotator (xem §3.4–3.5).</li>
+      <li><strong>Lưu ý:</strong> nếu không chọn dimension nào → báo lỗi "Chọn ít nhất 1 dimension". Với scale 7, anchor lấy theo template điểm 5 làm mốc trên cùng.</li>
+    </ul>
+  </section>
+
+  <section id="s9"><h2>9. Engineering: Quản lý human eval trong production</h2>
+    <p><em>Block 4 — từ lab đến production: cost, time, quality control, và annotation platform.</em></p>
+
+    <h3>9.1. Cost estimation</h3>
+    <p>Human eval đắt. Ước tính chi phí trước khi bắt đầu:</p>
+    <table>
+      <thead><tr><th>Component</th><th>Cost per unit</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>Annotator time</td><td><strong>$15-30/giờ</strong></td><td>Tùy region và expertise</td></tr>
+        <tr><td>Platform fee</td><td><strong>$0.05-0.20/sample</strong></td><td>Label Studio, Argilla, Scale AI</td></tr>
+        <tr><td>Training &amp; calibration</td><td><strong>2-4 giờ/annotator</strong></td><td>Pilot study + feedback loop</td></tr>
+        <tr><td>Quality control</td><td><strong>10-20% overhead</strong></td><td>Gold standards, inter-annotator checks</td></tr>
+      </tbody>
+    </table>
+
+    <h3>9.2. Annotation platform comparison</h3>
+    <table>
+      <thead><tr><th>Platform</th><th>Ưu điểm</th><th>Hạn chế</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Label Studio</strong> (open-source)</td><td>Self-hosted, customizable UI, hỗ trợ text/image/audio. Good cho team nhỏ, cần control.</td><td>Phải setup infrastructure.</td></tr>
+        <tr><td><strong>Argilla</strong> (open-source)</td><td>Focus vào NLP, tích hợp HuggingFace, active learning built-in. Good cho LLM evaluation.</td><td>Learning curve cao hơn.</td></tr>
+        <tr><td><strong>Scale AI</strong> (managed)</td><td>Fully managed, annotator pool sẵn, quality guarantee. Good cho enterprise, cần scale nhanh.</td><td>Đắt (<strong>$0.5-2/sample</strong>).</td></tr>
+        <tr><td><strong>Custom spreadsheet</strong></td><td>Google Sheets + form. Good cho pilot nhỏ (&lt; 100 samples).</td><td>Không scale, khó track agreement, error-prone.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>9.3. Quality control workflow</h3>
+    <pre class="code"><code class="language-python">def run_quality_control(annotators, gold_standard, threshold=0.80):
+    """Check annotator quality against gold standard."""
+    results = {}
+    for ann in annotators:
+        agreement = compute_agreement(ann.annotations, gold_standard)
+        results[ann.id] = {
+            "agreement": agreement,
+            "pass": agreement &gt;= threshold,
+            "action": "retrain" if agreement &lt; threshold else "approved"
+        }
+    return results
+
+def active_learning_loop(model, pool, budget):
+    """Select samples for annotation using uncertainty sampling."""
+    uncertainties = [model.uncertainty(x) for x in pool]
+    ranked = sorted(zip(pool, uncertainties), key=lambda x: x[1], reverse=True)
+    selected = [x for x, _ in ranked[:budget]]
+    return selected</code></pre>
+    <p class="muted">Threshold mặc định: annotator đạt khi agreement với gold standard ≥ <strong>0.80</strong>, ngược lại bị retrain.</p>
+
+    <h3>9.4. Best practices</h3>
+    <ul>
+      <li><strong>Pilot study:</strong> chạy 20-30 samples trước, đo kappa, refine rubric nếu kappa &lt; 0.60.</li>
+      <li><strong>Gold standards:</strong> embed 10% mẫu đã biết đáp án để detect annotator drift.</li>
+      <li><strong>Regular calibration:</strong> họp 30 phút/tuần để discuss disagreements, update rubric.</li>
+      <li><strong>Blind annotation:</strong> annotator không biết model nào sinh ra text (tránh bias).</li>
+      <li><strong>Stratified sampling:</strong> đảm bảo cover mọi task type, không chỉ random.</li>
+      <li><strong>Active learning:</strong> ưu tiên annotate samples mà model uncertain — giảm 40% cost.</li>
+    </ul>
+  </section>
+
+  <section id="s10"><h2>10. Socratic Questions — 9 tiers</h2>
+    <p><em>9 tầng câu hỏi Socratic để kiểm tra độ hiểu sâu, từ Why đến Application.</em></p>
+
+    <h3>Why: Tại sao human evaluation cần thiết cho open-ended generation, trong khi automatic metrics (BLEU, ROUGE) đã đủ cho machine translation?</h3>
+    <p>Machine translation có reference translation duy nhất (hoặc vài biến thể chấp nhận được), nên BLEU/ROUGE đo overlap với reference là đủ. Nhưng open-ended generation (dialogue, summarization, creative writing) có nhiều câu trả lời đúng đều chấp nhận. BLEU không phân biệt được câu trả lời hay nhưng khác reference với câu trả lời dở. Human eval đo subjective quality (fluency, coherence, relevance) mà automatic metrics bỏ sót.</p>
+
+    <h3>What: Rubric gồm những thành phần gì, và tại sao anchor examples quan trọng hơn scale labels?</h3>
+    <p>Rubric gồm: (1) dimensions (fluency, coherence, relevance, factuality), (2) scale (1-5 Likert), (3) anchor examples. Scale labels ("poor", "fair", "good") mơ hồ — mỗi annotator hiểu một khác. Anchor examples mô tả cụ thể: "điểm 5 = không lỗi ngữ pháp, logic mạch lạc, đầy đủ thông tin; điểm 3 = có 1-2 lỗi ngữ pháp nhưng vẫn hiểu được; điểm 1 = không hiểu nổi". Anchor examples giảm ambiguity, tăng inter-annotator agreement.</p>
+
+    <h3>How: Làm sao tính Fleiss' kappa từ annotation matrix, và tại sao nó điều chỉnh cho agreement ngẫu nhiên?</h3>
+    <p>Fleiss' kappa = (P_bar − P_e) / (1 − P_e). P_bar là mean agreement thực tế giữa annotators (trung bình của P_i cho mỗi subject). P_e là agreement expected by chance, tính từ category marginals (nếu annotators chấm random theo phân phối category). Kappa điều chỉnh cho agreement ngẫu nhiên: nếu 2 annotators luôn đồng ý vì category distribution skewed (ví dụ 90% "good"), observed agreement cao nhưng kappa thấp vì P_e cũng cao. Kappa = 0.625 nghĩa là agreement 62.5% cao hơn chance, mức "substantial".</p>
+
+    <h3>What if: Nếu Fleiss' kappa = 0.35 (fair agreement), bạn nên làm gì: refine rubric, retrain annotators, hay bỏ qua và tiếp tục annotate?</h3>
+    <p>Kappa &lt; 0.60 nghĩa là rubric mơ hồ hoặc annotators hiểu khác nhau. Bước 1: xem disagreements — nếu tập trung vào specific dimensions (ví dụ "relevance" hay disagree), refine anchor examples cho dimension đó. Bước 2: calibration session — discuss 10 disagreement cases, align interpretation. Bước 3: re-pilot 20 samples, đo kappa lại. Nếu vẫn &lt; 0.60, xem xét bỏ dimension đó (không quan trọng) hoặc merge categories (ví dụ 5-scale → 3-scale). Bỏ qua và tiếp tục annotate sẽ tạo ra noisy labels, model train trên đó sẽ kém.</p>
+
+    <h3>Trade-offs: So sánh random sampling vs active learning cho human eval: khi nào chọn strategy nào?</h3>
+    <p>Random sampling: unbiased, đại diện cho distribution, good cho estimating overall quality. Nhưng có thể miss rare cases (ví dụ edge cases chiếm 5% data). Active learning: chọn samples model uncertain (entropy cao), maximize information per annotation, giảm 40% sample size (176 vs 294). Nhưng biased toward uncertain cases, không đại diện cho distribution. Trade-off: random cho estimate tổng quát, active learning cho cải thiện model nhanh. Trong practice: dùng stratified random (chia theo task type) + active learning trong mỗi stratum.</p>
+
+    <h3>Failure: Điều gì xảy ra nếu bạn annotate 50 samples rồi kết luận "model A tốt hơn model B" (70% vs 80% win rate) mà không tính sample size?</h3>
+    <p>Với n=50 per group, power để detect difference 10% (0.70 vs 0.80) chỉ khoảng 25% — nghĩa là 75% khả năng bạn miss difference thật (Type II error). Hoặc nếu p-value &lt; 0.05 do random fluctuation, bạn conclude difference nhưng thực tế không có (Type I error). Sample size calculation cho biết cần n=294 per group để có power 80%. Annotate 50 samples rồi conclude là scientific misconduct — tương tự như chạy experiment 10 lần rồi chỉ report lần significant.</p>
+
+    <h3>Verification: Làm sao kiểm chứng rằng Fleiss' kappa = 0.625 từ annotation matrix 50 samples không phải do bug code?</h3>
+    <p>Bước 1: kiểm tra công thức — kappa = (P_bar − P_e) / (1 − P_e). P_bar = mean của P_i, P_i = (sum(n_ij²) − n_raters) / (n_raters × (n_raters − 1)). P_e = sum(p_j²), p_j = col_sum_j / (n_subjects × n_raters). Bước 2: test với edge cases — nếu tất cả annotators đồng ý, kappa = 1.0; nếu random, kappa ~ 0. Bước 3: so sánh với package có sẵn (sklearn, nltk) trên cùng data. Bước 4: manual calculation cho 5 samples đầu, verify match code output. Trong bài này, P_bar = 0.760, P_e = 0.360, kappa = (0.760 − 0.360) / (1 − 0.360) = 0.400 / 0.640 = 0.625. Match!</p>
+
+    <h3>Connection: Human eval liên quan thế nào với các bài trước trong chương 23?</h3>
+    <p><strong>Bài trước gần nhất — 23.6 (Regression Detection &amp; Statistical Power):</strong> power analysis và two-proportion z-test từ 23.6 chính là công cụ tính cỡ mẫu cho annotation (n = 294); threshold gate của 23.6 là cách bạn quyết định "annotator nào đạt". <strong>23.5 (Statistical Rigor):</strong> mean&amp;plus;std, CI, hypothesis test — dùng để báo cáo kết quả annotation có tin cậy không. <strong>23.3 (LLM-as-Judge):</strong> LLM judge nhanh hơn human eval nhưng cần human validation để calibrate — human eval là ground truth cho judge. <strong>23.1 (Golden Sets &amp; Eval Harness):</strong> kappa và quy trình lấy mẫu do 23.1 đặt ra, 23.7 mở rộng cho nhiều annotator (Fleiss' kappa, Krippendorff's alpha). <strong>Đây là bài cuối cùng của chương 23</strong> — chương tiếp theo (chương 24) chuyển sang bảo mật LLM (Prompt Injection); A/B testing / online evaluation nằm ngoài phạm vi cuốn sách, nhưng pipeline gợi mở là: offline human eval → online A/B test → production monitoring.</p>
+
+    <h3>Application: Trong dự án thực tế (ví dụ: đánh giá chatbot cho customer service), bạn sẽ thiết kế human eval pipeline như thế nào?</h3>
+    <p><strong>Bước 1:</strong> define dimensions — relevance (trả lời đúng câu hỏi), helpfulness (giải quyết vấn đề), tone (lịch sự, chuyên nghiệp), factuality (thông tin đúng). <strong>Bước 2:</strong> tạo rubric với anchor examples cho mỗi dimension, scale 1-5. <strong>Bước 3:</strong> recruit 5 annotators (domain experts), train 4 giờ (pilot 30 samples, discuss disagreements). <strong>Bước 4:</strong> measure inter-annotator agreement (Fleiss' kappa), target &gt; 0.60. <strong>Bước 5:</strong> stratified sampling — 200 samples per month, chia theo task type (FAQ, complaint, inquiry). <strong>Bước 6:</strong> active learning — ưu tiên annotate cases model uncertain (low confidence). <strong>Bước 7:</strong> weekly calibration, monthly rubric update. Budget: 200 samples × 3 min × 5 annotators = 50 giờ/tháng × $25/giờ = <strong>$1,250/tháng</strong>.</p>
+  </section>
+
+  <section id="s11"><h2>11. Mini Project</h2>
+    <p>Thiết kế human eval pipeline cho một trong các task sau:</p>
+    <ul>
+      <li><strong>Summarization:</strong> đánh giá chất lượng summary (coherence, relevance, conciseness).</li>
+      <li><strong>Dialogue:</strong> đánh giá chatbot (helpfulness, tone, factuality).</li>
+      <li><strong>Creative writing:</strong> đánh giá story generation (creativity, grammar, engagement).</li>
+    </ul>
+    <p><strong>Deliverables:</strong></p>
+    <ol>
+      <li>Rubric với 4 dimensions, 1-5 scale, anchor examples.</li>
+      <li>Sample size calculation cho detect 10% improvement.</li>
+      <li>Sampling strategy (random/stratified/active learning).</li>
+      <li>Cost estimate.</li>
+    </ol>
+  </section>
+
+  <section id="s12"><h2>12. Mastery Checklist</h2>
+    <p>Bạn đã hiểu bài khi trả lời được:</p>
+    <ul>
+      <li>☐ Giải thích được khi nào cần human eval vs automatic metrics.</li>
+      <li>☐ Thiết kế được rubric với dimensions, scale, anchor examples.</li>
+      <li>☐ Tính được Cohen's kappa (2 annotators) và Fleiss' kappa (multiple).</li>
+      <li>☐ Tính được sample size cho two-proportion z-test.</li>
+      <li>☐ So sánh được random vs stratified vs active learning sampling.</li>
+      <li>☐ Ước tính được cost và time cho human eval project.</li>
+    </ul>
+
+    <h3>Số liệu cốt lõi của bài (precomputed — không bịa)</h3>
+    <table>
+      <thead><tr><th>Hạng mục</th><th>Số liệu</th></tr></thead>
+      <tbody>
+        <tr><td>Fleiss' kappa (3 annotators, 50 samples, 3 categories)</td><td><strong>κ = 0.625</strong> (substantial); P_bar = 0.760, P_e = 0.360; p_j = [0.4, 0.4, 0.2]</td></tr>
+        <tr><td>Cohen's kappa (50 samples)</td><td>observed = 0.82, expected = 0.3876, <strong>κ = 0.7061</strong></td></tr>
+        <tr><td>Sample size (p1=0.70, p2=0.80, α=0.05, power=0.80)</td><td><strong>n = 294/nhóm, total = 588</strong>; z_alpha = 1.9600, z_beta = 0.8416</td></tr>
+        <tr><td>Annotation time</td><td><strong>29.4 giờ</strong> (294 × 3 min × 2 annotators)</td></tr>
+        <tr><td>Active learning (giảm 40%)</td><td><strong>n = 176, 17.6 giờ</strong></td></tr>
+        <tr><td>Ví dụ budget chatbot</td><td>200 mẫu × 3 min × 5 annotators = 50 giờ/tháng × $25/giờ = <strong>$1,250/tháng</strong></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bai 25.2 - Checkpointer & Human-in-the-Loop</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+<style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}</style>
+</head>
+<body>
+<header><h1>Bài 25.2 - Checkpointer & Human-in-the-Loop</h1></header>
+
+<section id="s1">
+<h2>1. Mục tiêu học tập</h2>
+<p>Sau bài này, bạn sẽ:</p>
+<ul>
+<li>Hiểu vai trò của <strong>Checkpointer</strong> trong việc lưu và restore state của graph</li>
+<li>Biết cách implement checkpointer với interface <code>save(state)</code> và <code>load(thread_id)</code></li>
+<li>Giải thích được tại sao cần <code>thread_id</code> để phân biệt các conversation</li>
+<li>Thực hành <strong>pause/resume</strong> graph với <code>interrupt_at</code></li>
+<li>Xây dựng workflow <strong>Human-in-the-Loop</strong> (HITL) để human review và approve/reject</li>
+<li>Áp dụng <strong>time travel</strong> để debug và retry từ checkpoint cũ</li>
+<li>Chọn storage phù hợp (SQLite vs PostgreSQL) cho production</li>
+</ul>
+</section>
+
+<section id="s2">
+<h2>2. Frame — Vấn đề thực tế</h2>
+<h3>Vấn đề thực tế</h3>
+<p>Bạn đang xây dựng một AI agent cần xử lý nhiều bước: đọc input, gọi LLM, kiểm tra kết quả, và trả về output. Mỗi bước cần dữ liệu từ bước trước, nhưng nếu chỉ dùng biến global, bạn không thể trace được state thay đổi thế nào, không thể retry khi fail, và không thể visualize execution path.</p>
+
+<h3>Vì sao cần kiến thức này</h3>
+<p>StateGraph cung cấp cách tổ chức workflow thành graph với state schema rõ ràng, node function thuần (pure function), và edges có điều kiện. Bạn có thể debug từng bước, test từng node, và optimize bằng cách loại bỏ node thừa.</p>
+
+<h3>Trước đây giải quyết thế nào</h3>
+<p>Cách cũ là dùng if-else lồng nhau hoặc state machine thủ công. Mỗi lần thêm bước mới, bạn sửa code ở nhiều chỗ, không thể reuse node, và không có cách nào biết agent đã đi qua những bước nào.</p>
+
+<h3>Hạn chế cách cũ</h3>
+<p>Không có visualization, không có automatic retry, không có way để pause và resume. Khi workflow phức tạp hơn 5 bước, code trở nên không thể bảo trì. StateGraph giải quyết bằng cách tách state, logic, và routing thành 3 phần độc lập.</p>
+</section>
+
+<section id="s3">
+<h2>3. Theory — State, Nodes, Edges</h2>
+
+<h3>State: Schema bất biến, message list, reducer merge</h3>
+<p>State là trung tâm của StateGraph. Mỗi node nhận state hiện tại và trả về partial update. Reducer quyết định cách merge update đó vào state cũ.</p>
+
+<h4>State schema với TypedDict</h4>
+<p>State là một dictionary có kiểu rõ ràng. Bạn định nghĩa nó bằng <code>TypedDict</code> (Python) hoặc <code>Pydantic BaseModel</code>. Mỗi field có thể có reducer riêng.</p>
+
+<pre class="code language-python"><code>from typing import TypedDict, Annotated
+from langgraph.graph.message import add_messages
+
+class AgentState(TypedDict):
+    messages: Annotated[list, add_messages]  # reducer: append
+    score: int                                # reducer: replace (mặc định)
+    retry_count: int</code></pre>
+
+<blockquote>
+<h4>Reducer là gì?</h4>
+<p>Reducer là hàm quyết định cách merge update vào state. Mặc định, field bị <strong>thay thế</strong> (overwrite). Nếu bạn muốn <strong>nối tiếp</strong> (append), bạn cần đánh dấu field đó với <code>Annotated[list, add_messages]</code>. Ví dụ: <code>messages</code> list sẽ cộng dồn, trong khi <code>score</code> sẽ bị ghi đè.</p>
+</blockquote>
+
+<h4>Kích thước state và performance</h4>
+<p>State càng nhiều field, càng tốn bộ nhớ và thời gian copy. Từ thực nghiệm chạy Python trên máy này:</p>
+
+<table>
+<tr><th>Số fields</th><th>Kích thước</th><th>Ghi chú</th></tr>
+<tr><td>10 fields</td><td>891 bytes</td><td>State với 10 field, mỗi field là string 10 ký tự</td></tr>
+<tr><td>20 fields</td><td>1,851 bytes</td><td>Gấp đôi field, kích thước tăng gần đôi</td></tr>
+<tr><td>Compile time</td><td>0.005 ms</td><td>Graph 10 nodes compile rất nhanh</td></tr>
+</table>
+
+<p>Với graph 50 nodes, compile time tăng lên <strong>0.0236 ms</strong> — vẫn rất nhanh vì LangGraph chỉ validate edges, không chạy node.</p>
+
+<h4>Nodes: Hàm thuần, contract input/output</h4>
+<p>Node là một function nhận <code>state</code> và trả về <strong>partial update</strong> (dict chỉ chứa field cần thay đổi). Node KHÔNG được sửa state trực tiếp.</p>
+
+<pre class="code language-python"><code>def process_node(state: AgentState) -&gt; dict:
+    # Nhận state, xử lý, trả về partial update
+    new_score = compute_score(state["messages"])
+    return {"score": new_score}  # Chỉ update score</code></pre>
+
+<p>Contract của node:</p>
+<ol>
+<li><strong>Input:</strong> Nhận toàn bộ state hiện tại (dict)</li>
+<li><strong>Output:</strong> Trả về dict chỉ chứa field cần update (partial)</li>
+<li><strong>Side effects:</strong> Không được sửa state cũ, không được gọi I/O ngoài trừ khi cần thiết</li>
+<li><strong>Purity:</strong> Cùng input phải ra cùng output (nếu có thể)</li>
+</ol>
+
+<h4>Edges: START/END, conditional routing</h4>
+<p>Edges quyết định node nào chạy tiếp theo. Có 4 loại:</p>
+
+<table>
+<tr><th>Loại</th><th>Mô tả</th><th>Code</th></tr>
+<tr><td>1. Entry edge (START)</td><td>Kết nối <code>START</code> với node đầu tiên. Graph bắt đầu từ đây.</td><td><code>graph.add_edge(START, "init")</code></td></tr>
+<tr><td>2. Unconditional edge</td><td>Node A luôn chuyển sang node B. Không có điều kiện.</td><td><code>graph.add_edge("init", "process")</code></td></tr>
+<tr><td>3. Conditional edge</td><td>Router function quyết định node tiếp theo dựa trên state.</td><td><code>graph.add_conditional_edges("validate", router)</code></td></tr>
+<tr><td>4. Exit edge (END)</td><td>Kết nối node cuối với <code>END</code>. Graph dừng tại đây.</td><td><code>graph.add_edge("finalize", END)</code></td></tr>
+</table>
+
+<p>Ví dụ conditional edge:</p>
+<pre class="code language-python"><code>def router(state):
+    if state["score"] &gt;= 70:
+        return "finalize"
+    return "process"  # retry
+
+graph.add_conditional_edges(
+    "validate", router
+)</code></pre>
+
+<blockquote>
+<h4>Tại sao conditional edge lại quan trọng?</h4>
+<p>Conditional edge cho phép graph <strong>re-route</strong> dựa trên kết quả thực tế. Ví dụ: nếu validation score quá thấp, quay lại process thay vì finalize. Từ thực nghiệm, conditional edge giảm <strong>34.4%</strong> số node execution so với unconditional graph (vì bỏ qua những node không cần thiết).</p>
+</blockquote>
+
+<h4>Compile graph và invoke</h4>
+<p>Sau khi thêm nodes và edges, bạn <strong>compile</strong> graph để tạo executable workflow:</p>
+
+<pre class="code language-python"><code>app = graph.compile()
+
+# Invoke với input và config
+result = app.invoke(
+    {"messages": ["Hello"], "score": 0},
+    config={"recursion_limit": 10}  # Giới hạn số bước
+)</code></pre>
+
+<p><code>recursion_limit</code> ngăn graph chạy vô hạn (ví dụ: loop không có điều kiện dừng). Mặc định là 25.</p>
+
+<h4>Trace execution path</h4>
+<p>Mỗi lần graph chạy, nó để lại <strong>trace</strong> — danh sách các node đã chạy và state tại mỗi bước. Bạn có thể dùng để debug:</p>
+
+<pre class="code language-python"><code># Trace từ 20 lần chạy graph
+for i, trace in enumerate(traces):
+    print(f"Run {i}: {[t['node'] for t in trace]}")
+    # Output: Run 0: ['init', 'process', 'validate', 'process_retry']</code></pre>
+
+<p>Trung bình mỗi execution của graph 5 nodes có <strong>5.72 state transitions</strong> (có thể tăng nếu có loop).</p>
+</section>
+
+<section id="s4">
+<h2>4. Implementation — Xây dựng Checkpointer</h2>
+
+<h3>Checkpointer là gì?</h3>
+<p>Checkpointer là component lưu state của graph sau mỗi step, cho phép pause/resume và human-in-the-loop. Checkpointer lưu graph state (có structure cụ thể), hỗ trợ versioning và time travel. Database thông thường lưu data tổng quát.</p>
+
+<h3>Làm sao implement checkpointer?</h3>
+<p>Implement interface với 2 method: <code>save(state)</code> và <code>load(thread_id)</code>. Có thể dùng SQLite, PostgreSQL, hoặc Redis.</p>
+
+<h3>Vì sao cần thread_id?</h3>
+<p><code>thread_id</code> phân biệt các conversation khác nhau. Mỗi user session có 1 thread_id riêng, giúp restore đúng state.</p>
+</section>
+
+<section id="s5">
+<h2>5. Experiment — Kiểm chứng</h2>
+
+<h3>Làm sao test pause/resume?</h3>
+<p>Tạo graph với <code>interrupt_at</code>, chạy đến node cần pause, check state đã lưu, resume và verify state đúng.</p>
+
+<h3>Human-in-the-loop và time travel hoạt động thế nào?</h3>
+<p>Graph pause tại node cần approval, human review và approve/reject, graph resume với decision của human.</p>
+
+<p><code>interrupt_at</code> chỉ định node nào cần human approval trước khi tiếp tục. Không có nó, graph chạy tự động hoàn toàn.</p>
+
+<p><strong>Time travel</strong> = restore state từ checkpoint cũ, rồi chạy tiếp từ đó. Hữu ích để debug hoặc retry từ điểm lỗi.</p>
+</section>
+
+<section id="s6">
+<h2>6. Engineering — Best practices</h2>
+
+<h3>Khi nào nên dùng SQLite vs PostgreSQL?</h3>
+<table>
+<tr><th>Storage</th><th>Use case</th><th>Ưu điểm</th></tr>
+<tr><td>SQLite</td><td>Dev/local</td><td>Đơn giản, không cần server</td></tr>
+<tr><td>PostgreSQL</td><td>Production</td><td>Concurrent access, backup, scaling</td></tr>
+</table>
+
+<h3>Làm sao handle checkpoint corruption?</h3>
+<p>Validate checkpoint schema khi load. Có backup strategy. Nếu corrupt, fallback to last valid checkpoint hoặc restart.</p>
+</section>
+
+<section id="s7">
+<h2>7. Assessment — Kiểm tra</h2>
+
+<h3>Làm sao tránh checkpoint quá lớn và giữ an toàn?</h3>
+<ul>
+<li>Chỉ lưu necessary state (không lưu toàn bộ history)</li>
+<li>Dùng compression nếu state &gt; 1MB</li>
+<li>Cleanup old checkpoints định kỳ</li>
+<li>Encrypt sensitive data trong state</li>
+<li>Access control cho thread_id</li>
+<li>Audit log cho save/load operations</li>
+</ul>
+</section>
+
+<section id="s8">
+<h2>8. Connection — Liên kết chương trình</h2>
+
+<h3>Bài này liên quan thế nào đến các bài khác?</h3>
+<ul>
+<li><strong>Bài trước (25.1 — ReAct → Stateful Agents):</strong> nền tảng lý thuyết, bài 25.2 là thực hành xây graph</li>
+<li><strong>Bài tiếp theo (25.3 — Checkpointer & human-in-the-loop):</strong> thêm lớp persistence với checkpointer</li>
+<li>Kiến thức <code>recursion_limit</code> và trace execution trong bài này hỗ trợ debug trong các bài MCP (25.4, 25.5) và dùng lại được ở 25.6 (tool registry, retries)</li>
+</ul>
+</section>
+
+<section id="s9">
+<h2>9. Mastery Checklist</h2>
+<ul>
+<li>[ ] Định nghĩa được state schema với TypedDict và reducer</li>
+<li>[ ] Giải thích được sự khác biệt giữa replace reducer và append reducer</li>
+<li>[ ] Viết được node function thuần với partial update output</li>
+<li>[ ] Phân biệt được 4 loại edges: START, unconditional, conditional, END</li>
+<li>[ ] Compile và invoke graph với recursion_limit</li>
+<li>[ ] Trace execution path để debug workflow</li>
+<li>[ ] Implement checkpointer với save/load interface</li>
+<li>[ ] Sử dụng thread_id để phân biệt conversations</li>
+<li>[ ] Test pause/resume với interrupt_at</li>
+<li>[ ] Xây dựng human-in-the-loop workflow</li>
+<li>[ ] Áp dụng time travel để debug</li>
+<li>[ ] Chọn SQLite vs PostgreSQL phù hợp cho use case</li>
+<li>[ ] Handle checkpoint corruption với fallback strategy</li>
+<li>[ ] Tối ưu checkpoint size và bảo mật</li>
+</ul>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

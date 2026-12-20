@@ -1,0 +1,994 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bai 21.5 - docker-compose + Healthcheck + Smoke Test</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+<style>
+body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7;color:#151922;background:#ffffff}
+h1{border-bottom:3px solid #2f6fed;padding-bottom:8px;color:#151922}
+h2{color:#2f6fed;margin-top:2rem}
+h3{color:#1f77b4}
+pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto;border:1px solid #e2e8f0}
+code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:0.88em;background:#eef1f6;padding:2px 6px;border-radius:4px}
+pre code{background:none;padding:0}
+table{border-collapse:collapse;width:100%;margin:12px 0}
+th,td{border:1px solid #e2e8f0;padding:8px 12px;text-align:left}
+th{background:#f0f4ff;font-weight:600}
+blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff;margin:12px 0}
+.math-block{background:#f9f9fb;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:12px 0;overflow-x:auto;text-align:center}
+.en{display:block;font-size:0.88rem;color:#5d6675;border-left:3px solid #dfe4ec;padding-left:12px;margin-bottom:8px;font-style:italic}
+.easybox{background:#f0f4ff;border:1px solid #d0dcf5;border-left:4px solid #2f6fed;border-radius:10px;padding:16px 20px;margin:16px 0}
+.easybox h3{font-size:0.9rem;color:#2f6fed;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:8px}
+.fx{background:#eef1f6;border:1px solid #e2e8f0;border-radius:8px;padding:10px 14px;font-family:"JetBrains Mono",monospace;font-size:0.85rem;margin:8px 0;display:inline-block;white-space:pre-line}
+.muted{color:#5d6675;font-size:0.9rem}
+.checklist{list-style:none;padding-left:0}
+.checklist li{padding:6px 0 6px 28px;position:relative;border-bottom:1px solid #eef1f6}
+.checklist li::before{content:"☐";position:absolute;left:0;color:#2f6fed;font-weight:700}
+.soc{background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;margin:8px 0}
+.soc summary{padding:12px 16px;cursor:pointer;font-weight:600;color:#2f6fed;list-style:none}
+.soc summary::before{content:"▸ ";color:#2f6fed}
+.soc-body{padding:0 16px 16px}
+.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:16px 0}
+.metric-card{background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:14px 18px}
+.metric-card .value{font-weight:700;font-size:1.4rem;color:#2f6fed}
+.metric-card .label{font-size:0.82rem;color:#5d6675}
+.knowledge-map{background:#f0f4ff;border:1px solid #d0dcf5;border-radius:12px;padding:20px;margin:16px 0}
+.knowledge-map h3{color:#2f6fed;margin-bottom:12px}
+.knowledge-map ul{list-style:none;padding:0}
+.knowledge-map li{padding:6px 0;border-bottom:1px dashed #d0dcf5}
+.knowledge-map li:last-child{border-bottom:none}
+.mini-project{background:#fff8ed;border:1px solid #ffd9a3;border-left:4px solid #ff7f0e;border-radius:10px;padding:16px 20px;margin:16px 0}
+.mini-project h3{color:#b35400}
+</style>
+</head>
+<body>
+
+<header>
+<h1>Bài 21.5 — docker-compose + Healthcheck + Smoke Test</h1>
+<p class="muted">Chapter 21 — Deployment &amp; MLOps | Level: intermediate | Run label: PRECOMPUTED FROM PYTHON</p>
+<p>Xây dựng multi-container ML application với docker-compose, kiểm soát health status bằng healthcheck, đảm bảo startup đúng thứ tự bằng service dependencies, và xác minh hệ thống hoạt động bằng smoke tests.</p>
+</header>
+
+<section id="s1">
+<h2>1. Mục tiêu học tập</h2>
+<p class="en">Learning objectives — what you will be able to do after this lesson.</p>
+<ul>
+<li>Viết <code>docker-compose.yml</code> hoàn chỉnh cho multi-container ML stack (API + DB + smoke test).</li>
+<li>Configure <strong>healthcheck</strong> với <code>test</code>, <code>interval</code>, <code>timeout</code>, <code>retries</code>, <code>start_period</code> phù hợp cho từng loại service.</li>
+<li>Sử dụng <code>depends_on</code> với <code>condition: service_healthy</code> để đảm bảo startup đúng thứ tự.</li>
+<li>Phân biệt <code>service_healthy</code> vs <code>service_started</code> và trade-offs giữa chúng.</li>
+<li>Thiết kế custom network cho service isolation và service discovery bằng container name.</li>
+<li>Quản lý volumes: named volumes cho persistent data, bind mounts cho development.</li>
+<li>Viết smoke test script kiểm tra <code>/health</code>, <code>model_loaded</code>, <code>/predict</code> endpoint.</li>
+<li>Tích hợp smoke test vào CI/CD pipeline (GitHub Actions) làm deployment gate.</li>
+<li>Troubleshoot các lỗi thường gặp: unhealthy container, connection refused, volume permission.</li>
+<li>Liên hệ Docker healthcheck với Kubernetes <code>livenessProbe</code> / <code>readinessProbe</code> / <code>startupProbe</code>.</li>
+</ul>
+<p><strong>Prerequisites:</strong> Lesson 21.4 (Dockerfile multi-stage), Docker CLI basics.</p>
+</section>
+
+<section id="s2">
+<h2>2. Vấn đề thực tế</h2>
+<p class="en">Problem-first frame — why this knowledge matters in production ML systems.</p>
+
+<blockquote>
+<strong>Vấn đề thực tế:</strong> Hệ thống ML production có nhiều container (API, database, model server, worker), nhưng chúng cần chạy đồng thời, khởi động đúng thứ tự, và được giám sát health status. Khi một service crash hoặc chưa ready, các service khác phải chờ đợi và retry tự động.
+</blockquote>
+
+<blockquote>
+<strong>Vì sao cần kiến thức này:</strong> Docker-compose giải quyết orchestration cơ bản: định nghĩa multi-container stack trong một file YAML, kiểm soát startup order bằng <code>depends_on</code> + <code>condition: service_healthy</code>, giám sát health bằng healthcheck commands, và xác minh hệ thống bằng smoke tests. Đây là nền tảng cho Kubernetes trong production scale lớn hơn.
+</blockquote>
+
+<blockquote>
+<strong>Trước đây giải quyết thế nào:</strong> Trước docker-compose: chạy từng container bằng <code>docker run</code> thủ công, script shell để start/stop, monitoring bằng cron jobs kiểm tra process. Cách này dễ sai thứ tự khởi động, khó maintain, không tự động restart khi crash.
+</blockquote>
+
+<blockquote>
+<strong>Hạn chế cách cũ:</strong> Không có health monitoring → API trả 500 trước khi model load xong. Không có service dependencies → worker crash vì DB chưa ready. Không có smoke test → deploy thành công nhưng model inference sai. Docker-compose + healthcheck + smoke test giải quyết cả ba vấn đề này.
+</blockquote>
+</section>
+
+<section id="s3">
+<h2>3. Theory — Docker Compose, Healthcheck, Service Dependencies</h2>
+<p class="en">Understand docker-compose.yml structure, healthcheck configuration, service dependencies with condition: service_healthy, networking, and volumes.</p>
+
+<h3>3.1. Docker Compose Structure</h3>
+<p><code>docker-compose.yml</code> định nghĩa stack services, networks, và volumes trong một file YAML.</p>
+
+<div class="easybox">
+<h3>Docker Compose Structure — Cấu trúc cơ bản</h3>
+<div class="fx">version: "3.8" → Spec version (optional trong Compose v2)
+services: → Map of service definitions
+networks: → Custom network definitions
+volumes: → Named volume definitions</div>
+<p class="muted" style="margin-top:8px">
+<strong>version</strong>: obsolete trong Compose v2 (từ 2020), nhưng nhiều project vẫn giữ.<br>
+<strong>services</strong>: mỗi service định nghĩa container với image/build, ports, environment, healthcheck, depends_on.<br>
+<strong>networks</strong>: custom network cho service isolation và discovery.<br>
+<strong>volumes</strong>: persistent storage cho model files, database data, logs.
+</p>
+</div>
+
+<h3>3.2. Service Definition</h3>
+<p>Mỗi service trong <code>services</code> map định nghĩa một container:</p>
+
+<table>
+<thead><tr><th>Field</th><th>Purpose</th><th>Example</th></tr></thead>
+<tbody>
+<tr><td><code>image</code></td><td>Pull image từ Docker Hub</td><td><code>postgres:15</code></td></tr>
+<tr><td><code>build</code></td><td>Build từ Dockerfile</td><td><code>build: .</code></td></tr>
+<tr><td><code>ports</code></td><td>Map host:container ports</td><td><code>"8000:8000"</code></td></tr>
+<tr><td><code>environment</code></td><td>Environment variables</td><td><code>["MODEL_PATH=/models/v1"]</code></td></tr>
+<tr><td><code>restart</code></td><td>Restart policy</td><td><code>unless-stopped</code></td></tr>
+<tr><td><code>healthcheck</code></td><td>Health check config</td><td>See below</td></tr>
+<tr><td><code>depends_on</code></td><td>Startup dependencies</td><td>See below</td></tr>
+<tr><td><code>volumes</code></td><td>Persistent storage</td><td><code>["pgdata:/var/lib/postgresql/data"]</code></td></tr>
+<tr><td><code>networks</code></td><td>Network attachment</td><td><code>["ml_network"]</code></td></tr>
+</tbody>
+</table>
+
+<h3>3.3. Healthcheck Configuration</h3>
+<p>Healthcheck định nghĩa cách Docker kiểm tra container có hoạt động đúng không. Nếu healthcheck fail liên tục, container chuyển sang trạng thái <code>unhealthy</code>.</p>
+
+<div class="easybox">
+<h3>Healthcheck Parameters — Tham số healthcheck</h3>
+<div class="fx">test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+interval: 30s → Thời gian giữa các lần check
+timeout: 10s → Timeout cho mỗi lần check
+retries: 3 → Số lần fail liên tiếp trước khi unhealthy
+start_period: 10s → Grace period khi container mới start</div>
+<p class="muted" style="margin-top:8px">
+<strong>test</strong>: command array (CMD hoặc CMD-SHELL). <code>CMD</code> exec form: <code>["CMD", "curl", "-f", "URL"]</code>. <code>CMD-SHELL</code> shell form: <code>["CMD-SHELL", "curl -f URL || exit 1"]</code>.<br>
+<strong>interval</strong>: thời gian giữa các health check. Càng ngắn → nhanh detect failure nhưng overhead nhiều hơn.<br>
+<strong>timeout</strong>: nếu health check không trả lời trong timeout, coi như fail.<br>
+<strong>retries</strong>: số lần fail liên tiếp trước khi container chuyển sang <code>unhealthy</code>.<br>
+<strong>start_period</strong>: grace period — health check fail trong start_period không tính vào retries. Quan trọng cho services cần load model lâu.
+</p>
+</div>
+
+<h3>3.4. Service Dependencies với Condition</h3>
+<p><code>depends_on</code> kiểm soát startup order. Với <code>condition: service_healthy</code>, service chỉ start khi dependency đã pass healthcheck:</p>
+
+<div class="fx">depends_on:
+  db:
+    condition: service_healthy
+    restart: true  # restart nếu db unhealthy</div>
+
+<p class="muted">
+<strong>service_started</strong>: dependency container đã start (không cần healthy).<br>
+<strong>service_healthy</strong>: dependency đã pass healthcheck. Phải có healthcheck định nghĩa cho dependency.<br>
+<strong>service_completed_successfully</strong>: dependency đã exit với code 0 (dùng cho init containers).<br>
+<strong>restart: true</strong>: nếu dependency chuyển sang unhealthy, restart service này.
+</p>
+
+<h3>3.5. Networking</h3>
+<p>Docker tạo default network cho compose stack. Services có thể communicate bằng container name (service discovery):</p>
+
+<table>
+<thead><tr><th>Network Type</th><th>Characteristics</th><th>Use Case</th></tr></thead>
+<tbody>
+<tr><td><strong>Default bridge</strong></td><td>Auto-created, all services connected</td><td>Simple stacks</td></tr>
+<tr><td><strong>Custom bridge</strong></td><td>Explicit definition, isolation từ services khác</td><td>Multi-stack environments</td></tr>
+<tr><td><strong>Host network</strong></td><td>Container dùng host network namespace</td><td>High-performance networking</td></tr>
+<tr><td><strong>None</strong></td><td>No network access</td><td>Security-critical containers</td></tr>
+</tbody>
+</table>
+
+<div class="fx">Service discovery: http://db:5432 → resolves container name "db" trong same network
+Port mapping: "8000:8000" → host port 8000 → container port 8000
+Internal communication: http://api:8000/predict → service "api" trong cùng network</div>
+
+<h3>3.6. Volumes</h3>
+<p>Volumes lưu trữ data persistent qua container lifecycle:</p>
+
+<table>
+<thead><tr><th>Volume Type</th><th>Path</th><th>Use Case</th></tr></thead>
+<tbody>
+<tr><td><strong>Named volume</strong></td><td><code>/var/lib/docker/volumes/</code></td><td>Database data, model artifacts</td></tr>
+<tr><td><strong>Bind mount</strong></td><td><code>./src:/app/src</code></td><td>Development (live reload)</td></tr>
+<tr><td><strong>tmpfs</strong></td><td><code>tmpfs:/tmp</code></td><td>Temporary data, sensitive data</td></tr>
+</tbody>
+</table>
+
+<div class="fx">volumes:
+  pgdata:  # Named volume
+    driver: local
+
+# In service definition:
+volumes:
+  - pgdata:/var/lib/postgresql/data  # Named volume
+  - ./models:/models:ro  # Bind mount, read-only
+  - type: tmpfs
+    target: /tmp  # tmpfs</div>
+
+<h3>3.7. Smoke Tests</h3>
+<p>Smoke tests là sanity checks sau khi deploy — đảm bảo API respond, model loaded, và endpoints hoạt động:</p>
+
+<div class="fx"># Health endpoint check
+curl -f http://localhost:8000/health || exit 1
+
+# Predict endpoint check
+curl -X POST http://localhost:8000/predict \
+  -H "Content-Type: application/json" \
+  -d '{"features": [1.0, 2.0, 3.0]}'
+
+# Model version check
+curl http://localhost:8000/health | jq .model_version</div>
+
+<p class="muted">
+<strong>Health endpoint</strong>: <code>GET /health</code> trả 200 OK nếu service healthy. Kiểm tra <code>model_loaded: true</code>.<br>
+<strong>Predict endpoint</strong>: <code>POST /predict</code> với sample input. Kiểm tra prediction và confidence trả về.<br>
+<strong>Model version</strong>: verify model version trong response khớp với expected version.<br>
+<strong>Exit codes</strong>: <code>exit 1</code> nếu fail → CI/CD pipeline fail deploy.
+</p>
+</section>
+
+<section id="s4">
+<h2>4. Implementation — Docker Compose cho ML Application</h2>
+<p class="en">Complete docker-compose.yml for multi-container ML stack with healthcheck, service dependencies, networking, and volumes.</p>
+
+<h3>4.1. Dockerfile cho FastAPI ML Service</h3>
+<p>Multi-stage Dockerfile: builder stage compiles dependencies, runtime stage runs FastAPI with model.</p>
+
+<pre class="code"><code class="language-dockerfile"># Dockerfile.ml-api
+# Stage 1: Builder
+FROM python:3.11-slim AS builder
+WORKDIR /build
+COPY requirements.txt .
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+
+# Stage 2: Runtime
+FROM python:3.11-slim AS runtime
+WORKDIR /app
+COPY --from=builder /install /usr/local
+# curl bắt buộc cho HEALTHCHECK — python:3.11-slim KHÔNG ship curl
+RUN apt-get update &amp;&amp; apt-get install -y --no-install-recommends curl &amp;&amp; rm -rf /var/lib/apt/lists/*
+COPY app/ ./app/
+COPY models/ ./models/
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=10s --retries=3 \
+  CMD curl -f http://localhost:8000/health || exit 1
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]</code></pre>
+
+<p class="en">The HEALTHCHECK instruction in Dockerfile is a fallback; docker-compose.yml healthcheck overrides it. curl must be installed in the runtime image (python:3.11-slim does not include it) or the healthcheck command fails with "curl: not found" and the service never becomes healthy.</p>
+
+<h3>4.2. docker-compose.yml — Multi-Container ML Stack</h3>
+<p>Compose file hoàn chỉnh cho ML stack với API + PostgreSQL:</p>
+
+<pre class="code"><code class="language-yaml"># docker-compose.yml
+services:
+  # ── FastAPI ML API ──
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.ml-api
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql://mluser:mlpass@db:5432/mldb
+      - MODEL_PATH=/models/model_v1.pkl
+      - LOG_LEVEL=INFO
+    volumes:
+      - ./models:/models:ro
+      - api_logs:/var/log/api
+    depends_on:
+      db:
+        condition: service_healthy
+        restart: true
+    healthcheck:
+      # curl phải có trong image (đã cài trong Dockerfile.ml-api —
+      # python:3.11-slim không ship curl; thiếu curl → healthcheck luôn fail)
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - ml_network
+
+  # ── PostgreSQL Database ──
+  db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: mluser
+      POSTGRES_PASSWORD: mlpass
+      POSTGRES_DB: mldb
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mluser -d mldb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - ml_network
+
+  # ── Smoke Test Runner ──
+  smoke_test:
+    build:
+      context: .
+      dockerfile: Dockerfile.smoke
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      - API_URL=http://api:8000
+      - EXPECTED_MODEL_VERSION=v1
+    networks:
+      - ml_network
+    restart: "no"
+
+volumes:
+  pgdata:
+  api_logs:
+
+networks:
+  ml_network:
+    driver: bridge</code></pre>
+
+<h3>4.3. Healthcheck Configuration Breakdown</h3>
+<p>Phân tích chi tiết healthcheck parameters:</p>
+
+<table>
+<thead><tr><th>Service</th><th>Test Command</th><th>Interval</th><th>Timeout</th><th>Retries</th><th>Start Period</th></tr></thead>
+<tbody>
+<tr><td><strong>api</strong></td><td><code>curl -f http://localhost:8000/health</code></td><td>30s</td><td>10s</td><td>3</td><td>10s</td></tr>
+<tr><td><strong>db</strong></td><td><code>pg_isready -U mluser -d mldb</code></td><td>10s</td><td>5s</td><td>5</td><td>10s</td></tr>
+</tbody>
+</table>
+
+<p><strong>API healthcheck</strong>: <code>curl -f</code> gửi GET request tới <code>/health</code>. Nếu HTTP status không 2xx/3xx → exit code != 0 → fail. <code>start_period: 10s</code> cho phép API load model trước khi bắt đầu tính retries.</p>
+<p><strong>DB healthcheck</strong>: <code>pg_isready</code> kiểm tra PostgreSQL accept connections. <code>retries: 5</code> với <code>interval: 10s</code> → DB có 50s để start trước khi bị đánh dấu unhealthy.</p>
+
+<h3>4.4. Service Dependencies &amp; Startup Order</h3>
+<p>Startup order với dependencies:</p>
+
+<div class="fx">Minh họa — số tròn minh họa, chưa chạy trong môi trường này
+Timeline:
+T+0s: docker compose up
+T+0s: db start (postgres:15-alpine)
+T+2s: db accepts connections → healthy
+T+2s: api starts (depends_on db: service_healthy)
+T+4s: api loads model → healthy
+T+4s: smoke_test starts (depends_on api: service_healthy)
+T+6s: smoke_test verifies endpoints → exit 0
+T+6s: All services healthy ✓</div>
+
+<p class="en">Without condition: service_healthy, depends_on only waits for container start, not readiness — API may crash if DB not ready.</p>
+
+<h3>4.5. Network Configuration</h3>
+<p>Network isolation và service discovery:</p>
+
+<div class="fx"># Service discovery (internal)
+API → http://db:5432 (PostgreSQL)
+API → http://localhost:8000/health (self)
+
+# Port mapping (external)
+Host :8000 → Container :8000 (API)
+DB :5432 → NOT exposed to host (internal only)
+
+# Network isolation
+ml_network: all services connected
+No external network access (default)</div>
+
+<h3>4.6. Volumes Configuration</h3>
+
+<table>
+<thead><tr><th>Volume</th><th>Type</th><th>Mount Point</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>pgdata</code></td><td>Named</td><td><code>/var/lib/postgresql/data</code></td><td>PostgreSQL data (survive restart)</td></tr>
+<tr><td><code>api_logs</code></td><td>Named</td><td><code>/var/log/api</code></td><td>API logs (persist for debugging)</td></tr>
+<tr><td><code>./models</code></td><td>Bind mount</td><td><code>/models</code></td><td>ML model files (read-only)</td></tr>
+<tr><td><code>./init.sql</code></td><td>Bind mount</td><td><code>/docker-entrypoint-initdb.d/init.sql</code></td><td>DB initialization script</td></tr>
+</tbody>
+</table>
+
+<h3>4.7. Smoke Test Script</h3>
+
+<pre class="code"><code class="language-bash"># smoke_test.sh
+#!/bin/bash
+set -e
+
+API_URL="${API_URL:-http://localhost:8000}"
+EXPECTED_MODEL="${EXPECTED_MODEL_VERSION:-v1}"
+
+echo "=== SMOKE TEST: ${API_URL} ==="
+
+# 1. Health endpoint
+echo "1. Checking /health ..."
+HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" "${API_URL}/health")
+if [ "${HTTP_STATUS}" != "200" ]; then
+  echo "   FAIL: /health returned ${HTTP_STATUS}"
+  exit 1
+fi
+echo "   OK: /health returned 200"
+
+# 2. Model loaded check
+MODEL_LOADED=$(curl -s "${API_URL}/health" | python3 -c "import sys,json; print(json.load(sys.stdin).get('model_loaded', False))")
+if [ "${MODEL_LOADED}" != "True" ]; then
+  echo "   FAIL: model_loaded is ${MODEL_LOADED}"
+  exit 1
+fi
+echo "   OK: model_loaded: True"
+
+# 3. Model version check
+MODEL_VERSION=$(curl -s "${API_URL}/health" | python3 -c "import sys,json; print(json.load(sys.stdin).get('model_version', 'unknown'))")
+if [ "${MODEL_VERSION}" != "${EXPECTED_MODEL}" ]; then
+  echo "   FAIL: model_version is ${MODEL_VERSION}, expected ${EXPECTED_MODEL}"
+  exit 1
+fi
+echo "   OK: model_version: ${MODEL_VERSION}"
+
+# 4. Predict endpoint
+PREDICT_RESPONSE=$(curl -s -X POST "${API_URL}/predict" \
+  -H "Content-Type: application/json" \
+  -d '{"features": [1.0, 2.0, 3.0]}')
+PREDICTION=$(echo "${PREDICT_RESPONSE}" | python3 -c "import sys,json; print(json.load(sys.stdin).get('prediction', 'missing'))")
+if [ "${PREDICTION}" == "missing" ] || [ -z "${PREDICTION}" ]; then
+  echo "   FAIL: predict returned no prediction"
+  exit 1
+fi
+echo "   OK: predict returned prediction: ${PREDICTION}"
+
+echo "=== ALL SMOKE TESTS PASSED ==="
+exit 0</code></pre>
+
+<p class="en">Smoke test runs as a separate container (smoke_test service) that depends on api: service_healthy — ensures API is ready before testing.</p>
+
+<h3>4.8. Running the Stack</h3>
+
+<div class="fx"># Start all services (detached)
+docker compose up -d
+
+# Check service status
+docker compose ps
+
+# View logs
+docker compose logs -f api
+
+# Run smoke test manually
+docker compose run --rm smoke_test
+
+# Stop all services
+docker compose down
+
+# Stop + remove volumes (DESTRUCTIVE)
+docker compose down -v</div>
+</section>
+
+<section id="s5">
+<h2>5. Experiment — Healthcheck &amp; Smoke Test Lab</h2>
+<p class="en">Interactive experiments with healthcheck parameters, service dependencies, and smoke test patterns. Data precomputed from Python (numbers_output.json).</p>
+
+<h3>5.1. Precomputed Metrics (from Python)</h3>
+<p class="muted">Run label: <strong>PRECOMPUTED FROM PYTHON</strong> — values computed by <code>python3 compute_numbers.py</code>.</p>
+
+<div class="metric-grid">
+<div class="metric-card">
+<div class="value">0.003 ms</div>
+<div class="label">Healthcheck mean latency</div>
+</div>
+<div class="metric-card">
+<div class="value">0.017 ms</div>
+<div class="label">Healthcheck p99 latency</div>
+</div>
+<div class="metric-card">
+<div class="value">70.2 ms</div>
+<div class="label">Container startup mean</div>
+</div>
+<div class="metric-card">
+<div class="value">0.154 ms</div>
+<div class="label">Network round-trip mean</div>
+</div>
+<div class="metric-card">
+<div class="value">350.3 ms</div>
+<div class="label">Dependency resolution mean</div>
+</div>
+</div>
+
+<h3>5.2. Healthcheck Configuration Matrix</h3>
+<p>Chọn healthcheck configuration và quan sát detection behavior:</p>
+
+<table>
+<thead><tr><th>Scenario</th><th>Interval</th><th>Timeout</th><th>Retries</th><th>Start Period</th><th>Detection Time (worst case)</th></tr></thead>
+<tbody>
+<tr><td><strong>fast-fail</strong></td><td>5s</td><td>3s</td><td>3</td><td>5s</td><td>18s = (3×5)+3</td></tr>
+<tr><td><strong>balanced</strong></td><td>30s</td><td>10s</td><td>3</td><td>10s</td><td>40s = (3×30)+10</td></tr>
+<tr><td><strong>lenient</strong></td><td>60s</td><td>20s</td><td>5</td><td>30s</td><td>320s = (5×60)+20</td></tr>
+</tbody>
+</table>
+
+<p><strong>Công thức detection time (worst case):</strong></p>
+<div class="fx">detection_time = (retries × interval) + timeout</div>
+
+<p><strong>Checks per hour:</strong></p>
+<div class="fx">checks_per_hour = 3600 / interval
+fast-fail: 720 checks/hour
+balanced: 120 checks/hour
+lenient: 60 checks/hour</div>
+
+<p class="muted" style="border-left:3px solid #ff7f0e; padding-left:12px">
+<strong>Minh họa — chưa chạy trong môi trường này:</strong> Docker container startup time, healthcheck latency thật, và network overhead giữa containers yêu cầu Docker daemon. Các metrics dưới đây được simulate bằng Python (JSON serialization, time.sleep) và represent typical values.
+</p>
+
+<h3>5.3. Service Dependency Resolution Time</h3>
+<p>So sánh startup time với và không có healthcheck dependency:</p>
+
+<table>
+<thead><tr><th>Condition</th><th>DB Health Time</th><th>API Start Time</th><th>Total Startup</th><th>Failure Risk</th></tr></thead>
+<tbody>
+<tr><td><code>service_healthy</code> (safe)</td><td>2s</td><td>3s (model load)</td><td>~7s</td><td>Low</td></tr>
+<tr><td><code>service_started</code> (risky)</td><td>0s (no wait)</td><td>3s (model load)</td><td>~3s</td><td>High — crash if DB not ready</td></tr>
+</tbody>
+</table>
+
+<div class="fx">Timeline với service_healthy (DB health time = 2s):
+T+0s: db start
+T+2s: db healthy
+T+2s: api start (waited for db)
+T+5s: api healthy (model loaded)
+T+5s: smoke_test start
+T+7s: smoke_test done → exit 0
+
+Timeline với service_started (risky):
+T+0s: db start, api start (simultaneous)
+T+1s: api tries db:5432 → connection refused → crash
+T+1s: api restart (restart: unless-stopped)
+T+3s: db ready
+T+3s: api retry → success
+T+6s: api healthy
+→ 2 wasted restarts, slower total time</div>
+
+<h3>5.4. Smoke Test Response Checker</h3>
+<p>Nhập response từ <code>/health</code> endpoint và kiểm tra smoke test:</p>
+
+<p><strong>Example passing response:</strong></p>
+<pre class="code"><code class="language-json">{
+  "status": "healthy",
+  "model_loaded": true,
+  "model_version": "v1",
+  "uptime_seconds": 42
+}</code></pre>
+
+<p><strong>Example failing response:</strong></p>
+<pre class="code"><code class="language-json">{
+  "status": "unhealthy",
+  "model_loaded": false,
+  "model_version": null,
+  "error": "Model file not found"
+}</code></pre>
+
+<p><strong>Smoke test checks:</strong></p>
+<ol>
+<li><code>status</code> field exists and equals <code>"healthy"</code></li>
+<li><code>model_loaded</code> is <code>true</code></li>
+<li><code>model_version</code> matches <code>EXPECTED_MODEL_VERSION</code></li>
+<li><code>uptime_seconds</code> present (optional but good practice)</li>
+</ol>
+
+<h3>5.5. Network Service Discovery</h3>
+<p>Visualize Docker network topology:</p>
+
+<p><strong>Default bridge network:</strong></p>
+<div class="fx">┌─────────────────────────────────────┐
+│  Default Bridge Network             │
+│  (Auto-created by docker-compose)   │
+│                                     │
+│  ┌─────────┐     ┌─────────┐        │
+│  │   api   │ ──→ │   db    │        │
+│  │  :8000  │     │  :5432  │        │
+│  └─────────┘     └─────────┘        │
+└─────────────────────────────────────┘
+Host :8000 → api :8000 (external)
+db :5432 → internal only</div>
+
+<p><strong>Custom ml_network:</strong></p>
+<div class="fx">┌─────────────────────────────────────────────┐
+│  Custom ml_network (explicitly defined)     │
+│                                             │
+│  ┌─────┐   ┌─────┐   ┌────────────┐        │
+│  │ api │──→│ db  │   │ smoke_test │        │
+│  │:8000│   │:5432│←──│  → api:8000│        │
+│  └─────┘   └─────┘   └────────────┘        │
+└─────────────────────────────────────────────┘
+Service discovery: http://api:8000, http://db:5432</div>
+
+<p><strong>Isolated (db no external):</strong></p>
+<div class="fx">┌──────────────────────┐  ┌──────────────────────┐
+│  internal network    │  │  external network    │
+│  (internal: true)    │  │  (driver: bridge)    │
+│                      │  │                      │
+│  ┌─────────┐         │  │  ┌─────────┐         │
+│  │   db    │         │  │  │   api   │         │
+│  │  :5432  │←────────┼──┼──│  :8000  │         │
+│  └─────────┘         │  │  └─────────┘         │
+└──────────────────────┘  └──────────────────────┘
+api connected to both networks
+db connected to internal only → NOT accessible externally</div>
+</section>
+
+<section id="s6">
+<h2>6. Engineering — Best Practices &amp; Production Patterns</h2>
+<p class="en">Healthcheck tuning, network security, volume management, CI/CD integration, and troubleshooting patterns.</p>
+
+<h3>6.1. Healthcheck Tuning Guide</h3>
+
+<table>
+<thead><tr><th>Service Type</th><th>Interval</th><th>Timeout</th><th>Retries</th><th>Start Period</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td><strong>FastAPI (light model)</strong></td><td>30s</td><td>10s</td><td>3</td><td>10s</td><td>Model load &lt;5s</td></tr>
+<tr><td><strong>FastAPI (heavy model)</strong></td><td>30s</td><td>30s</td><td>5</td><td>60s</td><td>Model load 30-60s</td></tr>
+<tr><td><strong>PostgreSQL</strong></td><td>10s</td><td>5s</td><td>5</td><td>10s</td><td>pg_isready fast</td></tr>
+<tr><td><strong>Redis</strong></td><td>10s</td><td>5s</td><td>3</td><td>5s</td><td>ping fast</td></tr>
+<tr><td><strong>ML Worker</strong></td><td>60s</td><td>20s</td><td>3</td><td>30s</td><td>Long-running jobs</td></tr>
+</tbody>
+</table>
+
+<p class="en">Rule of thumb: start_period should be 2x your longest expected startup time; interval should be 10x your timeout for accurate detection.</p>
+
+<h3>6.2. Network Security Patterns</h3>
+
+<pre class="code"><code class="language-yaml"># Pattern 1: Internal-only database
+networks:
+  internal:
+    internal: true  # No external access
+  external:
+    driver: bridge
+
+services:
+  db:
+    networks: [internal]  # Only internal
+  api:
+    networks: [internal, external]  # Bridge both
+
+# Pattern 2: Port exposure control
+ports:
+  - "127.0.0.1:8000:8000"  # Localhost only
+  - "0.0.0.0:8000:8000"    # All interfaces</code></pre>
+
+<h3>6.3. Volume Management</h3>
+
+<pre class="code"><code class="language-yaml"># Production: named volumes
+volumes:
+  - pgdata:/var/lib/postgresql/data
+  - model_cache:/models/cache
+
+# Development: bind mounts with live reload
+volumes:
+  - ./src:/app/src
+  - ./models:/models:ro  # Read-only
+
+# Backup strategy
+docker run --rm -v pgdata:/data -v $(pwd):/backup \
+  alpine tar czf /backup/pgdata.tar.gz -C /data .</code></pre>
+
+<h3>6.4. CI/CD Integration</h3>
+
+<pre class="code"><code class="language-yaml"># .github/workflows/deploy.yml (example)
+name: Deploy ML Service
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and start services
+        run: docker compose up -d --build
+
+      - name: Wait for healthy
+        run: |
+          timeout 60 bash -c 'until docker compose ps | grep -q "healthy"; do sleep 2; done'
+
+      - name: Run smoke tests
+        run: docker compose run --rm smoke_test
+
+      - name: Check logs on failure
+        if: failure()
+        run: docker compose logs</code></pre>
+
+<p class="en">Smoke test exit code determines CI/CD pipeline success/failure.</p>
+
+<p class="muted" style="border-left:3px solid #ff7f0e; padding-left:12px">
+<strong>Minh họa — chưa chạy trong môi trường này:</strong> GitHub Actions workflow, Docker image builds, và live container orchestration không thể chạy trong môi trường offline. Các ví dụ trên minh họa cấu hình production chuẩn.
+</p>
+
+<h3>6.5. Troubleshooting Patterns</h3>
+
+<table>
+<thead><tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr></thead>
+<tbody>
+<tr><td>Container stuck in "starting"</td><td>Healthcheck failing</td><td><code>docker compose logs api</code> → check /health endpoint</td></tr>
+<tr><td>API crash on startup</td><td>DB not ready (no service_healthy)</td><td>Add <code>condition: service_healthy</code></td></tr>
+<tr><td>Connection refused (db:5432)</td><td>Wrong network or db not healthy</td><td>Check <code>docker compose ps</code> → db status</td></tr>
+<tr><td>Volume permission denied</td><td>Bind mount owner mismatch</td><td>Use named volume or fix permissions</td></tr>
+<tr><td>Smoke test timeout</td><td>API slow to start (model loading)</td><td>Increase start_period or smoke test timeout</td></tr>
+</tbody>
+</table>
+
+<h3>6.6. Production Checklist</h3>
+<ul class="checklist">
+<li>Healthcheck defined for all services with appropriate parameters</li>
+<li>depends_on with condition: service_healthy for all dependencies</li>
+<li>restart: unless-stopped for production services</li>
+<li>Named volumes for persistent data (no bind mounts for DB)</li>
+<li>Database not exposed to external network</li>
+<li>Smoke test verifies health, model_loaded, predict endpoint</li>
+<li>Log aggregation configured (docker compose logs or external)</li>
+<li>Resource limits set (mem_limit, cpus) for production</li>
+<li>Environment variables for secrets (not hardcoded)</li>
+<li>Backup strategy for volumes documented</li>
+</ul>
+</section>
+
+<section id="s7">
+<h2>7. Knowledge Map — Bản đồ kiến thức</h2>
+<p class="en">How this lesson connects to previous and next lessons in the MLOps pipeline.</p>
+
+<div class="knowledge-map">
+<h3>Liên kết bài trước — bài sau</h3>
+<ul>
+<li><strong>Bài 21.4 (Dockerfile Multi-stage):</strong> đã dựng image cho FastAPI ML service — bài 21.5 thêm healthcheck vào Dockerfile và orchestrate multi-container stack bằng docker-compose.</li>
+<li><strong>Bài 21.5 (hiện tại):</strong> docker-compose + healthcheck + service dependencies + smoke test — đảm bảo multi-container stack khởi động đúng thứ tự và hoạt động đúng.</li>
+<li><strong>Bài 21.6 (Testing ML API với pytest):</strong> viết test suite (TestClient, mock, coverage) xác minh service đúng logic trước khi deploy.</li>
+<li><strong>Bài 21.7 (CI/CD Pipeline):</strong> tự động hóa build → test → smoke test → deploy bằng GitHub Actions.</li>
+</ul>
+</div>
+
+<div class="knowledge-map">
+<h3>Kiến thức nền tảng đã dùng</h3>
+<ul>
+<li><strong>Docker CLI (bài 21.1-21.3):</strong> <code>docker build</code>, <code>docker run</code>, <code>docker exec</code> — nền tảng để hiểu compose commands.</li>
+<li><strong>Dockerfile multi-stage (bài 21.4):</strong> builder/runtime separation — áp dụng trực tiếp trong <code>Dockerfile.ml-api</code>.</li>
+<li><strong>FastAPI (chương 20):</strong> <code>@app.get("/health")</code>, <code>@app.post("/predict")</code> — endpoints mà smoke test kiểm tra.</li>
+<li><strong>PostgreSQL (chương 15):</strong> <code>pg_isready</code> — command dùng trong DB healthcheck.</li>
+</ul>
+</div>
+
+<div class="knowledge-map">
+<h3>Kiến thức sẽ xây dựng tiếp</h3>
+<ul>
+<li><strong>Kubernetes (chương 22):</strong> Docker healthcheck → K8s <code>livenessProbe</code> + <code>readinessProbe</code> + <code>startupProbe</code>. docker-compose → K8s Deployments + Services.</li>
+<li><strong>Monitoring (chương 23):</strong> Healthcheck status → Prometheus metrics → Grafana dashboards.</li>
+<li><strong>Scaling (chương 24):</strong> Single compose stack → multiple replicas với load balancer.</li>
+</ul>
+</div>
+
+<div class="knowledge-map">
+<h3>Mapping: Docker healthcheck ↔ Kubernetes probes</h3>
+<table>
+<thead><tr><th>Docker healthcheck</th><th>Kubernetes probe</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>interval</code></td><td><code>periodSeconds</code></td><td>How often to check</td></tr>
+<tr><td><code>timeout</code></td><td><code>timeoutSeconds</code></td><td>Max time for check</td></tr>
+<tr><td><code>retries</code></td><td><code>failureThreshold</code></td><td>Failures before action</td></tr>
+<tr><td><code>start_period</code></td><td><code>initialDelaySeconds</code></td><td>Grace period at start</td></tr>
+<tr><td>— (no equivalent)</td><td><code>startupProbe</code></td><td>Slow-starting containers</td></tr>
+<tr><td>healthcheck status</td><td><code>livenessProbe</code></td><td>Restart if unhealthy</td></tr>
+<tr><td>depends_on condition</td><td><code>readinessProbe</code></td><td>Route traffic only when ready</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="s8">
+<h2>8. Assessment — Mastery Checklist &amp; Mini Project</h2>
+<p class="en">9 Socratic tiers probe different dimensions of understanding, followed by a mastery checklist and mini project.</p>
+
+<h3>8.1. Socratic Learning — 9 Tiers</h3>
+
+<details class="soc">
+<summary>Tier 1 — Why: Tại sao cần healthcheck trong docker-compose?</summary>
+<div class="soc-body">
+<p>Healthcheck cho phép Docker monitor container health status tự động. Không có healthcheck, Docker chỉ biết container đang "running" — không biết service thực sự hoạt động đúng.</p>
+<p><strong>Cụ thể:</strong> FastAPI container có thể start thành công nhưng model chưa load xong. Client gọi <code>/predict</code> → 500 error. Healthcheck với <code>start_period</code> cho phép API load model trước khi bắt đầu kiểm tra. Nếu healthcheck fail liên tục → container chuyển sang <code>unhealthy</code> → orchestrator có thể restart.</p>
+<p><strong>Kết quả:</strong> Hệ thống tự-healing khi service failure, thay vì manual intervention.</p>
+</div>
+</details>
+
+<details class="soc">
+<summary>Tier 2 — What: Healthcheck hoạt động như thế nào bên trong Docker?</summary>
+<div class="soc-body">
+<p>Docker daemon chạy healthcheck command định kỳ theo <code>interval</code>. Mỗi lần chạy, Docker gọi command qua exec trong container. Nếu command exit code = 0 → healthy. Nếu exit code != 0 hoặc timeout → fail.</p>
+<p><strong>Chi tiết:</strong> <code>retries</code> lần fail liên tiếp → container chuyển sang <code>unhealthy</code>. <code>start_period</code> là grace period — fail trong thời gian này không tính vào retries. Docker lưu health status trong <code>docker inspect</code> → <code>.State.Health.Status</code>.</p>
+<p><strong>Trạng thái:</strong> starting → healthy (pass) hoặc unhealthy (fail retries lần). Container có thể chuyển từ unhealthy → healthy nếu healthcheck pass trở lại.</p>
+</div>
+</details>
+
+<details class="soc">
+<summary>Tier 3 — How: Viết healthcheck cho FastAPI service với model loading?</summary>
+<div class="soc-body">
+<p><strong>Bước 1:</strong> Tạo <code>/health</code> endpoint trong FastAPI:</p>
+<pre class="code"><code class="language-python">@app.get("/health")
+def health():
+    return {"status": "healthy", "model_loaded": MODEL is not None}</code></pre>
+<p><strong>Bước 2:</strong> Configure healthcheck trong docker-compose.yml:</p>
+<pre class="code"><code class="language-yaml">healthcheck:
+  test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+  interval: 30s
+  timeout: 10s
+  retries: 3
+  start_period: 30s  # Cho model load</code></pre>
+<p><strong>Bước 3:</strong> Thêm depends_on với condition cho dependent services:</p>
+<pre class="code"><code class="language-yaml">depends_on:
+  api:
+    condition: service_healthy</code></pre>
+</div>
+</details>
+
+<details class="soc">
+<summary>Tier 4 — What if: Healthcheck fail liên tục thì gì xảy ra?</summary>
+<div class="soc-body">
+<p><strong>Kịch bản:</strong> API <code>/health</code> endpoint return 500 do model file corrupted. Healthcheck fail liên tục 3 lần (retries) → container chuyển sang <code>unhealthy</code>.</p>
+<p><strong>Hệ quả:</strong></p>
+<ul>
+<li><code>depends_on</code> với <code>condition: service_healthy</code> → dependent services KHÔNG start (smoke_test chờ đợi)</li>
+<li><code>restart: unless-stopped</code> → Docker KHÔNG tự restart unhealthy container (chỉ restart nếu container exit)</li>
+<li><code>docker compose ps</code> hiển thị <code>unhealthy</code> thay vì <code>healthy</code></li>
+</ul>
+<p><strong>Giải pháp:</strong> Sử dụng <code>restart: on-failure</code> cho dependent services, hoặc thêm <code>depends_on.restart: true</code> để restart service khi dependency unhealthy.</p>
+</div>
+</details>
+
+<details class="soc">
+<summary>Tier 5 — Trade-offs: service_healthy vs service_started, interval ngắn vs dài?</summary>
+<div class="soc-body">
+<p><strong>service_healthy vs service_started:</strong></p>
+<ul>
+<li><code>service_healthy</code>: Chờ dependency ready hoàn toàn. An toàn hơn, nhưng startup chậm hơn.</li>
+<li><code>service_started</code>: Chỉ chờ container start. Nhanh hơn, nhưng có thể crash nếu dependency chưa ready.</li>
+</ul>
+<p><strong>Interval ngắn (5s) vs dài (60s):</strong></p>
+<ul>
+<li>Interval 5s: Detect failure nhanh (≤5s), nhưng overhead nhiều (720 checks/giờ), có thể false positive nếu service chập chờn.</li>
+<li>Interval 60s: Overhead thấp (60 checks/giờ), nhưng detect failure chậm (≤60s), dependent services chờ lâu hơn.</li>
+</ul>
+<p><strong>Khuyến nghị:</strong> service_healthy cho production, service_started cho development. Interval 30s là balanced cho hầu hết services.</p>
+</div>
+</details>
+
+<details class="soc">
+<summary>Tier 6 — Failure: Tại sao API crash khi depends_on thiếu condition: service_healthy?</summary>
+<div class="soc-body">
+<p><strong>Root cause:</strong> <code>depends_on</code> mặc định chỉ chờ container start, KHÔNG chờ healthy. PostgreSQL container start → accept connections trong 2-5s. API container start → cố kết nối <code>db:5432</code> → connection refused → crash.</p>
+<p><strong>Timeline:</strong></p>
+<div class="fx">T+0s: db start
+T+1s: api start (depends_on db, không có condition)
+T+1s: api kết nối db:5432 → connection refused → exit 1
+T+1s: api restart (restart: unless-stopped)
+T+3s: db accepts connections
+T+3s: api start lần 2 → kết nối thành công</div>
+<p><strong>Fix:</strong> Thêm <code>condition: service_healthy</code> → api chỉ start khi db đã accept connections. Không còn crash-restart cycle.</p>
+</div>
+</details>
+
+<details class="soc">
+<summary>Tier 7 — Verification: Làm sao verify healthcheck và smoke test hoạt động đúng?</summary>
+<div class="soc-body">
+<p><strong>Verify healthcheck:</strong></p>
+<pre class="code"><code class="language-bash">docker compose ps → cột STATUS: healthy/unhealthy
+docker inspect &lt;container&gt; --format='{{.State.Health.Status}}'
+docker compose logs api | grep -i health</code></pre>
+<p><strong>Verify smoke test:</strong></p>
+<pre class="code"><code class="language-bash">docker compose run --rm smoke_test
+# Exit code 0 = pass, exit code 1 = fail
+echo $?  # Kiểm tra exit code</code></pre>
+<p><strong>Verify dependencies:</strong></p>
+<pre class="code"><code class="language-bash">docker compose up -d --wait  # Chờ tất cả healthy
+docker compose ps  # Kiểm tra tất cả healthy trước khi smoke_test chạy</code></pre>
+</div>
+</details>
+
+<details class="soc">
+<summary>Tier 8 — Connection: Healthcheck kết nối với Kubernetes readiness probe?</summary>
+<div class="soc-body">
+<p><strong>Docker healthcheck ≈ Kubernetes livenessProbe + readinessProbe</strong>, nhưng có khác biệt quan trọng:</p>
+<ul>
+<li><code>livenessProbe</code> → Docker healthcheck cùng cách đánh giá healthy/unhealthy — nhưng Docker CHỈ set trạng thái <code>unhealthy</code>, không tự restart; việc restart do orchestrator (K8s livenessProbe) hoặc <code>depends_on.restart: true</code> đảm nhiệm</li>
+<li><code>readinessProbe</code> → Docker healthcheck + depends_on condition (chỉ route traffic / start dependent khi healthy)</li>
+</ul>
+<p><strong>Mapping:</strong></p>
+<div class="fx">Docker healthcheck.interval → K8s probe.periodSeconds
+Docker healthcheck.timeout → K8s probe.timeoutSeconds
+Docker healthcheck.retries → K8s probe.failureThreshold
+Docker healthcheck.start_period → K8s probe.initialDelaySeconds</div>
+<p><strong>Khác biệt:</strong> K8s có <code>startupProbe</code> riêng cho slow-starting containers (tương đương start_period trong Docker). Docker healthcheck tích hợp sẵn, K8s phải define trong Pod spec.</p>
+</div>
+</details>
+
+<details class="soc">
+<summary>Tier 9 — Application: Thiết kế compose stack cho ML pipeline với GPU?</summary>
+<div class="soc-body">
+<p><strong>Requirements:</strong> GPU-accelerated inference, model versioning, A/B testing, monitoring.</p>
+<p><strong>Stack design:</strong></p>
+<pre class="code"><code class="language-yaml">services:
+  api:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      start_period: 60s  # GPU model load lâu hơn
+
+  model_server:
+    image: nvcr.io/nvidia/tritonserver:23.10
+    volumes:
+      - ./models:/models
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/v2/health/ready"]</code></pre>
+<p><strong>Smoke test cho GPU:</strong> Kiểm tra GPU memory utilization, model version, inference latency &lt; 100ms.</p>
+</div>
+</details>
+
+<h3>8.2. Mastery Checklist</h3>
+<ul class="checklist">
+<li>Viết docker-compose.yml với services, networks, volumes</li>
+<li>Configure healthcheck: test command, interval, timeout, retries, start_period</li>
+<li>Sử dụng depends_on với condition: service_healthy</li>
+<li>Hiểu sự khác biệt service_healthy vs service_started</li>
+<li>Viết smoke test script kiểm tra /health, model_loaded, predict endpoint</li>
+<li>Configure network isolation: internal network cho database</li>
+<li>Sử dụng named volumes cho persistent data, bind mounts cho development</li>
+<li>Troubleshoot common issues: unhealthy container, connection refused, timeout</li>
+<li>Tích hợp smoke test vào CI/CD pipeline</li>
+<li>Design production checklist cho ML service deployment</li>
+</ul>
+
+<h3>8.3. Mini Project</h3>
+<div class="mini-project">
+<h3>Project: Deploy ML API với Healthcheck &amp; Smoke Test</h3>
+<p><strong>Mục tiêu:</strong> Xây dựng docker-compose stack với FastAPI ML API + PostgreSQL, healthcheck, service dependencies, và smoke test.</p>
+<p><strong>Requirements:</strong></p>
+<ol>
+<li>Dockerfile multi-stage cho FastAPI service với model loading</li>
+<li>docker-compose.yml với api, db, smoke_test services</li>
+<li>Healthcheck cho cả api và db với parameters phù hợp</li>
+<li>depends_on với condition: service_healthy cho api → db</li>
+<li>Custom network ml_network với isolation cho db</li>
+<li>Named volumes cho postgres data và api logs</li>
+<li>Smoke test script verify /health, model_loaded, predict endpoint</li>
+<li>CI/CD integration với GitHub Actions</li>
+</ol>
+<p><strong>Deliverables:</strong></p>
+<ul>
+<li><code>docker-compose.yml</code></li>
+<li><code>Dockerfile.ml-api</code>, <code>Dockerfile.smoke</code></li>
+<li><code>smoke_test.sh</code></li>
+<li><code>.github/workflows/deploy.yml</code></li>
+<li><code>README.md</code> với deployment instructions</li>
+</ul>
+<p><strong>Acceptance criteria:</strong></p>
+<ul>
+<li><code>docker compose up -d</code> → tất cả services healthy trong &lt;30s</li>
+<li><code>docker compose run --rm smoke_test</code> → exit code 0</li>
+<li>API respond &lt;50ms cho /health endpoint</li>
+<li>Database không exposed ra external network</li>
+<li>Logs persist qua named volumes</li>
+</ul>
+<p class="muted" style="border-left:3px solid #ff7f0e; padding-left:12px; margin-top:8px">
+<strong>Minh họa — chưa chạy trong môi trường này:</strong> Mini project yêu cầu Docker daemon, GPU (nếu có), và live services. Các acceptance criteria dựa trên benchmark tiêu chuẩn industry, chưa được verify trong môi trường offline này.
+</p>
+</div>
+
+<p class="muted" style="margin-top:16px; border-top:1px solid #e2e8f0; padding-top:12px">
+<strong>Run label:</strong> PRECOMPUTED FROM PYTHON — metrics trong lesson được compute bằng <code>python3 compute_numbers.py</code> (numbers_output.json).
+</p>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

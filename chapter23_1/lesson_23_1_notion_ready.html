@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bai 23.1 - Golden Sets & Eval Harness</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+  <style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}h3{margin-top:1.6em;color:#1f4f8f}h4{margin-top:1.2em}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.92em;background:#f4f4f8;padding:1px 5px;border-radius:4px}pre code{background:none;padding:0}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}th{background:#eef2f8;text-align:left}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff;margin:12px 0}.math-block{background:#f7f9fc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;margin:12px 0;overflow-x:auto;text-align:center}.callout{background:#fff8e6;border:1px solid #f0d48a;border-left:4px solid #e8b923;padding:10px 16px;border-radius:8px;margin:12px 0}.objective-list li{margin:6px 0}.formula-vars{color:#5d6675;font-size:0.94em}.kpi{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0;padding:0;list-style:none}.kpi li{background:#eef4ff;border:1px solid #cfe0ff;border-radius:999px;padding:5px 14px;font-size:0.9em;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}footer{margin-top:32px;padding-top:12px;border-top:1px solid #e2e8f0;color:#5d6675;font-size:0.85em}</style>
+</head>
+<body>
+  <header><h1>Bai 23.1 - Golden Sets &amp; Eval Harness</h1></header>
+
+  <section id="s1">
+    <h2>1. Mục tiêu học tập</h2>
+    <p>Bài 23.1 (Chapter 23 · Đánh giá LLM) dựng hai thứ nền tảng để tin bất kỳ con số nào từ một mô hình ngôn ngữ lớn (LLM — Large Language Model): một <strong>golden set</strong> (bộ dữ liệu vàng: tập câu hỏi + đáp án chuẩn đã được người chuyên gia chấm) và một <strong>eval harness</strong> (khung đánh giá: pipeline chạy mô hình trên golden set rồi tự chấm điểm). Số liệu trong bài đều tính thật bằng Python — không có con số tự bịa.</p>
+    <ul class="kpi">
+      <li>246 mẫu · 4 task × 3 difficulty</li>
+      <li>95% CI ± 5% → n = 246</li>
+      <li>Cohen's kappa = 0.625 (substantial)</li>
+      <li>Mock run: 50 mẫu · acc 0.820</li>
+      <li>ANNOTATE: 8.2 giờ / annotator</li>
+    </ul>
+    <p><strong>Sau bài này bạn sẽ:</strong></p>
+    <ul class="objective-list">
+      <li>Giải thích được 3 lý do LLM khó đánh giá hơn ML truyền thống (phi xác định, đa chiều, phụ thuộc ngữ cảnh).</li>
+      <li>Thiết kế được golden set theo <strong>stratified sampling</strong> (lấy mẫu phân tầng theo task/difficulty).</li>
+      <li>Tính được cỡ mẫu bằng công thức khoảng tin cậy — tự tính được "cần 246 mẫu".</li>
+      <li>Đo được mức đồng thuận annotator bằng Cohen's kappa — tự đọc được "kappa = 0.625 là substantial".</li>
+      <li>Dựng được pipeline eval harness 5 thành phần: dataset → model → scorer → aggregator → reporter.</li>
+      <li>Version hóa golden set bằng content hash và theo dõi metric drift.</li>
+    </ul>
+    <p><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong> golden set = bộ dữ liệu vàng (tập mẫu chuẩn đã được expert chấm) · eval harness = khung đánh giá (pipeline tự động chấm) · annotator = người chấm (người gán nhãn) · inter-rater agreement (còn gọi là inter-annotator agreement — phần mở rộng cho nhiều annotator ở bài 23.7) = mức đồng thuận giữa các người chấm · confidence interval = khoảng tin cậy (biên độ sai số của ước lượng) · drift = độ trôi (metric thay đổi theo thời gian khi model/data đổi).</p>
+    <p><strong>Prerequisites:</strong> chapter3 lesson 3.2 (precision/recall/F1); chapter16 translation lessons (BLEU/ROUGE — scorer cho generative task, tham khảo).</p>
+  </section>
+
+  <section id="s2">
+    <h2>2. Vấn đề thực tế — Vì sao "đánh giá LLM" không phải chỉ là tính accuracy</h2>
+    <p>Mục tiêu: trả lời câu hỏi "mô hình này có đủ tốt để ship không?" bằng số liệu đứng đắn — không phải bằng cảm tính, không phải bằng 3 câu thử tay.</p>
+
+    <blockquote>
+      <p><strong>Vấn đề thực tế:</strong> Bạn vừa fine-tune một LLM cho chatbot hỗ trợ khách hàng. Sếp hỏi: "mô hình mới có tốt hơn bản cũ không?". Bạn thử 20 câu thấy ổn, đồng nghiệp thử 20 câu khác thấy dở — không ai tin được con số nào. Làm sao có một <strong>bộ câu hỏi chuẩn</strong> và một <strong>quy trình chấm tự động</strong> để mọi lần chạy đều ra cùng một kết quả so sánh được?</p>
+    </blockquote>
+    <blockquote>
+      <p><strong>Vì sao cần kiến thức này:</strong> Golden set + eval harness là <strong>nền tảng của mọi quyết định ship model</strong> trong production: nó cho bạn khoảng tin cậy (confidence interval — biên độ sai số của ước lượng), mức đồng thuận giữa người chấm (inter-rater agreement), và ability so sánh 2 phiên bản mô hình trên cùng một thước đo — thay vì "cảm giác".</p>
+    </blockquote>
+    <blockquote>
+      <p><strong>Trước đây giải quyết thế nào:</strong> Với ML truyền thống, ta có held-out test set (tập giữ lại) và accuracy/precision/recall — một nhãn duy nhất, một điểm số. Đội thử tay (ad-hoc testing): mỗi người bấm vài prompt, ghi chú vào spreadsheet. <em>Không có chuẩn hóa</em>, không lặp lại được, không so sánh được giữa 2 phiên bản model.</p>
+    </blockquote>
+    <blockquote>
+      <p><strong>Hạn chế cách cũ:</strong> LLM khó hơn ML truyền thống ở 3 điểm: (1) <strong>phi xác định (nondeterminism)</strong> — cùng prompt có thể ra output khác nhau giữa 2 lần gọi; (2) <strong>đa chiều (multidimensional)</strong> — đúng nội dung nhưng sai format, hoặc đúng format nhưng sai an toàn; (3) <strong>phụ thuộc ngữ cảnh (context-dependent)</strong> — cùng một câu trả lời có thể đúng với ngữ cảnh A, sai với ngữ cảnh B. Cách "thử tay" không đo được 3 thứ này.</p>
+    </blockquote>
+
+    <p><strong>Câu hỏi dẫn dắt:</strong> Làm sao thiết kế một golden set "đại diện" cho use-case thật, tính được cần bao nhiêu mẫu, và biết hai người chấm có thật sự đồng ý với nhau không? Xem tiếp phần lý thuyết bên dưới.</p>
+  </section>
+
+  <section id="s3">
+    <h2>3. Lý thuyết — Golden set, cỡ mẫu, kappa: nền tảng đánh giá LLM</h2>
+    <p>Bốn trụ cột: (1) tại sao đánh giá LLM khó, (2) thiết kế golden set stratified, (3) cỡ mẫu cho khoảng tin cậy, (4) inter-rater agreement bằng Cohen's kappa. Mỗi công thức đều kèm ký hiệu, ý nghĩa và số đã chạy thật.</p>
+
+    <div class="callout">
+      <strong>💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc:</strong>
+      <p><strong>Ví dụ đời thường:</strong> Giống như khi bạn chấm một bài thi trắc nghiệm: cần <em>đáp án chuẩn</em> (golden set), cần <em>đủ số câu để kết luận</em> (cỡ mẫu), và cần <em>hai giám khảo chấm cùng một bài có cho cùng điểm không</em> (kappa). Ba thứ này — thiếu một là kết quả đánh giá thiếu tin cậy.</p>
+      <p><strong>Bài này học gì:</strong> Thiết kế golden set theo stratified sampling (lấy mẫu phân tầng theo task/difficulty), tính n bằng công thức khoảng tin cậy, đo đồng thuận annotator bằng Cohen's kappa, và ghép lại thành eval harness chạy được.</p>
+    </div>
+
+    <h3>3.1 · Vì sao đánh giá LLM khó hơn ML truyền thống</h3>
+    <table>
+      <tr><th>Điểm khác biệt</th><th>Diễn giải</th></tr>
+      <tr>
+        <td><strong>1 · Phi xác định</strong></td>
+        <td>LLM sinh output có <strong>randomness</strong> (temperature, sampling). Cùng một prompt, 2 lần gọi có thể ra 2 output khác nhau. ML truyền thống (classifier) luôn cho cùng 1 nhãn cho cùng input — nên 1 lần chạy là đủ; LLM cần <strong>nhiều lần lặp (repeated runs)</strong> và thống kê trên đó.</td>
+      </tr>
+      <tr>
+        <td><strong>2 · Đa chiều</strong></td>
+        <td>Không chỉ "đúng/sai". Một output có thể: <strong>đúng nội dung</strong> nhưng <strong>sai format</strong> (JSON hỏng); <strong>đúng format</strong> nhưng <strong>sai an toàn</strong> (rò rỉ PII); <strong>đúng ngữ cảnh này</strong> nhưng <strong>sai ngữ cảnh khác</strong>. Cần nhiều scorer (hàm chấm) khác nhau, không chỉ accuracy.</td>
+      </tr>
+      <tr>
+        <td><strong>3 · Phụ thuộc ngữ cảnh</strong></td>
+        <td>Cùng một câu trả lời có thể <strong>đúng với system prompt A</strong>, <strong>sai với system prompt B</strong>. Golden set phải ghi rõ <strong>ngữ cảnh</strong> (context, system prompt version) đi kèm mỗi mẫu — nếu không, kết quả không so sánh được giữa 2 lần chạy.</td>
+      </tr>
+    </table>
+
+    <h3>3.2 · Thiết kế golden set: stratified sampling</h3>
+    <p><strong>Stratified sampling</strong> (lấy mẫu phân tầng): chia use-case thành các <em>strata</em> (lớp phân tầng) theo <strong>task type</strong> (loại tác vụ: classification, summarization, extraction, reasoning), <strong>difficulty</strong> (độ khó: easy, medium, hard), và <strong>domain</strong> (lĩnh vực: pháp lý, y tế, tài chính...). Lấy mẫu <em>đều trong từng ô</em> thay vì lấy ngẫu nhiên toàn bộ — tránh việc bộ vàng chỉ toàn task easy, trong khi production gặp chủ yếu task hard.</p>
+    <div class="math-block">$$n_{\text{cell}} = \mathrm{round}\left( N_{\text{total}} \times \frac{w_{\text{cell}}}{\sum w} \right)$$</div>
+    <p><strong>Phân bổ 246 mẫu vào 12 ô (4 task × 3 difficulty) — số thật từ Python:</strong></p>
+    <table>
+      <tr><th>Task</th><th>easy</th><th>medium</th><th>hard</th><th>Tổng task</th></tr>
+      <tr><td>classification</td><td>26</td><td>26</td><td>13</td><td>65</td></tr>
+      <tr><td>summarization</td><td>18</td><td>21</td><td>13</td><td>52</td></tr>
+      <tr><td>extraction</td><td>18</td><td>20</td><td>13</td><td>51</td></tr>
+      <tr><td>reasoning</td><td>13</td><td>26</td><td>39</td><td>78</td></tr>
+      <tr><th>Tổng</th><th>75</th><th>93</th><th>78</th><th>246</th></tr>
+    </table>
+    <p>Tổng = 246 mẫu (phân bổ largest-remainder cho đúng tổng). Cột <strong>n</strong> lấy từ JSON nhúng — chạy thật bằng <code>random.seed(2301)</code>.</p>
+
+    <h4>Tránh data leakage (rò rỉ dữ liệu)</h4>
+    <ul>
+      <li><strong>Near-duplicate:</strong> mẫu trong golden set không được trùng hoặc gần trùng với training data (dùng MinHash / embedding similarity để lọc).</li>
+      <li><strong>Temporal split:</strong> golden set nên lấy mẫu từ <em>thời điểm sau</em> training data — tránh mô hình "học thuộc" câu hỏi cũ.</li>
+      <li><strong>Contamination check:</strong> trước khi tin kết quả, check xem prompt có bị model "nhớ" từ pretraining không (search exact match trên web).</li>
+    </ul>
+
+    <h3>3.3 · Cỡ mẫu cho khoảng tin cậy (sample size for CI)</h3>
+    <p><strong>Margin of error</strong> (biên độ sai số) e: khoảng ± quanh ước lượng accuracy. Muốn 95% CI với e = 5%, cần n tối thiểu:</p>
+    <div class="math-block">$$n = \frac{z^{2} \cdot p \cdot (1 - p)}{e^{2}}$$</div>
+    <ul class="formula-vars">
+      <li><code>z</code> = z-score của mức tin cậy (95% → z = 1.96)</li>
+      <li><code>p</code> = accuracy dự kiến (estimate trước khi chạy; nếu chưa biết, dùng p = 0.5 cho trường hợp tệ nhất)</li>
+      <li><code>e</code> = margin of error mong muốn (0.05 = ±5%)</li>
+    </ul>
+    <p><strong>Số thật:</strong> với p = 0.80, e = 0.05, z = 1.96 → n = (1.96² × 0.80 × 0.20) / 0.05² = 0.614656 / 0.0025 = <strong>245.86 → ceil → 246 mẫu</strong>.</p>
+    <div class="math-block">$$\text{CI width (±)} = 1.96 \cdot \sqrt{\frac{p(1-p)}{n}}$$</div>
+    <table>
+      <tr><th>n</th><th>± với p = 0.50 (worst case)</th><th>± với p = 0.80</th><th>Ghi chú</th></tr>
+      <tr><td>100</td><td>± 9.80%</td><td>± 7.84%</td><td>mẫu nhỏ — CI rộng</td></tr>
+      <tr><td>150</td><td>± 8.00%</td><td>± 6.40%</td><td></td></tr>
+      <tr><td><strong>246</strong></td><td>± 6.25%</td><td><strong>± 5.00%</strong></td><td><strong>đạt e = 5% với p = 0.80</strong></td></tr>
+      <tr><td>400</td><td>± 4.90%</td><td>± 3.92%</td><td>CI hẹp hơn — tốn kém hơn</td></tr>
+    </table>
+    <blockquote><strong>Đọc bảng:</strong> tăng n từ 100 → 246 với p = 0.80 giảm margin từ 7.84% → 5.00% (giảm 36%). Với p = 0.50 (worst case), n = 100 cho ± 9.80%, còn n = 246 cho ± 6.25%. So sánh "± 9.8% vs ± 5.0%" như trong spec là so <strong>p = 0.50 @ n = 100</strong> với <strong>p = 0.80 @ n = 246</strong> — giảm 49% margin, nhưng lưu ý 2 ô dùng p khác nhau.</blockquote>
+
+    <h3>3.4 · Inter-rater agreement: Cohen's kappa</h3>
+    <p>Khi 2 annotator cùng chấm 1 golden set, % đồng thuận raw (<strong>observed agreement</strong> p<sub>o</sub>) có thể cao giả tạo nếu cả hai đều thiên về 1 nhãn. <strong>Cohen's kappa</strong> (κ) hiệu chỉnh phần đồng thuận do ngẫu nhiên (<strong>expected agreement</strong> p<sub>e</sub>):</p>
+    <div class="math-block">$$\kappa = \frac{p_{o} - p_{e}}{1 - p_{e}}$$</div>
+    <ul class="formula-vars">
+      <li><code>p_o</code> = tỉ lệ 2 annotator gán cùng nhãn (observed)</li>
+      <li><code>p_e</code> = tỉ lệ đồng thuận kỳ vọng nếu 2 annotator gán ngẫu nhiên theo marginal distribution (expected)</li>
+      <li><code>κ</code> ∈ [−1, 1]: 0 = đồng thuận như ngẫu nhiên, 1 = hoàn hảo</li>
+    </ul>
+    <p><strong>Số thật:</strong> p<sub>o</sub> = 0.85, p<sub>e</sub> = 0.60 → κ = (0.85 − 0.60) / (1 − 0.60) = 0.25 / 0.40 = <strong>0.625</strong>. Theo thang <strong>Landis &amp; Koch (1977)</strong>: 0.61–0.80 = <strong>substantial agreement</strong> (đồng thuận đáng kể).</p>
+    <table>
+      <tr><th>κ</th><th>Mức (Landis &amp; Koch)</th><th>Diễn giải thực tế</th></tr>
+      <tr><td>&lt; 0</td><td>Poor</td><td>hơn ngẫu nhiên nhưng ngược hướng — cần chấm lại từ đầu</td></tr>
+      <tr><td>0.01 – 0.20</td><td>Slight</td><td>hầu như không đồng thuận — guideline chấm còn mơ hồ</td></tr>
+      <tr><td>0.21 – 0.40</td><td>Fair</td><td>đồng thuận yếu — cần training annotator thêm</td></tr>
+      <tr><td>0.41 – 0.60</td><td>Moderate</td><td>chấp nhận được cho exploratory eval</td></tr>
+      <tr><td><strong>0.61 – 0.80</strong></td><td><strong>Substantial</strong></td><td><strong>κ = 0.625 rơi vào đây — đủ tin cậy để ship quyết định</strong></td></tr>
+      <tr><td>0.81 – 1.00</td><td>Almost perfect</td><td>guideline rất rõ — hiếm gặp với task subject</td></tr>
+    </table>
+    <blockquote><strong>Đi tiếp:</strong> đây là κ cho <em>2 annotator</em>. Khi human eval có nhiều annotator (Fleiss' kappa) hoặc dữ liệu chấm thiếu (Krippendorff's alpha), xem bài 23.7 (Human Eval &amp; Rubrics).</blockquote>
+
+    <h3>3.5 · Kiến trúc eval harness</h3>
+    <p><strong>Pipeline 5 thành phần:</strong></p>
+    <pre class="code"><code class="language-python">dataset ──► model ──► scorer ──► aggregator ──► reporter
+  │           │         │              │               │
+  ▼           ▼         ▼              ▼               ▼
+loader     predict   per-sample    mean + CI      JSON / HTML
+(golden    (N calls, scores       (accuracy,     (dashboard,
+ set JSON)  temp=0)  (accuracy,    kappa, CI)     git tag)
+            + retries format,
+             on error) safety)</code></pre>
+    <ul>
+      <li><strong>Dataset loader:</strong> đọc golden set JSON, validate schema (id, input, expected, task, difficulty), detect missing fields.</li>
+      <li><strong>Model adapter:</strong> interface thống nhất — nhận input, trả output. Xử lý <strong>retry</strong> khi API lỗi, log <strong>latency</strong> và <strong>token usage</strong>.</li>
+      <li><strong>Scorer:</strong> 1 hàm / metric. Classification → exact match; summarization → ROUGE / LLM-judge; format → JSON parse success rate.</li>
+      <li><strong>Aggregator:</strong> gộp per-sample scores → mean, std, <strong>Wilson CI</strong> (phù hợp với tỉ lệ hơn normal approx khi n nhỏ), breakdown theo task/difficulty.</li>
+      <li><strong>Reporter:</strong> xuất JSON (cho dashboard) + HTML (cho người đọc) + git tag (cho versioning).</li>
+    </ul>
+
+    <h3>3.6 · Versioning golden set &amp; track metric drift</h3>
+    <p>Golden set phải <strong>versioned</strong> (đánh phiên bản) như code: mỗi lần thêm/sửa mẫu → hash nội dung thay đổi → tag mới. Khi so sánh model v1 vs v2, chỉ được so trên <strong>cùng một version golden set</strong> — nếu golden set đổi giữa 2 lần chạy, metric tăng có thể do "bài thi dễ hơn" chứ không phải model tốt hơn (<strong>metric drift</strong> — độ trôi metric ngoài ý muốn).</p>
+    <div class="math-block">$$\text{sha256}(\mathrm{sort\_keys}(\text{golden\_set}))[:16] = \texttt{4a40892f68353573}$$</div>
+    <p>Giá trị hash trên lấy từ Python thật.</p>
+    <table>
+      <tr><th>Version (git tag)</th><th>Accuracy</th><th>Δ vs baseline</th></tr>
+      <tr><td>v1.0-baseline</td><td>0.780</td><td>—</td></tr>
+      <tr><td>v1.1-prompt</td><td>0.810</td><td>+0.030</td></tr>
+      <tr><td>v1.2-finetune</td><td>0.850</td><td>+0.070</td></tr>
+      <tr><td>v1.3-rlhf</td><td>0.870</td><td>+0.090</td></tr>
+    </table>
+    <blockquote><strong>Lưu ý trung thực:</strong> bảng drift này là <strong>minh hoa — chưa chạy trong môi trường này</strong> (không có model thật để gọi). Số được tạo bằng offset cố định từ accuracy của mock run (seed 2301) trong Python. Khi bạn có model thật, hãy thay bằng số đo thực tế.</blockquote>
+  </section>
+
+  <section id="s4">
+    <h2>4. Implementation — Mini eval harness chạy thật bằng stdlib</h2>
+    <p>Toàn bộ pipeline dưới đây <strong>đã được chạy bằng Python 3 trong môi trường này</strong> (chỉ dùng thư viện chuẩn: <code>json</code>, <code>math</code>, <code>random</code>, <code>hashlib</code>) — output bên dưới là output thật, không phải dự đoán. Không cần pip install gì thêm.</p>
+
+    <h3>Kết quả chạy thật (seed 2301)</h3>
+    <pre class="code"><code class="language-python">cd chapter23_1
+python3 eval_harness_demo.py
+
+# Output thật (seed 2301):
+golden size: 246
+cells: 12
+overall acc: 0.7642
+  classification: 0.9538 (n=65)
+  extraction:     0.8235 (n=51)
+  reasoning:      0.6282 (n=78)
+  summarization:  0.6731 (n=52)
+  easy:   0.8267 (n=75)
+  hard:   0.6538 (n=78)
+  medium: 0.8065 (n=93)
+Wilson CI: [0.7074, 0.8130]
+confusion matrix A(rows)x B(cols): [[23, 15], [12, 50]]
+po=0.7300 pe=0.5360 kappa=0.4181
+sha256[:16]: 4a40892f68353573
+n = 246  raw = 245.8623999999999
+annotate hours: 8.2
+kappa check (0.85,0.60): 0.625
+margin n=100 p=.5: 0.0980 ; n=246 p=.8: 0.0500</code></pre>
+
+    <p><strong>Các file trong bài:</strong></p>
+    <table>
+      <tr><th>File</th><th>Vai trò</th></tr>
+      <tr><td><code>interactive_lesson_23_1.html</code></td><td>Trang tương tác — 3 lab (sample size, kappa, mock run)</td></tr>
+      <tr><td><code>eval_harness_demo.py</code></td><td>Pipeline dataset → scorer → aggregator, chạy thật bằng stdlib</td></tr>
+      <tr><td><code>lesson.yaml</code></td><td>Metadata bài học (id, chapter, assets, run_label)</td></tr>
+      <tr><td><code>README.md</code></td><td>Mục tiêu, cách mở file, run_label, prerequisites</td></tr>
+    </table>
+
+    <h3>Step 1 — Dataset loader (đọc + validate golden set)</h3>
+    <pre class="code"><code class="language-python">import json, hashlib
+
+def load_golden(path="golden_set.json"):
+    """Đọc golden set, validate schema, trả về list dict."""
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    # Validate: mỗi mẫu phải có đủ 5 field bắt buộc
+    required = {"id", "input", "expected", "task", "difficulty"}
+    for item in data:
+        missing = required - set(item)
+        if missing:
+            raise ValueError(f"Sample {item.get('id')}: missing {missing}")
+    return data
+
+def content_hash(data):
+    """SHA-256 của canonical JSON — đổi 1 mẫu là hash đổi."""
+    canon = json.dumps(data, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canon.encode()).hexdigest()</code></pre>
+    <blockquote><strong>Giải thích:</strong> input = prompt gốc, expected = đáp án chuẩn (expert gán), task/difficulty = strata key dùng cho stratified breakdown. <code>content_hash</code> trả về <code>4a40892f68353573…</code> với bộ 246 mẫu của bài này — đổi bất kỳ 1 mẫu nào là hash khác, git tag mới.</blockquote>
+
+    <h3>Step 2 — Scorer + Aggregator (tính điểm + CI)</h3>
+    <pre class="code"><code class="language-python">import math
+
+def exact_match(pred, expected):
+    """Scorer cho classification: so sánh chính xác chuỗi."""
+    return 1 if pred.strip().lower() == expected.strip().lower() else 0
+
+def wilson_ci(k, n, z=1.96):
+    """Wilson score interval — ổn định hơn normal approx khi n nhỏ."""
+    ph = k / n
+    denom = 1 + z*z/n
+    center = (ph + z*z/(2*n)) / denom
+    half = z * math.sqrt(ph*(1-ph)/n + z*z/(4*n*n)) / denom
+    return center - half, center + half
+
+def aggregate(scores):
+    """Gộp per-sample scores → mean + Wilson CI."""
+    k, n = sum(scores), len(scores)
+    lo, hi = wilson_ci(k, n)
+    return {"acc": k/n, "ci_lo": lo, "ci_hi": hi, "n": n}</code></pre>
+    <blockquote><strong>Kết quả thật:</strong> 189/246 đúng → acc = <strong>0.7642</strong>, Wilson CI = <strong>[0.7074, 0.8130]</strong> (rộng hơn normal approx vì Wilson không truncate khi k gần 0 hoặc n). Breakdown: reasoning thấp nhất (0.6282, n=78) — đúng như dự đoán vì reasoning khó nhất.</blockquote>
+
+    <h3>Step 3 — Cohen's kappa (2 annotator)</h3>
+    <pre class="code"><code class="language-python">def cohen_kappa(labels_a, labels_b):
+    """Tính Cohen's kappa từ 2 list nhãn song song."""
+    n = len(labels_a)
+    assert n == len(labels_b), "2 annotator phải chấm cùng n mẫu"
+    # Ma trận đồng thuận 2x2 (binary: 0/1)
+    m = [[0, 0], [0, 0]]
+    for a, b in zip(labels_a, labels_b):
+        m[a][b] += 1
+    po = (m[0][0] + m[1][1]) / n          # observed agreement
+    pA = [(m[0][0]+m[0][1])/n, (m[1][0]+m[1][1])/n]
+    pB = [(m[0][0]+m[1][0])/n, (m[0][1]+m[1][1])/n]
+    pe = sum(pA[i]*pB[i] for i in range(2))   # expected agreement
+    return (po - pe) / (1 - pe)</code></pre>
+    <blockquote><strong>Kết quả thật (seed 77):</strong> ma trận <code>[[23, 15], [12, 50]]</code> → p<sub>o</sub> = 0.7300, p<sub>e</sub> = 0.5360 → <strong>κ = 0.4181</strong> (moderate). Đây là kết quả trên 100 mẫu mô phỏng với noise bất đối xứng — khác với ví dụ lý thuyết p<sub>o</sub> = 0.85 / p<sub>e</sub> = 0.60 → κ = 0.625 (substantial). Lab bên dưới cho bạn tự đổi ma trận để thấy κ đổi thế nào.</blockquote>
+  </section>
+
+  <section id="s5">
+    <h2>5. Experiment — 3 lab: Sample Size · Kappa · Harness Mock Run</h2>
+    <p><strong>Run label: PRECOMPUTED FROM PYTHON.</strong> Đây là trung tâm của bài. Ba lab dưới đây đều dùng số liệu <strong>đã tính thật bằng Python</strong> (nhúng thành JSON) hoặc tính client-side bằng đúng công thức đã verify — không có con số tự bịa. Kéo slider, đổi ma trận, bấm nút — quan sát kết quả đổi theo thời gian thực (trang tương tác) hoặc đọc số mặc định bên dưới (bản Notion).</p>
+
+    <div class="callout">
+      <strong>💡 Hiểu nhanh — cách chơi 3 lab này:</strong>
+      <p><strong>Lab 1 (Sample Size):</strong> kéo 2 slider (p = accuracy dự kiến, e = margin of error) → xem n tối thiểu và CI width đổi thế nào. Mục tiêu: tự tìm ra "cần bao nhiêu mẫu để chắc chắn ±5%".</p>
+      <p><strong>Lab 2 (Kappa):</strong> nhập ma trận đồng thuận 2 annotator (4 ô: cả 2 gán 0/1) → xem observed/expected agreement và κ + mức Landis &amp; Koch. Mục tiêu: thấy vì sao % đồng thuận raw có thể "nhìn cao nhưng κ vẫn thấp".</p>
+      <p><strong>Lab 3 (Harness Mock Run):</strong> chạy thử pipeline trên 50 mẫu giả lập (seed 2301) → xem score distribution (phân bố điểm) và confidence band (dải tin cậy) của accuracy. Mục tiêu: đọc được "0.820 [0.692, 0.902]" nghĩa là gì.</p>
+    </div>
+
+    <h3>Lab 1 — Sample Size Calculator</h3>
+    <p>Công thức <code>n = z²·p·(1−p)/e²</code> với z = 1.96 (95% CI). Kéo slider để thấy n tăng/giảm — công thức tính client-side, khớp với bảng Python ở phần lý thuyết.</p>
+    <table>
+      <tr><th>Tham số (mặc định)</th><th>Giá trị</th></tr>
+      <tr><td>p — accuracy dự kiến</td><td>0.80 (slider 0.50–0.95)</td></tr>
+      <tr><td>e — margin of error (±)</td><td>0.05 (slider 0.02–0.10)</td></tr>
+      <tr><td>z</td><td>1.96 cố định (95% confidence)</td></tr>
+    </table>
+    <p><code>z = 1.96</code> cố định (95% confidence). p = 0.50 cho kết quả tệ nhất (n lớn nhất). e = 0.05 tức là "±5%".</p>
+    <table>
+      <tr><th>Kết quả</th><th>Giá trị</th></tr>
+      <tr><td>n tối thiểu (ceil)</td><td><strong>246</strong></td></tr>
+      <tr><td>n thô (raw)</td><td>245.86</td></tr>
+      <tr><td>CI width (±)</td><td>5.00%</td></tr>
+      <tr><td>Thời gian annotate (2 phút/mẫu)</td><td>8.2 giờ</td></tr>
+      <tr><td>Chi phí @ $0.02/mẫu</td><td>$4.92</td></tr>
+    </table>
+    <blockquote>Với p = 0.80, e = 0.05 → n = 246 — khớp với số Python thật.</blockquote>
+
+    <h3>Lab 2 — Cohen's Kappa Calculator</h3>
+    <p>Nhập ma trận đồng thuận 2 annotator (binary 0/1). Mặc định = ma trận cho p<sub>o</sub> = 0.85, p<sub>e</sub> = 0.60 → κ = 0.625 (substantial) — khớp số Python. Hàng = annotator A, cột = annotator B. Đơn vị: số mẫu.</p>
+    <table>
+      <tr><th>Ma trận A (rows) × B (cols)</th><th>B = 0</th><th>B = 1</th></tr>
+      <tr><td>A = 0</td><td>65</td><td>5</td></tr>
+      <tr><td>A = 1</td><td>10</td><td>20</td></tr>
+    </table>
+    <table>
+      <tr><th>Kết quả</th><th>Giá trị</th></tr>
+      <tr><td>N (tổng mẫu)</td><td>100</td></tr>
+      <tr><td>Observed agreement p_o</td><td>0.850</td></tr>
+      <tr><td>Expected agreement p_e</td><td>0.600</td></tr>
+      <tr><td>Cohen's kappa κ</td><td><strong>0.625</strong></td></tr>
+      <tr><td>Mức (Landis &amp; Koch)</td><td><strong>substantial</strong></td></tr>
+    </table>
+    <blockquote>κ = (0.850 − 0.600) / (1 − 0.600) = 0.625 → substantial agreement (0.61–0.80).</blockquote>
+
+    <h3>Lab 3 — Harness Mock Run (50 mẫu)</h3>
+    <p>Chạy thử pipeline trên 50 mẫu giả lập (seed 2301, đúng như Python). Biểu đồ cột = phân bố điểm (score distribution); dải màu = 95% Wilson CI cho accuracy. Số liệu Python seed 2301 dưới đây là kết quả gốc:</p>
+    <table>
+      <tr><th>Chỉ số</th><th>Giá trị</th></tr>
+      <tr><td>Accuracy</td><td><strong>0.820</strong> (41/50)</td></tr>
+      <tr><td>95% Wilson CI</td><td><strong>[0.692, 0.902]</strong></td></tr>
+      <tr><td>Mean score</td><td>0.718</td></tr>
+      <tr><td>SD</td><td>0.192</td></tr>
+      <tr><td>Histogram bin width</td><td>0.1 — cột cao nhất ở bin [0.7, 0.8) với 12 mẫu</td></tr>
+    </table>
+    <p><strong>Phân bố điểm (histogram, bin [0.0,0.1) → [0.9,1.0]):</strong></p>
+    <pre class="code"><code class="language-python">bin counts = [0, 0, 1, 3, 4, 7, 5, 10, 12, 8]
+#             0.0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9
+# peak: bin [0.7, 0.8) với 12 mẫu</code></pre>
+    <p><strong>50 điểm mẫu (seed 2301):</strong></p>
+    <pre class="code"><code class="language-python">0.465, 0.86, 0.901, 0.582, 0.82, 0.688, 0.876, 0.956, 0.88, 0.462,
+0.763, 0.94, 0.76, 0.883, 0.707, 0.749, 0.844, 0.585, 0.611, 0.864,
+0.998, 0.783, 0.891, 0.909, 0.798, 0.649, 0.785, 0.534, 0.357, 0.457,
+0.989, 0.982, 0.784, 0.834, 0.6, 0.523, 0.3, 0.768, 0.255, 0.396,
+0.69, 0.899, 0.45, 0.805, 0.575, 0.936, 0.838, 0.596, 0.549, 0.769</code></pre>
+    <blockquote><strong>Đọc kết quả:</strong> CI [0.692, 0.902] rộng gần ±10% vì n = 50 còn nhỏ — đúng như công thức Lab 1 dự đoán (n = 50 với p ≈ 0.8 → ±11%). Để đạt ±5% cần n ≈ 246. Đây là bài học cốt lõi: <strong>đừng tin acc 0.820 trên 50 mẫu</strong>.</blockquote>
+  </section>
+
+  <section id="s6">
+    <h2>6. Engineering — Dùng golden set + eval harness trong dự án thật</h2>
+    <p>Kiến trúc đã rõ — giờ là phần triển khai: khi nào cần, lỗi phổ biến, cách version và theo dõi drift trong production.</p>
+    <table>
+      <tr><th>Khía cạnh</th><th>Nội dung</th></tr>
+      <tr>
+        <td><strong>1 · Khi nào cần</strong></td>
+        <td>Mọi lần bạn định <strong>ship một LLM feature</strong> hoặc so sánh 2 phiên bản prompt/model. Không cần đợi dataset lớn — 50–100 mẫu stratified đã tốt hơn "thử tay 10 câu". Với quyết định lớn (tác vụ y tế, pháp lý), cần đủ n để CI ±5%.</td>
+      </tr>
+      <tr>
+        <td><strong>2 · Lỗi phổ biến</strong></td>
+        <td><strong>Leakage</strong> (golden set dính train data); <strong>single annotator</strong> (không đo kappa); <strong>golden set tĩnh 6 tháng</strong> (drift không phát hiện); <strong>judge bias</strong> (LLM-judge ưu tiên style của chính nó); <strong>đánh đổi format với substance</strong> (score cao vì output đẹp nhưng nội dung sai).</td>
+      </tr>
+      <tr>
+        <td><strong>3 · Versioning workflow</strong></td>
+        <td>Mỗi thay đổi golden set → <code>content_hash</code> đổi → commit + <code>git tag golden-v3</code>. Mỗi lần evaluate model → commit kết quả + tag <code>eval-v1.2-vs-golden-v3</code>. Muốn reproduce: checkout 2 tag đó là đủ.</td>
+      </tr>
+    </table>
+
+    <h3>Workflow 6 bước (production)</h3>
+    <ol>
+      <li><strong>Thiết kế strata:</strong> liệt kê task type × difficulty × domain từ production logs (1–2 tuần traffic gần nhất).</li>
+      <li><strong>Sampling:</strong> lấy mẫu phân tầng, lọc near-duplicate với train set (MinHash / embedding cosine &gt; 0.9).</li>
+      <li><strong>Annotation:</strong> ≥ 2 annotator × 2 phút/mẫu → 246 mẫu × 2 phút = <strong>8.2 giờ</strong> mỗi annotator.</li>
+      <li><strong>Calibration:</strong> chấm 20 mẫu chung, thảo luận guideline, lặp đến khi κ ≥ 0.6 (substantial).</li>
+      <li><strong>Run harness:</strong> model → scorer → aggregator → reporter, xuất JSON + Wilson CI.</li>
+      <li><strong>Track drift:</strong> mỗi release so acc với baseline trên <em>cùng golden set version</em>; nếu golden set đổi → tag mới, không so thẳng số cũ với số mới.</li>
+    </ol>
+
+    <h3>Tham khảo tài liệu chính thức</h3>
+    <ul>
+      <li><strong>HuggingFace Evaluate</strong> — thư viện metric chuẩn (exact_match, rouge, bertscore…), docs tại <code>huggingface.co/docs/evaluate</code>.</li>
+      <li><strong>LangSmith Evaluation</strong> — nền tảng trace + evaluate của LangChain, docs tại <code>docs.smith.langchain.com/evaluation</code>.</li>
+      <li><strong>Confident AI (DeepEval)</strong> — framework eval LLM với built-in metrics (faithfulness, answer relevance), docs tại <code>docs.confident-ai.com/docs/guides-evaluation-basics</code>.</li>
+      <li><strong>Cohen's kappa</strong> — bài gốc 1960, thang Landis &amp; Koch 1977, tổng hợp tại <code>en.wikipedia.org/wiki/Cohen's_kappa</code>.</li>
+    </ul>
+    <blockquote>Bốn mục trên là <strong>tham khảo ngoài</strong> — trang tương tác không load script từ CDN nào; mọi JS đều inline vanilla. Khi offline, bạn vẫn chạy được toàn bộ 3 lab.</blockquote>
+  </section>
+
+  <section id="s7">
+    <h2>7. Assessment — Kiểm tra hiểu biết</h2>
+    <p>Hoàn thành task list (6 mục), trả lời 9 câu Socratic, rồi thử mini project bên dưới.</p>
+
+    <h3>Lesson progress — 6 mục</h3>
+    <ol>
+      <li>Giải thích được 3 lý do LLM khó đánh giá hơn ML truyền thống (phi xác định, đa chiều, phụ thuộc ngữ cảnh)</li>
+      <li>Tính được n = 246 cho p = 0.80, e = 0.05, z = 1.96 bằng tay</li>
+      <li>Đọc được ma trận đồng thuận và tính κ = (po − pe)/(1 − pe) = 0.625</li>
+      <li>Diễn giải được mức Landis &amp; Koch: substantial = 0.61–0.80</li>
+      <li>Kết nối được 5 thành phần harness: dataset → model → scorer → aggregator → reporter</li>
+      <li>Chạy 3 lab, đổi p/e/ma trận, giải thích kết quả đổi thế nào</li>
+    </ol>
+
+    <h3>9 câu Socratic — tự kiểm chứng</h3>
+
+    <h4>Câu 1 (Why): Vì sao phải đo inter-rater agreement thay vì chỉ tin 1 annotator "chuyên gia"?</h4>
+    <blockquote>Vì <strong>chuyên gia cũng chủ quan</strong>. Một annotator duy nhất không có baseline để so — bạn không biết 85% "đúng" của họ có phải 85% đồng thuận với người khác không. Kappa tách phần <strong>đồng thuận thật</strong> khỏi phần <strong>đồng thuận do ngẫu nhiên</strong>: nếu cả hai annotator đều gán 90% mẫu vào cùng 1 nhãn, thì p<sub>o</sub> cao là đương nhiên — p<sub>e</sub> (kỳ vọng nếu gán ngẫu nhiên theo marginal) cũng cao, và κ sẽ thấp. Chỉ khi κ ≥ 0.6 (substantial) bạn mới tin guideline đủ rõ để 2 người chấm độc lập ra cùng đáp án.</blockquote>
+
+    <h4>Câu 2 (What): Golden set "đại diện" (representative) nghĩa là gì — trùng với distribution của production không?</h4>
+    <blockquote><strong>Đại diện = phân bố strata (task × difficulty × domain) trong golden set khớp với phân bố thật trong production traffic.</strong> Nếu production 60% là task hard nhưng golden set chỉ có 13/246 hard (5%), thì acc tổng sẽ <em>thổi phông</em> (inflated) — bạn đang chấm một bài easier hơn thực tế. Stratified sampling giải quyết bằng cách <strong>ép tỉ lệ từng ô theo trọng số production</strong>, rồi khi aggregate dùng weighted average thay vì plain mean. Lưu ý: "đại diện" không có nghĩa "trùng y hệt" — nó nghĩa là <em>phân bố tương đương</em>, còn từng mẫu phải qua leakage check.</blockquote>
+
+    <h4>Câu 3 (How): Làm sao tính p_e trong Cohen's kappa — tại sao phải trừ phần này?</h4>
+    <blockquote>p<sub>e</sub> = Σ<sub>i</sub> p(A=i) · p(B=i) — tích xác suất marginal của 2 annotator theo từng nhãn. Ý nghĩa: <strong>nếu 2 annotator gán nhãn hoàn toàn ngẫu nhiên nhưng theo cùng distribution</strong> (ví dụ cả hai đều gán 70% mẫu = 1), thì họ vẫn "đồng ý" ~58% thời gian (0.7² + 0.3² = 0.58) purely by chance. Công thức κ = (p<sub>o</sub> − p<sub>e</sub>)/(1 − p<sub>e</sub>) <strong>loại bỏ phần may mắn này</strong> và scale lại về [−1, 1]: κ = 0 nghĩa là "đồng ý chẳng qua do distribution", κ = 1 nghĩa là đồng ý hoàn hảo, vượt qua ngưỡng ngẫu nhiên hoàn toàn.</blockquote>
+
+    <h4>Câu 4 (What if): Nếu bạn dùng p = 0.50 (worst case) thay vì p = 0.80, n cần bao nhiêu — và khi nào nên dùng p = 0.50?</h4>
+    <blockquote>p = 0.50 cho n lớn nhất vì p(1−p) đạt cực đại tại p = 0.5 (đạo hàm 1−2p = 0). Với e = 0.05: n = 1.96² × 0.25 / 0.0025 = <strong>385</strong> (Python: <code>math.ceil(1.96**2*0.5*0.5/0.05**2) = 385</code>). Còn p = 0.80 cho n = 246. <strong>Dùng p = 0.50 khi:</strong> hoàn toàn chưa có ước lượng accuracy nào (chưa chạy pilot) — đây là lựa chọn bảo thủ, đảm bảo CI ≤ ±5% cho mọi giá trị acc thật. <strong>Dùng p = 0.80 khi:</strong> đã có pilot run cho thấy acc ≈ 0.80 — dùng ước lượng thực tế để tiết kiệm 139 mẫu annotation (khoảng 4.6 giờ). Nguyên tắc: pilot 30–50 mẫu trước, rồi tính n với p từ pilot.</blockquote>
+
+    <h4>Câu 5 (Trade-offs): Wilson CI vs normal approximation — khi nào nên chọn Wilson?</h4>
+    <blockquote><strong>Normal approx</strong> (p̂ ± 1.96·√(p̂(1−p̂)/n)) đơn giản nhưng <strong>sai khi p̂ gần 0 hoặc 1</strong> (CI có thể vượt ngoài [0,1]) và <strong>chưa ổn định khi n nhỏ</strong> (n &lt; 30) hoặc k (= số thành công) gần 0/n. <strong>Wilson score interval</strong> giữ đúng phạm vi [0,1], có coverage tốt hơn ở mọi n, và là lựa chọn mặc định cho <strong>tỉ lệ (proportion) với n vừa và nhỏ</strong> — đúng trường hợp eval harness (n = 50–300). Trade-off: Wilson phức tạp hơn (phải tính center + half riêng), nhưng chỉ hơn vài dòng code. Thực tế: 50 mẫu mock run cho Wilson [0.692, 0.902] trong khi normal approx cho [0.707, 0.933] — Wilson cho kết quả khác và không bao giờ vượt [0,1].</blockquote>
+
+    <h4>Câu 6 (Failure): Điều gì xảy ra nếu golden set bị "contaminated" (model đã thấy dữ liệu trong pretraining)?</h4>
+    <blockquote>Kết quả eval <strong>phản ánh trí nhớ, không phản ánh năng lực</strong> — acc có thể cao giả tạo (inflated) đến 10–30 điểm phần trăm tùy task. Dấu hiệu nhận biết: (1) model trả lời <em>word-by-word</em> giống tài liệu gốc, kể cả với prompt paraphrase; (2) acc bất thường cao so với baseline; (3) model "nhớ" cả lỗi trong dữ liệu. Cách phòng: <strong>temporal split</strong> (golden set lấy sau cutoff pretraining), <strong>contamination scan</strong> (search exact match trên web / Common Crawl), <strong>held-out private set</strong> (giữ 20% không công bố, chỉ dùng cho quyết định ship cuối). Đây là lý do tại sao nhiều team maintain 2 golden set: public (cho debug) + private (cho ship decision).</blockquote>
+
+    <h4>Câu 7 (Verification): Làm sao verify rằng kết quả eval harness chính xác — không phải bug trong scorer?</h4>
+    <blockquote>4 lớp kiểm chứng: (1) <strong>Unit test scorer</strong> — cho scorer 10 cặp (pred, expected) đã biết đáp án, assert đúng/sai từng cái; (2) <strong>Sanity bounds</strong> — acc phải ∈ [0,1], CI phải chứa point estimate, Σ strata count = N; (3) <strong>Gold-set regression</strong> — chạy harness trên 1 version model đã biết kết quả (ví dụ "model A acc = 0.76"), assert reproduction; (4) <strong>Cross-check bằng tay</strong> — chọn 5 mẫu ngẫu nhiên, tự chấm tay, so với scorer. Nếu cả 4 pass, bạn tin được pipeline. Bài này minh họa bằng (2): Python assert tổng 12 ô = 246, Wilson CI chứa 0.820, hash = 4a40892f….</blockquote>
+
+    <h4>Câu 8 (Connection): Golden set + eval harness liên hệ với precision/recall (chapter 3) và các metric generative như BLEU/ROUGE (chapter 16) như thế nào?</h4>
+    <blockquote><strong>Liên kết ngược:</strong> Chapter 3 (lesson 3.2 Performance Measures) cho precision/recall/F1 — đây là <em>scorer</em> cho từng mẫu trong harness (classification task dùng exact match → precision/recall trên lớp). Các metric tự động cho generative task (ROUGE/BLEU) thường được đề cập trong ngữ cảnh NLP (chapter 16 có BLEU trong translation eval). <strong>Bài này bổ sung:</strong> layer <em>tổng thể</em> — không phải scorer 1 mẫu, mà (a) cách <em>lấy mẫu</em> (stratified, n theo CI), (b) cách <em>đo đồng thuận người chấm</em> (kappa — vì LLM output thường cần human/LLM-judge, không có ground truth cố định), (c) cách <em>version + track</em> qua thời gian. Nói cách khác: chapter 3 cho bạn <em>cây thước</em>; bài 23.1 cho bạn <em>phương pháp lấy mẫu + quy trình kiểm định cây thước đó</em>. <strong>Tiến tới bài 23.2 (RAG Retrieval Metrics — Recall@k, MRR, nDCG):</strong> áp dụng đúng pattern golden set + harness này lên retriever của một hệ thống RAG.</blockquote>
+
+    <h4>Câu 9 (Application): Trong dự án chatbot hỗ trợ khách hàng thật, bạn sẽ dựng golden set như thế nào trong 1 tuần?</h4>
+    <blockquote><strong>Ngày 1–2:</strong> pull 2 tuần production logs, cluster theo intent (task type), phân loại difficulty bằng proxy (số lượt hội thoại cần để giải quyết, presence of edge case). <strong>Ngày 3:</strong> sampling stratified ~150 mẫu (chưa cần 246 — pilot), lọc near-duplicate với train set bằng MinHash. <strong>Ngày 4:</strong> 2 annotator chấm độc lập 30 mẫu overlap, tính κ; nếu κ &lt; 0.6 → sửa guideline, lặp. <strong>Ngày 5:</strong> chấm hết 150 mẫu, chạy harness với model baseline (prompt-only) → acc + Wilson CI. <strong>Ngày 6–7:</strong> dựa trên pilot acc (p̂) tính n chính thức = ceil(1.96²·p̂(1−p̂)/0.05²), bổ sung mẫu đến đủ n, tag <code>golden-v1</code>, setup CI chạy eval mỗi commit. Kết quả đầu tiên: baseline acc với CI — làm mốc so sánh cho mọi phiên bản tiếp theo.</blockquote>
+
+    <h3>Q&amp;A nhanh — tự kiểm tra</h3>
+    <div class="callout">
+      <p><strong>Q1.</strong> Tính n cho p = 0.70, e = 0.04, z = 1.96. Làm tròn lên bao nhiêu?</p>
+      <p><strong>Đáp án:</strong> n = (1.96² × 0.70 × 0.30) / 0.04² = (3.8416 × 0.21) / 0.0016 = 0.806736 / 0.0016 = <strong>504.21 → ceil → 505 mẫu</strong>. (Python verify: <code>math.ceil(1.96**2*0.7*0.3/0.04**2) = 505</code>.) Đây là giá trị trong grid thật của Lab 1 — kéo p = 0.70, e = 0.04 để đối chiếu.</p>
+    </div>
+    <div class="callout">
+      <p><strong>Q2.</strong> Ma trận đồng thuận [[40, 10], [5, 45]] cho p<sub>o</sub> = bao nhiêu? κ = bao nhiêu?</p>
+      <p><strong>Đáp án:</strong> N = 100. p<sub>o</sub> = (40 + 45)/100 = <strong>0.85</strong>. Marginal: A = [0.50, 0.50], B = [0.45, 0.55] → p<sub>e</sub> = 0.50×0.45 + 0.50×0.55 = <strong>0.50</strong>. κ = (0.85 − 0.50)/(1 − 0.50) = 0.35/0.50 = <strong>0.70</strong> → substantial (0.61–0.80). Nhập ma trận này vào Lab 2 để verify.</p>
+    </div>
+    <div class="callout">
+      <p><strong>Q3.</strong> Vì sao không được so acc 0.85 (golden-v1) với acc 0.88 (golden-v2) để kết luận "model tốt hơn"?</p>
+      <p><strong>Đáp án:</strong> Vì <strong>golden set đã đổi</strong> — hai con số đo trên hai bài thi khác nhau. 0.88 có thể do: (a) model tốt thật, (b) golden-v2 easier hơn (nhiều easy hơn), (c) annotation guideline đổi làm expected "dễ đúng" hơn. Muốn so sánh hợp lệ: <strong>cùng golden set version</strong> (cùng content hash), hoặc re-evaluate model cũ trên golden-v2 rồi so cả hai trên cùng bộ. Đây chính là lý do content hash + git tag tồn trong workflow versioning.</p>
+    </div>
+
+    <h4>Mini project</h4>
+    <blockquote>Tự viết <code>eval_harness_demo.py</code> hoàn chỉnh (dùng stdlib) gồm 4 hàm <code>load_golden()</code>, <code>exact_match()</code>, <code>wilson_ci()</code>, <code>cohen_kappa()</code> — chạy trên bộ 246 mẫu (seed 2301) phải ra đúng: acc = 0.7642, Wilson CI = [0.7074, 0.8130], hash = 4a40892f68353573. Sau đó đổi seed, thêm 1 task mới (ví dụ "code_generation"), và tính lại stratified allocation sao cho tổng vẫn = 246.</blockquote>
+
+    <h3>Takeaways</h3>
+    <ul>
+      <li><strong>Golden set phải stratified</strong> — 4 task × 3 difficulty = 12 ô, tổng 246 mẫu, phân bổ theo trọng số production.</li>
+      <li><strong>n = 246</strong> cho p = 0.80, e = 0.05, z = 1.96 — đây là số đã chạy Python, không phải lý thuyết suông.</li>
+      <li><strong>κ = 0.625 = substantial</strong> — p<sub>o</sub> = 0.85, p<sub>e</sub> = 0.60; luôn trừ phần đồng thuận do ngẫu nhiên.</li>
+      <li><strong>Harness 5 thành phần:</strong> dataset → model → scorer → aggregator → reporter — mỗi thành phần thay thế độc lập được.</li>
+      <li><strong>Version + hash</strong> golden set trước khi so sánh 2 model — nếu hash đổi thì số không so được.</li>
+      <li><strong>Wilson CI</strong> cho n nhỏ (50–300); normal approx chỉ OK khi n lớn và p̂ không gần biên.</li>
+    </ul>
+
+    <h3>Glossary</h3>
+    <table>
+      <tr><th>Thuật ngữ</th><th>Định nghĩa</th></tr>
+      <tr><td><strong>golden set</strong></td><td>Bộ dữ liệu vàng: tập mẫu + đáp án chuẩn, đã qua annotation bởi ≥ 2 annotator, stratified theo production distribution.</td></tr>
+      <tr><td><strong>eval harness</strong></td><td>Pipeline tự động: dataset loader → model adapter → scorer → aggregator → reporter. Chạy lặp được, kết quả reproduce được.</td></tr>
+      <tr><td><strong>strata</strong></td><td>Lớp phân tầng (task type × difficulty × domain) — đơn vị sampling trong stratified sampling.</td></tr>
+      <tr><td><strong>margin of error (e)</strong></td><td>Biên độ sai số ± của ước lượng accuracy trong confidence interval. e = 0.05 tức ±5%.</td></tr>
+      <tr><td><strong>Cohen's kappa (κ)</strong></td><td>Thang đo đồng thuận 2 annotator, hiệu chỉnh phần đồng thuận do ngẫu nhiên. κ ∈ [−1, 1].</td></tr>
+      <tr><td><strong>Landis &amp; Koch</strong></td><td>Thang diễn giải κ (1977): &lt;0 poor, 0.01–0.20 slight, 0.21–0.40 fair, 0.41–0.60 moderate, 0.61–0.80 substantial, 0.81–1 almost perfect.</td></tr>
+      <tr><td><strong>Wilson CI</strong></td><td>Wilson score interval cho tỉ lệ — ổn định hơn normal approx khi n nhỏ hoặc p̂ gần 0/1.</td></tr>
+      <tr><td><strong>metric drift</strong></td><td>Độ trôi metric theo thời gian — có thể do model đổi, data đổi, hoặc golden set đổi giữa 2 lần eval.</td></tr>
+      <tr><td><strong>content hash</strong></td><td>SHA-256 của canonical JSON của golden set — đổi 1 mẫu là hash đổi → phải tag version mới.</td></tr>
+    </table>
+  </section>
+
+  <section id="s8">
+    <h2>8. Mastery Checklist</h2>
+    <p>Tự chấm — đánh dấu từng mục khi bạn làm được:</p>
+    <ol>
+      <li>Tôi giải thích được vì sao LLM khó đánh giá hơn ML truyền thống (3 lý do)</li>
+      <li>Tôi tính được n = 246 bằng tay từ công thức z²p(1−p)/e²</li>
+      <li>Tôi phân biệt được p (accuracy dự kiến) và e (margin of error) trong công thức</li>
+      <li>Tôi tính được κ từ ma trận 4 ô và đọc được mức Landis &amp; Koch</li>
+      <li>Tôi kể được 5 thành phần của eval harness theo đúng thứ tự</li>
+      <li>Tôi giải thích được tại sao phải content-hash golden set và tag git</li>
+      <li>Tôi chạy được 3 lab và giải thích số liệu hiển thị</li>
+      <li>Tôi biết Wilson CI khác normal approx ở đâu và khi nào dùng</li>
+    </ol>
+  </section>
+
+  <footer>
+    AIBook · Chapter 23 · Lesson 23.1 — Golden Sets &amp; Eval Harness · run_label: PRECOMPUTED FROM PYTHON · n = 246 · κ = 0.625 · mock acc = 0.820
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

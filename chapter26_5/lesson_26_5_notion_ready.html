@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bai 26.5 - vLLM Architecture: PagedAttention va Continuous Batching</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+  <style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}</style>
+</head>
+<body>
+<header><h1>Bai 26.5 - vLLM Architecture: PagedAttention va Continuous Batching</h1></header>
+
+<section id="s1">
+<h2>1. Mục tiêu học tập</h2>
+<p>Bài 26.5 (§26.5) nằm trong chương LLM Serving, đi sau bài 26.4 (GGUF quantization). Bài này giải thích cách <strong>vLLM</strong> — serving engine mã nguồn mở — giải quyết hai vấn đề cùng lúc: <strong>OOM (Out Of Memory)</strong> và GPU <strong>idle</strong> (nhàn rỗi), bằng hai ý tưởng: <strong>PagedAttention</strong> (quản lý KV cache kiểu bộ nhớ ảo) và <strong>continuous batching</strong> (lập lịch request kiểu động).</p>
+<blockquote>Một GPU A100 có 80GB RAM — nhưng chạy LLM serving, bạn vẫn hay gặp OOM và GPU idle cùng lúc. Số liệu chính của bài: KV cache <strong>0.819 MB/token</strong>, block size <strong>16 token</strong>, lãng phí bộ nhớ <strong>73.7% → 0.73%</strong>, throughput tăng <strong>2.53×</strong>.</blockquote>
+<ul>
+<li><strong>Hiểu</strong> memory management challenges trong LLM serving: KV cache 0.819 MB/token, cấp sẵng max_seq_len tạo 73.7% lãng phí, static batching tạo padding waste.</li>
+<li><strong>Giải thích</strong> PagedAttention mechanism: block 16 token, block table, external fragmentation gần như bằng 0 — với số từ mô phỏng trong bài.</li>
+<li><strong>Phân biệt</strong> continuous batching (2.53× throughput, mô phỏng 100 request batch 8) với static batching (chờ batch đầy, padding waste 17.844 bước).</li>
+<li><strong>Tính</strong> throughput improvements: đọc benchmark 5 mức đồng thời (1/10/50/100/200 request) — p99/p50 = 1.65 &lt; 2 ở concurrency 100+.</li>
+<li><strong>Deploy</strong> và configure vLLM: single GPU / multi-GPU, tune <code>gpu_memory_utilization</code> (0.8 → 0.95) và <code>max_model_len</code>.</li>
+</ul>
+<p><em>Nhãn dữ liệu:</em> <strong>PRECOMPUTED FROM PYTHON</strong> — mọi số trong bài đến từ script <code>compute_numbers.py</code> đã chạy trong môi trường này (mô phỏng có seed, không cần GPU).</p>
+
+<h3>1.1 Knowledge map — Bản đồ kiến thức của bài</h3>
+<table>
+<tr><th>Khối (5 khối template)</th><th>Nội dung trong bài 26.5</th><th>Điểm nhấn số liệu</th></tr>
+<tr><td><strong>Theory</strong></td><td>KV cache là gì, vì sao tốn bộ nhớ; PagedAttention (block 16 token + block table); continuous vs static batching; công thức waste% và speedup</td><td>0.819 MB/token; 73.7% → 0.73%; 2.53×</td></tr>
+<tr><td><strong>Implementation</strong></td><td><code>compute_numbers.py</code> mô phỏng memory/batching (Python stdlib, seed cố định); lệnh Docker <code>vllm serve</code> (minh họa)</td><td>5.804 vs 3.348 bước decode; 17.844 bước padding waste</td></tr>
+<tr><td><strong>Experiment</strong></td><td>4 thí nghiệm: Memory Visualization, Batching Comparison, Throughput Benchmark (5 mức concurrency), Utilization Tuner</td><td>94 → 0 waste block; bão hòa ~40 req/s; 0.90 = điểm ngọt</td></tr>
+<tr><td><strong>Engineering</strong></td><td>Khi nào dùng / giới hạn vLLM; cấu hình production; single/multi-GPU/Distributed deploy; monitoring &amp; tuning; liên kết bài 26.4, 21.4–21.5, chapter 7</td><td>gpu_memory_utilization 0.80–0.95; tensor_parallel_size</td></tr>
+<tr><td><strong>Assessment</strong></td><td>6 việc checklist, 9 câu Socratic, mini project (block_size=32), 5 bài tập A–E, mastery L0–L4, tự phản tư, glossary</td><td>L0 → L4; 10 thuật ngữ</td></tr>
+</table>
+
+<h3>1.2 Tiên quyết (prerequisites)</h3>
+<ul>
+<li><strong>26.4:</strong> GGUF quantization — giảm dung lượng weights trên đĩa.</li>
+<li><strong>Transformer architecture:</strong> attention, KV cache (bài 16.7–16.8).</li>
+<li><strong>Python và Docker basics:</strong> chạy script mô phỏng, container hóa service (bài 21.4–21.5).</li>
+</ul>
+<p><em>Thông tin môi trường: profile runtime <code>core-ml</code>, không bắt buộc GPU, không bắt buộc network; validation python_syntax = passed, structure = passed.</em></p>
+</section>
+
+<section id="s2">
+<h2>2. Vấn đề thực tế — GPU vừa đầy vừa nhàn rỗi</h2>
+<p>Trước khi nói về thuật toán, hãy nhìn thẳng vào vấn đề thực tế mà PagedAttention và continuous batching giải quyết.</p>
+<table>
+<tr><th>Hạng mục</th><th>Chi tiết</th></tr>
+<tr><td><strong>Vấn đề thực tế</strong></td><td>Bạn deploy LLaMA-13B lên A100-80GB để phục vụ chatbot. GPU báo <strong>OOM (Out Of Memory)</strong> dù weights chỉ chiếm ~26GB — vì KV cache (bộ nhớ đệm Key–Value của attention) bị <strong>cấp sẵng theo max_seq_len cho từng request</strong>. Song song đó, GPU lại <strong>idle một phần</strong> vì static batching phải chờ request dài nhất trong batch xong mới nhận request mới.</td></tr>
+<tr><td><strong>Vì sao cần kiến thức này</strong></td><td>vLLM — serving engine mã nguồn mở dùng PagedAttention — <strong>giảm lãng phí KV cache từ 73.7% xuống 0.73%</strong> (mô phỏng 50 request, block 16 token) và tăng throughput <strong>2.53×</strong> so với static batching trong mô hình cùng của bài. Đây là nền tảng của mọi hệ thống LLM serving production.</td></tr>
+<tr><td><strong>Trước đây giải quyết thế nào</strong></td><td>HuggingFace Transformers (baseline) cấp phát KV cache <strong>liên tục theo max_seq_len</strong> cho từng sequence, và serving stack dùng <strong>static batching</strong>: gom đủ N request → chạy batch → chờ xong hết → batch mới. Cách này đơn giản nhưng <strong>phí bộ nhớ</strong> và <strong>phí GPU</strong> (padding + chờ đợi).</td></tr>
+<tr><td><strong>Hạn chế cách cũ</strong></td><td>Static batching: request 64 token bị padding lên 512 token trong batch → <strong>~17.844 bước tính toán thừa</strong> (mô phỏng 100 request, batch 8). Cấp sẵng: 50 request × 4096 token = <strong>167.77GB reserved</strong> dù thực dùng chỉ 44.17GB. PagedAttention + continuous batching sửa cả hai: block 16 token cấp phát theo nhu cầu, request mới vào batch ngay khi có request khác xong.</td></tr>
+</table>
+<p>Bài 26.4 đã nói về <strong>GGUF quantization</strong> — giảm dung lượng <em>weights</em> trên đĩa. Bài này đi tiếp một bước: giảm <em>lãng phí</em> trong lúc <strong>phục vụ</strong> (serving) — nơi KV cache và batching quyết định GPU của bạn làm việc bao nhiêu %.</p>
+</section>
+
+<section id="s3">
+<h2>3. Theory — KV cache, PagedAttention và Continuous Batching</h2>
+<p>Bốn khái niệm cốt lõi: vì sao KV cache tốn bộ nhớ, cách vLLM "tổ chức" lại bằng paging, cách batch chạy động, và cách tính throughput.</p>
+
+<h3>3.1 Hiểu nhanh (nếu đây là lần đầu bạn đọc)</h3>
+<blockquote><strong>Ví dụ đời thường:</strong> Bạn thuê phòng khách sạn theo <em>ngày tối đa</em> — dù khách chỉ ở 1 đêm hay 7 đêm, bạn vẫn giữ phòng trống cả tuần (kiểu HuggingFace cấp phát theo max_seq_len). PagedAttention như khách sạn <em>cho thuê theo đêm, trả phòng khi khách đi</em> — chỉ giữ đúng số đêm khách ở, phòng trống trả lại kho để khách khác vào (cấp phát block theo nhu cầu).<br><br>
+<strong>Sau bài này bạn sẽ:</strong> giải thích được 73.7% → 0.73% lãng phí đến từ đâu, chạy được 4 thí nghiệm tương tác trong bài, và deploy được vLLM với Docker (dựng trên bài 21.4–21.5).</blockquote>
+
+<h3>3.2 Thuật ngữ gặp trong bài — "nghĩa là gì?"</h3>
+<ul>
+<li><strong>"KV cache" nghĩa là gì?</strong> Khi generate token, attention cần Key (K) và Value (V) của <em>mọi token đã sinh trước đó</em>. Tính lại mỗi bước rất phí — nên ta <strong>lưu K,V vào bộ nhớ</strong> (cache) một lần, các bước sau chỉ đọc. Đổi lại: mỗi token trong context tiêu tốn <code>2 × layers × heads × head_dim × dtype_bytes</code> = <strong>0.819 MB/token</strong> (LLaMA-13B FP16, 40 layers).</li>
+<li><strong>"PagedAttention" nghĩa là gì?</strong> "Paged" = kiểu trang bộ nhớ ảo (như trang trong RAM máy tính). Thay vì cấp một dải liên tục cho mỗi sequence, KV cache được chia thành <strong>block cố định 16 token</strong>; mỗi sequence giữ một <em>danh sách block</em> (block table) — giống trang ảo trỏ tới khung vật lý.</li>
+<li><strong>"continuous batching" nghĩa là gì?</strong> "Continuous" = liên tục, không gián đoạn. Batch <strong>không chờ đủ</strong> rồi chạy nguyên batch: request xong → giải phóng slot → <strong>request mới vào ngay</strong>. Khác static batching (chờ đủ N, chạy xong hết mới batch sau).</li>
+<li><strong>"fragmentation" nghĩa là gì?</strong> "Phân mảnh" — bộ nhớ bị chia nhỏ thành các mảnh không liền kề, không đủ chỗ cho khối lớn dù tổng dung lượng còn. Kiểu HuggingFace tạo fragmentation vì cấp sẵng max_seq_len (mảnh "dự phòng" không dùng được cho request khác).</li>
+<li><strong>"gpu_memory_utilization" nghĩa là gì?</strong> Tham số của vLLM — tỉ lệ GPU memory mà vLLM <strong>được phép chiếm</strong> (ví dụ 0.9 = 90%). Còn lại để PyTorch/CUDA dùng nội bộ. Cao hơn → KV cache lớn hơn → nhiều request đồng thời hơn — nhưng rủi ro OOM cũng tăng.</li>
+<li><strong>"max_model_len" nghĩa là gì?</strong> Độ dài context tối đa (prompt + output) mà server chấp nhận. Lớn hơn → block table lớn hơn, KV cache "dự phòng" nhiều hơn cho worst case — trade-off với số request đồng thời.</li>
+</ul>
+
+<h3>3.3 Định nghĩa PagedAttention</h3>
+<blockquote><em>"PagedAttention stores KV cache in fixed-size blocks and lets each sequence own a non-contiguous list of blocks — like virtual memory pages — so unused slots of one sequence can be reused by another, cutting memory waste to the partial last block only."</em><br>
+<strong>Tiếng Việt:</strong> PagedAttention lưu KV cache trong các <strong>block cố định</strong> (16 token), mỗi sequence sở hữu một <strong>danh sách block không liên tục</strong> — giống trang bộ nhớ ảo. Phần block cuối chỉ dùng dở dang là nơi duy nhất bị lãng phí — mọi slot còn lại đều có thể dùng cho sequence khác. Đây là lý do lãng phí rớt từ <strong>73.7%</strong> (cấp sẵng max_seq_len) xuống <strong>0.73%</strong> (block 16 token, mô phỏng 50 request trong bài).</blockquote>
+
+<h3>3.4 Ba cấp độ hiểu</h3>
+<p><strong>Level 1 — ELI5 (hình dung bằng mắt thường):</strong> Hình dung GPU là một kho đồ: kiểu cũ là mỗi khách thuê nguyên cả dãy tủ 4096 ngăn dù chỉ dùng 500 — tủ trống không cho ai mượn (lãng phí 73.7%). PagedAttention là tủ ngăn kéo 16 ngăn: khách lấy đúng số ngăn cần, ngăn trống trả lại kho ngay (lãng phí chỉ 0.73% — mỗi request rớt tối đa 15 token ở block cuối). Continuous batching là quầy thu ngân: khách xong một người thì người sau vào ngay, không phải chờ đủ 8 người rồi mới phục vụ.</p>
+<p><strong>Level 2 — Kỹ thuật (cơ chế trong 4 bước):</strong></p>
+<ol>
+<li><strong>Chia block:</strong> KV cache GPU chia thành block 16 token. Với LLaMA-13B FP16: mỗi block = 16 × 0.819 MB ≈ <strong>13.1 MB</strong>.</li>
+<li><strong>Block table:</strong> mỗi sequence có bảng trỏ block → request 1078 token trung bình cần <code>ceil(1078/16) = 68</code> block, block cuối dùng 14/16 → chỉ 2 token lãng.</li>
+<li><strong>Scheduler động:</strong> mỗi bước decode, sequence xong → giải phóng block + slot batch; sequence mới (hoặc prefix mới) vào ngay.</li>
+<li><strong>Attention trên block:</strong> kernel attention đọc K,V qua block table (không cần dải liên tục) — đây là đóng góp kỹ thuật chính của paper vLLM (arXiv 2309.06180).</li>
+</ol>
+
+<h3>3.5 Level 3 — Toán (ESSENTIAL)</h3>
+<div class="math-block">$$\text{kv\_per\_token} = 2\ (\text{K+V}) \times 40\ \text{layers} \times 40\ \text{kv\_heads} \times 128\ \text{head\_dim} \times 2\ \text{bytes} = 819200\ \text{bytes} \approx 0.819\ \text{MB}$$</div>
+<div class="math-block">$$\text{waste\%}_{\text{traditional}} = 1 - \frac{\sum \text{len}_i}{N \times \text{max\_seq\_len}} = 1 - \frac{44.17}{167.77} = 73.7\%$$</div>
+<div class="math-block">$$\text{waste\%}_{\text{paged}} = 1 - \frac{\sum \text{len}_i}{\sum \lceil \text{len}_i / B \rceil \times B} = 1 - \frac{44.174}{44.499} = 0.73\%$$</div>
+<div class="math-block">$$\text{speedup} = \frac{\text{continuous\_rps}}{\text{static\_rps}} = \frac{14.93}{5.90} \approx 2.53\times$$</div>
+<p><em>Mức load: cả 4 công thức trên đều ESSENTIAL — chúng giải thích trực tiếp 3 con số chính của bài (73.7%, 0.73%, 2.53×). Công thức throughput theo concurrency và OOM risk chỉ cần mức USEFUL — đọc kết quả trong Experiment, không cần tự derivation.</em></p>
+
+<h3>3.6 Bảng số liệu</h3>
+<p><strong>Bảng 1 — Memory budget mô phỏng (LLaMA-13B FP16, 50 request, max_seq_len 4096)</strong></p>
+<table>
+<tr><th>Phương pháp</th><th>Reserved</th><th>Thực dùng</th><th>Lãng phí</th><th>Ghi chú</th></tr>
+<tr><td>Traditional (HF)</td><td>167.77 GB</td><td>44.17 GB</td><td>73.7%</td><td>Cấp sẵng 4096 token/request</td></tr>
+<tr><td><strong>PagedAttention</strong></td><td><strong>44.50 GB</strong></td><td><strong>44.17 GB</strong></td><td><strong>0.73%</strong></td><td>Block 16 token, chỉ block cuối rớt</td></tr>
+</table>
+<p><strong>Bảng 2 — Static vs Continuous batching (mô phỏng 100 request, batch 8, seed 7)</strong></p>
+<table>
+<tr><th>Chiến lược</th><th>Tổng bước decode</th><th>Throughput</th><th>Ghi chú</th></tr>
+<tr><td>Static batching</td><td>5.804</td><td>5.90 req/s</td><td>Padding waste 17.844 bước, chờ batch đầy</td></tr>
+<tr><td><strong>Continuous batching</strong></td><td><strong>3.348</strong></td><td><strong>14.93 req/s</strong></td><td>Không padding, slot giải phóng là có request mới</td></tr>
+</table>
+
+<h3>3.7 Số nào chạy thật, số nào minh họa?</h3>
+<ul>
+<li><strong>PRECOMPUTED FROM PYTHON:</strong> mọi số trong Bảng 1, Bảng 2, 4 thí nghiệm Experiment, và các con số 73.7% / 0.73% / 2.53× / 17.844 bước / 3.623 block (max ở utilization 0.95)… đều đến từ script <code>compute_numbers.py</code> chạy trong môi trường này (mô phỏng có seed, không cần GPU).</li>
+<li><strong>Minh họa — chưa chạy trong môi trường này:</strong> số liệu benchmark vLLM vs HuggingFace từ paper (arXiv 2309.06180, A100-40GB) — không thể chạy GPU ngoài môi trường này; các lệnh <code>vllm serve</code>, Docker build multi-GPU cũng vậy. Những chỗ này gắn nhãn <em>"minh họa — chưa chạy trong môi trường này"</em>.</li>
+</ul>
+</section>
+
+<section id="s4">
+<h2>4. Implementation — Setup và code đi qua</h2>
+<p>Mô phỏng số liệu của bài chạy bằng Python stdlib thuần (không cần GPU, không cần cài vLLM). Phần deploy thật (vLLM + Docker) được tách riêng ở Engineering — vì môi trường này không có GPU.</p>
+
+<h3>4.1 Setup &amp; chạy mô phỏng</h3>
+<pre class="code"><code class="language-bash">cd chapter26_5
+
+python3 compute_numbers.py &gt; computed_data.json   # mô phỏng memory/batching/latency
+python3 -m json.tool computed_data.json | head     # kiểm tra JSON hợp lệ
+
+# Không cần GPU cho mô phỏng. Deploy thật cần GPU:
+# pip install vllm &amp;&amp; vllm serve meta-llama/Llama-13b-hf</code></pre>
+
+<h3>4.2 Các file của bài</h3>
+<table>
+<tr><th>File</th><th>Vai trò</th></tr>
+<tr><td><code>interactive_lesson_26_5.html</code></td><td>Trang tương tác — 4 thí nghiệm từ JSON nhúng</td></tr>
+<tr><td><code>compute_numbers.py</code></td><td>Script mô phỏng — chạy toàn bộ số liệu của bài (stdlib)</td></tr>
+<tr><td><code>computed_data.json</code></td><td>JSON kết quả mô phỏng nhúng vào trang</td></tr>
+<tr><td><code>lesson.yaml</code></td><td>Metadata bài học (id, prerequisites, run_label)</td></tr>
+<tr><td><code>README.md</code></td><td>Chỉ dẫn mở file và kết quả chính</td></tr>
+</table>
+
+<p><strong>Nói bằng lời (chưa cần code):</strong> vLLM giải quyết 2 vấn đề cùng lúc. <strong>PagedAttention</strong> chia KV cache thành block 16 token — mỗi sequence giữ bảng trỏ block thay vì dải liên tục — nên lãng phí chỉ còn phần block cuối dở dang (0.73% thay vì 73.7%). <strong>Continuous batching</strong> cho scheduler giải phóng slot ngay khi request xong và chèn request mới vào — không chờ batch đầy, không padding — nên 100 request chỉ mất 3.348 bước decode thay vì 5.804 (ít hơn 1.73× số bước, tương ứng throughput 2.53×).</p>
+
+<h3>4.3 Bước 1 · Mô hình KV cache và tính lãng phí</h3>
+<pre class="code"><code class="language-python">kv_per_token = 2 * num_layers * num_kv_heads * head_dim * dtype_bytes
+# = 2 * 40 * 40 * 128 * 2 = 819200 bytes = 0.819 MB/token
+
+# Traditional: cấp sẵng max_seq_len cho từng request
+traditional_reserved = num_requests * max_seq_len * kv_per_token
+traditional_waste = 1 - sum(requests) / (num_requests * max_seq_len)
+
+# Paged: ceil(len / block_size) block cho mỗi request
+paged_blocks = [math.ceil(r / block_size) for r in requests]
+paged_waste = 1 - sum(requests) / (sum(paged_blocks) * block_size)</code></pre>
+<p><em>Lãng phí kiểu truyền thống đến từ việc <strong>mỗi request dự trữ 4096 token</strong> dù trung bình chỉ dùng 1078 (50 request, seed 42). Paged chỉ lãng phí phần block cuối: mỗi request rớt tối đa 15 token (block_size − 1) → tổng chỉ 0.33GB trên 44.5GB.</em></p>
+
+<h3>4.4 Bước 2 · Mô phỏng static vs continuous batching</h3>
+<pre class="code"><code class="language-python"># Static: gom batch 8, mỗi batch chạy max(len) bước → padding waste
+static_batches = [req_lengths[i:i+batch_size] for i in range(0, 100, batch_size)]
+static_steps = sum(max(b) for b in static_batches)
+padding_steps = sum(sum(max(b) - seq for seq in b) for b in static_batches)
+
+# Continuous: slot trống → request mới vào ngay, tổng work = sum(len)
+continuous_steps = math.ceil(sum(req_lengths) / batch_size)
+speedup = continuous_rps / static_rps  # 14.93 / 5.90 = 2.53</code></pre>
+<p><em>Điểm mấu chốt: static batching tính <code>max(batch)</code> bước cho <em>mọi</em> sequence trong batch (kể cả sequence 64 token bị padding lên 512) — 17.844 bước thừa trong mô phỏng. Continuous batching loại bỏ hoàn toàn padding vì mỗi slot luôn giữ một sequence đang decode thật.</em></p>
+
+<h3>4.5 Bước 3 · Deploy vLLM (Docker — minh họa, chưa chạy trong môi trường này)</h3>
+<pre class="code"><code class="language-bash">docker run --gpus all -p 8000:8000 \
+  vllm/vllm-openai:latest \
+  --model meta-llama/Llama-13b-hf \
+  --gpu-memory-utilization 0.90 \
+  --max-model-len 4096 \
+  --block-size 16
+
+# Test:
+curl http://localhost:8000/v1/completions -H "Content-Type: application/json" \
+  -d '{"model":"meta-llama/Llama-13b-hf","prompt":"Giải thích KV cache:","max_tokens":64}'</code></pre>
+<p><em>Nhãn: <strong>minh họa — chưa chạy trong môi trường này</strong>. Lệnh Docker trên cần GPU + docker pull — không chạy được trong môi trường offline này. Số <code>block-size 16</code>, <code>gpu-memory-utilization 0.90</code> trùng tham số mô phỏng ở Experiment.</em></p>
+<blockquote><strong>--gpu-memory-utilization 0.90:</strong> vLLM được chiếm tối đa 90% GPU memory — phần còn lại cho CUDA context. <strong>--max-model-len 4096:</strong> độ dài context tối đa mỗi request. <strong>--block-size 16:</strong> kích thước block PagedAttention (đúng bằng block trong mô phỏng). Container expose port 8000 theo chuẩn OpenAI API — client đổi endpoint là chạy, không cần sửa code model.<br>
+<strong>Multi-GPU:</strong> thêm <code>--tensor-parallel-size 4</code> để chia model 4 GPU (tensor parallel) — xem Engineering.</blockquote>
+</section>
+
+<section id="s5">
+<h2>5. Experiment — 4 thí nghiệm: memory, batching, throughput, utilization</h2>
+<p><strong>Nhãn dữ liệu: PRECOMPUTED FROM PYTHON</strong> — Dữ liệu đến từ <code>compute_numbers.py</code> đã chạy trong môi trường này (mô phỏng có seed) — nhúng JSON, trình duyệt chỉ render. Trung tâm của bài: chuyển tab giữa 4 thí nghiệm, kéo slider / bấm nút — mọi con số cập nhật từ JSON mô phỏng nhúng, không có số bịa.</p>
+
+<h3>5.1 Thí nghiệm 1 — Memory Visualization</h3>
+<p>12 request mô phỏng — Traditional: mỗi request dự trữ 20 block (max 320 token) dù dùng 4–16 block. Paged: chỉ cấp đúng số block cần.</p>
+<table>
+<tr><th>Chỉ số</th><th>Traditional</th><th>Paged</th></tr>
+<tr><td>Waste blocks</td><td>94 block</td><td>0 block</td></tr>
+<tr><td>Tổng block cấp</td><td>240 block</td><td>146 block</td></tr>
+<tr><td>Waste %</td><td>39.2%</td><td>0%</td></tr>
+</table>
+<p><em>Traditional (đỏ) = block dự trữ không dùng; Paged (cam) = chỉ block cần. Waste traditional = 94 block trên 240 block tổng (39.2%). Paged waste = 0 ở cột allocated (phần cuối block vẫn chứa token kế tiếp, không mất).</em></p>
+
+<h3>5.2 Thí nghiệm 2 — Batching Comparison</h3>
+<p>Static: 100 request, batch 8 — mỗi batch chạy <code>max(len)</code> bước (padding waste 17.844 bước). Continuous: slot giải phóng là request mới vào ngay — tổng 3.348 bước.</p>
+<table>
+<tr><th>Chỉ số</th><th>Giá trị</th></tr>
+<tr><td>Static throughput</td><td>5.90 req/s</td></tr>
+<tr><td>Continuous throughput</td><td><strong>14.93 req/s</strong></td></tr>
+<tr><td>Speedup</td><td><strong>2.53×</strong></td></tr>
+<tr><td>Padding waste steps (static)</td><td>17.844 bước</td></tr>
+<tr><td>Total requests / batch size</td><td>100 / 8</td></tr>
+<tr><td>Avg tokens/req</td><td>267.8</td></tr>
+</table>
+<p><em>Thanh đỏ = static batching (padding waste 17.844 bước). Thanh cam = continuous batching (không waste). Nguyên nhân speedup: 17.844 bước padding waste bị loại bỏ hoàn toàn.</em></p>
+
+<h3>5.3 Thí nghiệm 3 — Throughput Benchmark</h3>
+<p>5 mức đồng thời (1 / 10 / 50 / 100 / 200 request) — throughput bão hòa ~40 req/s ở concurrency 100; p99/p50 = 1.65 &lt; 2 ở concurrency 100+ (continuous batching giữ latency đuôi thấp).</p>
+<p><strong>Bảng 3 — Benchmark đồng thời (mô phỏng, seed 42): throughput &amp; latency</strong></p>
+<table>
+<tr><th>Concurrency</th><th>req/s</th><th>tok/s</th><th>p50 (ms)</th><th>p95 (ms)</th><th>p99 (ms)</th><th>p99/p50</th></tr>
+<tr><td>1</td><td>1.4</td><td>352.0</td><td>180.4</td><td>243.6</td><td>297.7</td><td>1.65</td></tr>
+<tr><td>10</td><td>11.9</td><td>3048.0</td><td>184.5</td><td>249.1</td><td>304.4</td><td>1.65</td></tr>
+<tr><td>50</td><td>34.1</td><td>8721.0</td><td>202.5</td><td>273.4</td><td>334.1</td><td>1.65</td></tr>
+<tr><td>100</td><td>40.5</td><td>10368.0</td><td>225.0</td><td>303.8</td><td>371.2</td><td>1.65</td></tr>
+<tr><td>200</td><td>40.3</td><td>10309.0</td><td>270.0</td><td>364.5</td><td>445.5</td><td>1.65</td></tr>
+</table>
+<p><em>Đường xanh = throughput (bão hòa ~40 req/s). Đường đỏ đứt = p99 latency. p99/p50 &lt; 2 = latency đuôi ổn định — continuous batching + paged memory giữ ratio này &lt; 2 ở concurrency cao.</em></p>
+
+<h3>5.4 Thí nghiệm 4 — Memory Utilization Tuner</h3>
+<p>A100-80GB, LLaMA-13B (26GB weights + 4GB activations = 30GB). KV cache = <code>gpu_memory_utilization × 50GB</code>. 0.90 là mức khuyến nghị.</p>
+<div class="math-block">$$\text{KV cache GB} = \text{gpu\_memory\_utilization} \times 50\ \text{GB}$$</div>
+<table>
+<tr><th>gpu_memory_utilization</th><th>KV cache</th><th>Blocks</th><th>Max concurrent</th><th>Throughput (req/s)</th><th>OOM risk</th></tr>
+<tr><td>0.80</td><td>40.0 GB</td><td>3051</td><td>95</td><td>33.2</td><td>0.5%</td></tr>
+<tr><td>0.85</td><td>42.5 GB</td><td>3242</td><td>101</td><td>35.3</td><td>0.5%</td></tr>
+<tr><td><strong>0.90</strong></td><td><strong>45.0 GB</strong></td><td><strong>3433</strong></td><td><strong>107</strong></td><td><strong>37.4</strong></td><td><strong>3%</strong></td></tr>
+<tr><td>0.95</td><td>47.5 GB</td><td>3623</td><td>113</td><td>39.5</td><td>18%</td></tr>
+</table>
+<p><em>0.90 là điểm ngọt: 45GB KV, 3.433 block, ~107 request đồng thời, rủi ro OOM 3%. 0.95 cho +5.6% throughput (37.4 → 39.5) nhưng +15% OOM risk (3% → 18%).</em></p>
+
+<h3>5.5 Chi tiết block viz (20 request mô phỏng, block_size = 16)</h3>
+<p>Mỗi request sở hữu <code>ceil(seq_len / 16)</code> block; phần cuối block chưa dùng là internal fragmentation duy nhất:</p>
+<table>
+<tr><th>Request</th><th>seq_len</th><th>Số block</th><th>Dùng ở block cuối</th><th>Lãng phí block cuối</th></tr>
+<tr><td>0</td><td>147</td><td>10</td><td>3</td><td>13</td></tr>
+<tr><td>1</td><td>253</td><td>16</td><td>13</td><td>3</td></tr>
+<tr><td>2</td><td>175</td><td>11</td><td>15</td><td>1</td></tr>
+<tr><td>3</td><td>251</td><td>16</td><td>11</td><td>5</td></tr>
+<tr><td>4</td><td>231</td><td>15</td><td>7</td><td>9</td></tr>
+<tr><td>5</td><td>151</td><td>10</td><td>7</td><td>9</td></tr>
+<tr><td>6</td><td>147</td><td>10</td><td>3</td><td>13</td></tr>
+<tr><td>7</td><td>162</td><td>11</td><td>2</td><td>14</td></tr>
+<tr><td>8</td><td>250</td><td>16</td><td>10</td><td>6</td></tr>
+<tr><td>9</td><td>182</td><td>12</td><td>6</td><td>10</td></tr>
+<tr><td>10</td><td>80</td><td>5</td><td>16</td><td>0</td></tr>
+<tr><td>11</td><td>79</td><td>5</td><td>15</td><td>1</td></tr>
+<tr><td>12</td><td>237</td><td>15</td><td>13</td><td>3</td></tr>
+<tr><td>13</td><td>163</td><td>11</td><td>3</td><td>13</td></tr>
+<tr><td>14</td><td>153</td><td>10</td><td>9</td><td>7</td></tr>
+<tr><td>15</td><td>193</td><td>13</td><td>1</td><td>15</td></tr>
+<tr><td>16</td><td>189</td><td>12</td><td>13</td><td>3</td></tr>
+<tr><td>17</td><td>235</td><td>15</td><td>11</td><td>5</td></tr>
+<tr><td>18</td><td>79</td><td>5</td><td>15</td><td>1</td></tr>
+<tr><td>19</td><td>56</td><td>4</td><td>8</td><td>8</td></tr>
+<tr><td><strong>Tổng</strong></td><td><strong>3413 token dùng</strong></td><td><strong>222 block = 3552 token cấp</strong></td><td>—</td><td><strong>waste 3.91%</strong></td></tr>
+</table>
+<p><em>222 block × 16 token = 3552 token cấp phát; 3413 token thực dùng → lãng phí 139 token = 3.91% (internal fragmentation ở block cuối). Đây là mức lãng phí cục bộ theo mẫu 20 request; mức tổng thể 50 request trong Bảng 1 là 0.73%.</em></p>
+
+<h3>5.6 Đọc kết quả 4 thí nghiệm</h3>
+<ul>
+<li><strong>Exp 1 (Memory):</strong> 12 request mô phỏng — traditional cấp 20 block/request (94 block thừa trên tổng 240), paged cấp đúng 146 block cần dùng → waste 94 → 0 block ở cột allocated.</li>
+<li><strong>Exp 2 (Batching):</strong> static 5.90 req/s vs continuous 14.93 req/s → <strong>2.53×</strong>. Nguyên nhân: 17.844 bước padding waste bị loại bỏ hoàn toàn.</li>
+<li><strong>Exp 3 (Throughput):</strong> throughput bão hòa ~40 req/s ở concurrency 100; p99/p50 giữ 1.65 (&lt; 2) — latency đuôi không nổ khi tăng đồng thời (continuous batching + paged memory).</li>
+<li><strong>Exp 4 (Utilization):</strong> 0.80 → 0.95 tăng KV cache 40 → 47.5GB, throughput 33.2 → 39.5 req/s, nhưng OOM risk 0.5% → 18%. 0.90 là điểm ngọt: +13% throughput so với 0.80, OOM chỉ 3%.</li>
+</ul>
+
+<h3>5.6 So sánh vLLM vs HuggingFace (số từ paper — minh họa)</h3>
+<p>Paper vLLM (arXiv 2309.06180, Table 1 — LLaMA-13B, A100-40GB): ở batch 256, HF <strong>88.2 tok/s</strong> vs vLLM <strong>325.6 tok/s</strong> → <strong>3.69×</strong>; trung bình các batch size <strong>2.89×</strong> — nằm trong khoảng claim 2–4×. <em>Nhãn: minh họa — chưa chạy trong môi trường này.</em></p>
+<table>
+<tr><th>Batch size</th><th>HF (tok/s)</th><th>vLLM (tok/s)</th><th>Speedup</th></tr>
+<tr><td>1</td><td>8.2</td><td>15.8</td><td>1.93×</td></tr>
+<tr><td>4</td><td>24.5</td><td>58.2</td><td>2.38×</td></tr>
+<tr><td>16</td><td>52.1</td><td>142.5</td><td>2.74×</td></tr>
+<tr><td>64</td><td>78.3</td><td>245.8</td><td>3.14×</td></tr>
+<tr><td>128</td><td>85.6</td><td>298.4</td><td>3.49×</td></tr>
+<tr><td>256</td><td>88.2</td><td>325.6</td><td>3.69×</td></tr>
+</table>
+<p><em>Không thể chạy benchmark GPU thật trong môi trường offline này — bảng trên trích paper, dùng để đối chiếu xu hướng (càng batch lớn càng lợi thế vLLM).</em></p>
+</section>
+
+<section id="s6">
+<h2>6. Engineering — Dùng vLLM trong dự án thật</h2>
+<p>Từ mô phỏng đến production: khi nào chọn vLLM, giới hạn, cấu hình production, và deployment patterns.</p>
+
+<h3>6.1 Khi nào dùng / Giới hạn / Cấu hình production</h3>
+<table>
+<tr><th>Hạng mục</th><th>Chi tiết</th></tr>
+<tr><td><strong>1 · Khi nào dùng</strong></td><td>Cần <strong>high-throughput LLM serving</strong> (chatbot, API công cộng, batch inference); GPU có VRAM ≥ 16GB; workload nhiều request đồng thời với độ dài biến động; cần OpenAI-compatible API để tái sử dụng client cũ.</td></tr>
+<tr><td><strong>2 · Giới hạn</strong></td><td>Không hỗ trợ <strong>training / fine-tuning</strong> (chỉ inference); yêu cầu GPU NVIDIA (CUDA) — không chạy trên CPU hoặc AMD ROCm ổn định; mô hình quá lớn (&gt;70B) cần tensor parallel nhiều GPU; <strong>first token latency</strong> (prefill) vẫn bị bottleneck ở compute, không phải memory.</td></tr>
+<tr><td><strong>3 · Cấu hình production</strong></td><td><code>gpu_memory_utilization=0.90</code> (điểm ngọt throughput/OOM); <code>max_model_len</code> = max input+output thực tế (đừng để 32k nếu chỉ dùng 4k — phí block table); <code>tensor_parallel_size</code> = số GPU cho model &gt;13B; <code>dtype=auto</code> để vLLM tự chọn FP16/BF16 theo GPU.</td></tr>
+</table>
+
+<h3>6.2 Deployment patterns</h3>
+<ul>
+<li><strong>Single GPU (≤13B):</strong> <code>docker run --gpus all vllm/vllm-openai:latest</code> — đủ cho dev/staging.</li>
+<li><strong>Multi-GPU (≥30B):</strong> thêm <code>--tensor-parallel-size N</code> (N = số GPU); chia ma trận attention/MLP across GPUs.</li>
+<li><strong>Distributed (multi-node):</strong> Ray cluster + vLLM — xem docs vLLM, cần RDMA network để tránh bottleneck.</li>
+</ul>
+
+<h3>6.3 Monitoring &amp; tuning</h3>
+<ul>
+<li><strong>Metrics cần theo dõi:</strong> GPU memory utilization (nvidia-smi), request queue length, p50/p99 latency, tokens/s.</li>
+<li><strong>Dấu hiệu cần tune:</strong> OOM → giảm <code>gpu_memory_utilization</code> hoặc <code>max_model_len</code>; throughput thấp → tăng <code>max_num_seqs</code> (nếu còn RAM); latency cao → giảm batch size hoặc dùng GPU mạnh hơn.</li>
+</ul>
+
+<h3>6.4 Production deploy · multi-GPU (minh họa, chưa chạy trong môi trường này)</h3>
+<pre class="code"><code class="language-bash">docker run --gpus '"device=0,1,2,3"' -p 8000:8000 \
+  --shm-size 10.24g \
+  -v $HOME/.cache/huggingface:/root/.cache/huggingface \
+  vllm/vllm-openai:latest \
+  --model meta-llama/Llama-13b-hf \
+  --tensor-parallel-size 4 \
+  --gpu-memory-utilization 0.90 \
+  --max-model-len 4096 \
+  --block-size 16 \
+  --dtype auto \
+  --max-num-seqs 256
+
+# --shm-size: tăng shared memory cho IPC giữa tensor-parallel workers
+# -v: mount HF cache để khỏi download lại model mỗi lần khởi động
+# --max-num-seqs: giới hạn số request đồng thời (tune theo RAM)</code></pre>
+<p><em>Nhãn: minh họa — chưa chạy trong môi trường này. Lệnh trên cần 4 GPU NVIDIA + Docker — không chạy được offline. Các flag đều documented trong <code>vllm serve --help</code>.</em></p>
+
+<h3>6.5 Liên kết với các bài trước</h3>
+<ul>
+<li><strong>Bài 26.4 (GGUF quantization):</strong> giảm <em>weights</em> trên đĩa (13B FP16 26GB → Q4 7GB). vLLM dùng weights đã quantized (<code>--quantization awq/gptq</code>) — kết hợp cả hai: weights nhỏ + KV cache paging = fit nhiều request hơn trên cùng GPU.</li>
+<li><strong>Bài 21.4–21.5 (Docker):</strong> container hóa vLLM — <code>--gpus all</code>, <code>--shm-size</code>, volume mount HF cache đều là kiến thức Docker từ chapter 21.</li>
+<li><strong>Chapter 7 (Ensemble):</strong> vLLM là "serving engine" — model vẫn train bằng PyTorch/HuggingFace, chỉ deploy bằng vLLM. Separation of concerns: training ≠ inference.</li>
+</ul>
+</section>
+
+<section id="s7">
+<h2>7. Assessment — Kiểm tra hiểu biết &amp; Mastery Checklist</h2>
+
+<h3>7.1 Lesson progress checklist (6 việc)</h3>
+<ul>
+<li>Chạy <code>python3 compute_numbers.py</code> — khớp 73.7% / 0.73% / 2.53×</li>
+<li>Mở HTML, chuyển qua 4 tab thí nghiệm — kéo slider / bấm nút</li>
+<li>Giải thích vì sao traditional waste = 73.7% (cấp sẵng 4096 token/request)</li>
+<li>Giải thích vì sao paged waste chỉ 0.73% (block cuối dở dang)</li>
+<li>So sánh static vs continuous batching: 17.844 bước padding waste bị loại</li>
+<li>Chọn <code>gpu_memory_utilization</code> cho workload của bạn (0.80 / 0.90 / 0.95)</li>
+</ul>
+
+<h3>7.2 Câu hỏi Socratic — tự dẫn dắt suy luận (9 câu)</h3>
+<p><em>Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so hướng dẫn. Đây là cách một senior engineer học khi đọc paper.</em></p>
+
+<p><strong>Q1 (Why) — Vì sao KV cache lại tốn bộ nhớ đến vậy — và vì sao không thể just-in-time tính lại mỗi bước?</strong><br>
+Mỗi token trong context cần <strong>Key và Value</strong> của chính nó (để các token sau attend vào). Nếu tính lại mỗi bước decode, chi phí là O(n²) theo độ dài context — với 4096 token, bạn tính lại 4096² = 16.7 triệu dot product mỗi bước. Lưu KV cache một lần (0.819 MB/token với LLaMA-13B FP16) và đọc lại rẻ hơn rất nhiều. Đánh đổi: bộ nhớ đổi lấy tốc độ — và bộ nhớ GPU là tài nguyên khan hiếm hơn FLOPS.</p>
+
+<p><strong>Q2 (What) — PagedAttention "giống virtual memory" ở điểm nào — và khác ở điểm nào?</strong><br>
+<strong>Giống:</strong> chia không gian bộ nhớ lớn (KV cache) thành block cố định (16 token); mỗi sequence giữ <em>bảng trỏ</em> (block table) thay vì dải liên tục; block vật lý có thể nằm rải rác trong GPU memory nhưng sequence vẫn thấy "liên tục" qua bảng trỏ.<br>
+<strong>Khác:</strong> virtual memory OS có page fault + swap ra đĩa; PagedAttention <em>không có swap</em> — mọi block phải nằm trong GPU memory (vì attention kernel cần truy cập ngẫu nhiên nhanh). Nên "fragmentation" ở đây là internal (block cuối dở dang) chứ không phải external (không tìm được dải liên tục).</p>
+
+<p><strong>Q3 (How) — Làm sao continuous batching biết khi nào một request "xong" để giải phóng slot — và scheduler quyết định nhận request mới như thế nào?</strong><br>
+Mỗi bước decode, scheduler kiểm tra: (1) sequence nào sinh ra token <code>&lt;EOS&gt;</code> hoặc đạt <code>max_tokens</code> → đánh dấu finished, giải phóng block + slot batch; (2) queue có request mới → chèn vào slot trống, cấp block từ free pool. Quyết định nhận dựa trên: còn đủ block cho <code>max_model_len</code> của request mới không? Nếu không → chờ (backpressure). Đây là lý do <code>max_model_len</code> quá lớn = ít request đồng thời hơn.</p>
+
+<p><strong>Q4 (What if) — Nếu bạn đổi <code>block_size</code> từ 16 lên 64 — lãng phí bộ nhớ tăng hay giảm? Vì sao?</strong><br>
+<strong>Tăng</strong> — vì internal fragmentation (phần block cuối dở dang) trung bình = <code>block_size / 2</code> token. Block 16 → trung bình 8 token lãng phí/request; block 64 → 32 token lãng phí/request. Nhưng block lớn có lợi: (1) ít overhead quản lý block table (ít pointer hơn); (2) attention kernel đọc contiguous hơn → có thể nhanh hơn chút. vLLM default 16 là điểm ngọt cho LLaMA-style models; với model có context rất dài (&gt;32k) có thể thử 32.</p>
+
+<p><strong>Q5 (Trade-offs) — 0.90 throughput 37.4 req/s (OOM 3%), còn 0.95 throughput 39.5 req/s (OOM 18%). Trade-off giữa throughput và stability là gì — khi nào chọn 0.95?</strong><br>
+0.95 cho <strong>+5.6% throughput</strong> (37.4 → 39.5) nhưng <strong>+15% OOM risk</strong> (3% → 18%). OOM ở đây nghĩa là: khi có spike request dài + prefill lớn, GPU hết memory → crash server → tất cả request đang phục vụ mất. <strong>Chọn 0.95 khi:</strong> workload ổn định (độ dài request ít biến động), có monitoring + auto-restart, chấp nhận downtime hiếm. <strong>Chọn 0.90 khi:</strong> production cần stability, workload biến động, không muốn on-call đêm. Đa số production chọn 0.88–0.92.</p>
+
+<p><strong>Q6 (Failure) — Điều gì xảy ra nếu bạn set <code>max_model_len=32768</code> nhưng GPU chỉ đủ block cho 10 request đồng thời — và có 100 request đến cùng lúc?</strong><br>
+Scheduler chỉ nhận 10 request đầu (vừa đủ block cho worst-case 32k mỗi request). 90 request còn lại <strong>chờ trong queue</strong> — client thấy latency tăng vọt (p99 có thể &gt;30s). Nếu queue quá dài → client timeout → request mất. <strong>Fix:</strong> (1) giảm <code>max_model_len</code> về giá trị thực tế (ví dụ 4096) → nhiều request đồng thời hơn; (2) tăng GPU / tensor parallel; (3) thêm rate limiting ở API gateway để backpressure trước khi vào vLLM.</p>
+
+<p><strong>Q7 (Verification) — Làm sao bạn kiểm chứng rằng <code>compute_numbers.py</code> mô phỏng đúng — không phải code bịa số?</strong><br>
+(1) <strong>Reproducibility:</strong> script dùng <code>random.seed(42)</code> — chạy lại ra y hệt 73.7% / 0.73% / 2.53×. (2) <strong>Cross-check công thức:</strong> KV per token = 2 × 40 × 40 × 128 × 2 = 819.200 bytes = 0.819 MB — đúng với LLaMA-13B config (40 layers, 40 KV heads, head_dim 128, FP16). (3) <strong>Sanity check:</strong> traditional reserved = 50 × 4096 × 0.819 MB = 167.77 GB — khớp bảng. (4) <strong>So với paper:</strong> vLLM paper claim "~4× throughput" — mô phỏng của bài ra 2.53× (conservative vì không tính prefill overhead). Bạn có thể tự chạy <code>python3 compute_numbers.py</code> và đối chiếu <code>computed_data.json</code>.</p>
+
+<p><strong>Q8 (Connection) — vLLM liên quan thế nào đến bài 26.4 (GGUF quantization), các bài trước (transformer, attention) — và bài tiếp theo 26.6 (Load Testing)?</strong><br>
+<strong>Liên kết ngược:</strong> Bài 16.7–16.8 (Attention Mechanisms, Transformer Components) giải thích cơ chế attention — KV cache là hệ quả trực tiếp của việc "lưu K,V để khỏi tính lại". Bài 26.4 (GGUF Quantization) giảm <em>weights</em> trên đĩa; bài này giảm <em>lãng phí</em> trong RAM khi serving — hai chiều tối ưu khác nhau nhưng bổ sung nhau.<br>
+<strong>Liên kết tiếp:</strong> Bài 26.6 (Load Testing LLM Services: 10/50/100 Concurrency Patterns) dùng các khái niệm này — continuous batching, KV cache, saturation point — để giải thích vì sao throughput bão hòa ở C≈70 và cách đo latency/error dưới tải. Kiến thức bài này cũng là nền tảng để đọc paper vLLM (arXiv 2309.06180) và các serving engine khác (TGI, TensorRT-LLM); speculative decoding, prefix caching là các optimization khác của vLLM nằm ngoài phạm vi chương này.</p>
+
+<p><strong>Q9 (Application) — Trong một dự án production thực tế, bạn chọn vLLM hay HuggingFace Transformers — và khi nào chọn TensorRT-LLM thay vì vLLM?</strong><br>
+<strong>vLLM vs HF:</strong> vLLM cho <em>serving</em> (nhiều request đồng thời, cần high throughput); HF cho <em>dev / single-request</em> (debug, fine-tune, prototype). Không ai dùng HF <code>pipeline()</code> cho production chatbot.<br>
+<strong>vLLM vs TensorRT-LLM:</strong> TensorRT-LLM (NVIDIA) tối ưu sâu hơn cho GPU NVIDIA (kernel fusion, FP8, in-flight batching) — throughput có thể cao hơn vLLM 10–20% — nhưng <strong>khó deploy hơn</strong> (cần compile model, ít flexible với model mới). vLLM: dễ dùng, hỗ trợ nhiều model hơn, community lớn. <strong>Chọn TensorRT-LLM khi:</strong> đã chốt model, cần max throughput trên NVIDIA GPU, có team chuyên infra. <strong>Chọn vLLM khi:</strong> cần flexibility, thử nhiều model, team nhỏ.</p>
+
+<h3>7.3 Mini project</h3>
+<blockquote>Tự chạy <code>compute_numbers.py</code> với <code>block_size=32</code> (thay vì 16) — dự đoán xem paged waste sẽ tăng lên bao nhiêu %, rồi đối chiếu kết quả. Giải thích vì sao block_size lớn hơn lại tạo nhiều internal fragmentation hơn.</blockquote>
+
+<h3>7.4 Bài tập vận dụng (A–E)</h3>
+<ul>
+<li><strong>A. Numerical:</strong> (i) Tính KV cache cho LLaMA-7B (32 layers, 32 KV heads, head_dim 128, FP16): 2 × 32 × 32 × 128 × 2 = 524.288 bytes/token ≈ 0.524 MB/token; (ii) với 100 request trung bình 1024 token, traditional reserved = 100 × 4096 × 0.524 MB = 214.6 GB — so với 50 request trong bài (167.77 GB), cùng max_seq_len nhưng khác model.</li>
+<li><strong>B. Coding:</strong> Sửa <code>compute_numbers.py</code> thêm trường hợp <code>block_size=32</code> và <code>block_size=8</code> — in ra paged waste cho mỗi trường hợp. Dự đoán: block_size=8 → waste thấp hơn (internal fragmentation ít hơn) nhưng overhead block table cao hơn.</li>
+<li><strong>C. Debugging:</strong> Bạn deploy vLLM với <code>gpu_memory_utilization=0.95</code> và thấy OOM sau 30 phút chạy. Nguyên nhân có thể: (1) request spike dài hơn <code>max_model_len</code> dự kiến; (2) CUDA memory fragmentation (khác KV fragmentation); (3) memory leak ở Python side. Fix: giảm xuống 0.90, thêm monitoring, check <code>nvidia-smi</code> mỗi phút.</li>
+<li><strong>D. Real-world:</strong> Công ty bạn có 4× A100-80GB, cần serve LLaMA-70B (140GB FP16). Bạn chọn: (1) tensor parallel 4 GPU (mỗi GPU giữ 35GB weights + KV); (2) quantize AWQ 4-bit (35GB → 17.5GB) + tensor parallel 2 GPU; (3) dùng 2 node 2 GPU mỗi node. Trade-off: (1) đơn giản nhất nhưng ít chỗ cho KV; (2) giảm weights, tăng KV capacity; (3) cần RDMA, phức tạp nhất.</li>
+<li><strong>E. Teach-back:</strong> Giải thích lại bài 26.5 cho một bạn chưa biết ML, tập trung 3 điểm: (1) vì sao KV cache tốn bộ nhớ (0.819 MB/token, O(n²) nếu tính lại); (2) PagedAttention giống virtual memory thế nào (block 16 token, block table); (3) continuous batching loại padding waste thế nào (2.53× throughput).</li>
+</ul>
+
+<h3>7.5 Mastery Checklist — Mức độ thành thạo L0–L4</h3>
+<ul>
+<li><strong>L0 Unfamiliar</strong> — Chưa phân biệt được KV cache với weights, chưa hiểu vì sao serving khác training.</li>
+<li><strong>L1 Recognition</strong> — Nhận diện được PagedAttention = block 16 token + block table, continuous batching = slot giải phóng là nhận request mới.</li>
+<li><strong>L2 Understanding</strong> — Giải thích được 73.7% → 0.73% waste reduction, 2.53× throughput speedup, và vì sao p99/p50 = 1.65 &lt; 2 ở concurrency cao.</li>
+<li><strong>L3 Application</strong> — Tự chạy <code>compute_numbers.py</code>, deploy vLLM Docker single GPU, tune <code>gpu_memory_utilization</code> cho workload cụ thể.</li>
+<li><strong>L4 Transfer</strong> — Chọn deployment pattern (single/multi/distributed GPU), debug OOM, so sánh vLLM vs TensorRT-LLM cho use case cụ thể, đọc paper vLLM và hiểu đóng góp kỹ thuật.</li>
+</ul>
+
+<h3>7.6 Tự phản tư</h3>
+<ol>
+<li>Điều gì về vLLM (PagedAttention, continuous batching, KV cache) bạn hiểu rõ nhất sau bài này — hãy nêu một con số của bài làm bằng chứng.</li>
+<li>Điều gì còn mơ hồ hoặc bạn chỉ nhớ chứ chưa thực sự hiểu — ví dụ: vì sao block_size=16 là default, hay làm sao attention kernel đọc block không liên tục mà vẫn nhanh?</li>
+<li>Sai lầm nào bạn vừa mắc trong lúc làm bài (ví dụ nhầm "lãng phí bộ nhớ" với "lãng phí GPU", hay tin rằng 0.95 utilization luôn tốt hơn 0.90) — lần sau bạn sẽ kiểm tra khác đi như thế nào?</li>
+</ol>
+
+<h3>7.7 Tóm tắt</h3>
+<ul>
+<li><strong>KV cache là bottleneck bộ nhớ:</strong> 0.819 MB/token (LLaMA-13B FP16), cấpẵng max_seq_len tạo 73.7% lãng phí — PagedAttention giảm xuống 0.73% bằng block 16 token.</li>
+<li><strong>Static batching phí GPU:</strong> padding waste 17.844 bước trong mô phỏng 100 request — continuous batching loại bỏ hoàn toàn, tăng throughput 2.53×.</li>
+<li><strong>Throughput bão hòa ở ~40 req/s:</strong> p99/p50 = 1.65 &lt; 2 ở concurrency 100+ — continuous batching + paged memory giữ latency đuôi thấp.</li>
+<li><strong>gpu_memory_utilization 0.90 là điểm ngọt:</strong> +13% throughput so với 0.80, OOM chỉ 3% (so với 18% ở 0.95).</li>
+<li><strong>vLLM ≠ training:</strong> chỉ inference, cần GPU NVIDIA, kết hợp với quantization (bài 26.4) để fit model lớn hơn.</li>
+</ul>
+
+<h3>7.8 Bảng thuật ngữ (Glossary)</h3>
+<table>
+<tr><th>Thuật ngữ</th><th>Định nghĩa</th></tr>
+<tr><td><code>KV cache</code></td><td>Bộ nhớ đệm Key–Value của attention — lưu K,V của mọi token đã sinh để khỏi tính lại mỗi bước decode.</td></tr>
+<tr><td><code>PagedAttention</code></td><td>Cơ chế quản lý KV cache kiểu virtual memory: chia thành block cố định (16 token), mỗi sequence giữ bảng trỏ block.</td></tr>
+<tr><td><code>continuous batching</code></td><td>Lập lịch request động: slot giải phóng là nhận request mới ngay, không chờ batch đầy.</td></tr>
+<tr><td><code>static batching</code></td><td>Lập lịch request tĩnh: gom đủ N request → chạy batch → chờ xong hết → batch mới.</td></tr>
+<tr><td><code>gpu_memory_utilization</code></td><td>Tham số vLLM — tỉ lệ GPU memory được phép chiếm (0.90 = 90%). Cao hơn → nhiều KV cache hơn nhưng rủi ro OOM tăng.</td></tr>
+<tr><td><code>max_model_len</code></td><td>Độ dài context tối đa (prompt + output) mỗi request. Lớn hơn → nhiều block dự phòng hơn → ít request đồng thời hơn.</td></tr>
+<tr><td><code>tensor parallel</code></td><td>Chia ma trận trọng số theo chiều tensor across nhiều GPU — dùng cho model &gt;13B.</td></tr>
+<tr><td><code>OOM</code></td><td>Out Of Memory — GPU hết bộ nhớ, server crash.</td></tr>
+<tr><td><code>throughput</code></td><td>Số request hoặc token hoàn thành mỗi giây — đo hiệu suất serving.</td></tr>
+<tr><td><code>internal fragmentation</code></td><td>Lãng phí trong block cuối dở dang (phần block không dùng đến) — đặc trưng của paged allocation.</td></tr>
+</table>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

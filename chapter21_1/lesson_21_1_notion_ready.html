@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 21.1 - FastAPI Basics cho ML Service</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+<style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}code{background:#f4f4f8;padding:2px 6px;border-radius:4px;font-size:0.9em}.math-block{background:#f9f9fb;padding:12px;border-radius:6px;margin:12px 0;overflow-x:auto}</style>
+</head>
+<body>
+<header><h1>Bài 21.1 - FastAPI Basics cho ML Service</h1>
+<p>Học cách dựng một API prediction đơn giản bằng FastAPI: định nghĩa endpoint, mô hình request/response bằng Pydantic, chạy server với uvicorn, và đo latency thực tế. Đây là nền tảng cho toàn bộ chương Deploy ML Service.</p>
+<p><strong>Chip:</strong> FastAPI 0.141.1 | Pydantic 2.13.5 | Python 3.12.3 | Level: Beginner</p>
+</header>
+
+<section id="s1">
+<h2>1. Mục tiêu học tập</h2>
+<ul>
+<li>Hiểu vì sao FastAPI là framework phổ biến nhất cho ML API hiện nay</li>
+<li>Viết được endpoint <code>/predict</code> với Pydantic model từ đầu</li>
+<li>Chạy server uvicorn và test bằng curl / Swagger docs</li>
+<li>Đọc benchmark output, giải thích bottleneck, và optimize httpx client reuse</li>
+<li>Phân biệt 422 (input sai) vs 500 (model lỗi) trong ML API</li>
+</ul>
+<blockquote><strong>Tiền quyết:</strong> Python 3.10+ fundamentals, Basic HTTP concepts (GET, POST, JSON), sklearn model training basics</blockquote>
+</section>
+
+<section id="s2">
+<h2>2. Theory - Vì sao FastAPI?</h2>
+<p>Khi bạn đã có một model sklearn huấn luyện xong, bước tiếp theo là đưa nó ra cho người khác dùng. FastAPI giúp bạn bọc model thành một HTTP API chỉ trong vài dòng code, với validation tự động và tài liệu Swagger miễn phí.</p>
+
+<h3>Bối cảnh bài học</h3>
+<table>
+<tr><th>Vấn đề thực tế</th><td>Bạn có một model <code>RandomForestClassifier</code> đã huấn luyện tốt trên Iris dataset. Muốn cho team khác gọi dự đoán qua HTTP, nhưng không muốn tự viết <code>json.loads</code>, <code>try/except</code>, và server thủ công.</td></tr>
+<tr><th>Vì sao cần kiến thức này</th><td>FastAPI tự động validate input bằng Pydantic, sinh OpenAPI docs, và chạy async — bạn tập trung vào logic prediction, không phải plumbing.</td></tr>
+<tr><th>Trước đây giải quyết thế nào</th><td>Dùng Flask: tự viết <code>@app.route</code>, tự parse JSON, tự validate, tự trả lỗi 400. Mỗi endpoint là boilerplate lặp lại.</td></tr>
+<tr><th>Hạn chế cách cũ</th><td>Flask không có type hint → không tự validate. Phải cài thêm marshmallow/connexion. Swagger docs phải tự tạo. Async support kém hơn.</td></tr>
+</table>
+
+<h3>Hiểu nhanh — nếu đây là lần đầu bạn đọc</h3>
+<blockquote><strong>Ví dụ đời thường:</strong> FastAPI giống như một <em>quầy giao hàng</em>. Bạn giao món hàng (model) cho quầy, khách đưa đơn (request JSON), quầy kiểm tra đơn có đúng format không (Pydantic validate), rồi trả hàng (response JSON). Bạn không phải tự kiểm từng đơn — quầy làm hết.</blockquote>
+<blockquote><strong>Khác Flask ở đâu?</strong> Flask cho bạn rỗng trống, muốn gì tự làm. FastAPI cho bạn sẵn quy trình: type hint → validate → docs → response model. Ít code hơn, ít bug hơn.</blockquote>
+
+<h3>Ba trụ cột của FastAPI</h3>
+<table>
+<tr><th>Path Operations</th><td><code>@app.get("/predict")</code> — khai báo endpoint, method, và route. Tương tự Flask nhưng ngắn hơn nhờ decorator.</td></tr>
+<tr><th>Pydantic Models</th><td><code>class PredictRequest(BaseModel)</code> — định nghĩa schema input/output. FastAPI tự validate và serialize.</td></tr>
+<tr><th>Dependency Injection</th><td><code>Depends()</code> — inject model, config, DB session vào endpoint. Test dễ, cấu hình linh hoạt.</td></tr>
+</table>
+
+<h3>Pydantic BaseModel — validation tự động</h3>
+<p>Pydantic là xương sống của FastAPI. Khi bạn khai báo <code>features: list[float]</code>, FastAPI tự động: (1) parse JSON → Python object, (2) coerce kiểu dữ liệu, (3) validate constraints (<code>ge</code>, <code>le</code>, <code>min_length</code>), (4) trả lỗi 422 nếu sai.</p>
+
+<pre class="code language-python"><code>from pydantic import BaseModel, Field
+
+class PredictRequest(BaseModel):
+    features: list[float] = Field(..., min_length=1, max_length=100)
+    model_version: str = "v1"
+
+class PredictResponse(BaseModel):
+    prediction: float
+    confidence: float
+    latency_ms: float</code></pre>
+
+<blockquote><strong>Field constraints:</strong> <code>Field(...)</code> nghĩa là required. <code>min_length</code>/<code>max_length</code> cho list, <code>ge</code>/<code>le</code> cho số, <code>pattern</code> cho regex. Vi phạm → HTTP 422 với chi tiết lỗi.</blockquote>
+
+<h3>Why: Vì sao FastAPI chọn Pydantic thay vì tự viết validate thủ công như Flask?</h3>
+<p>Pydantic dùng <strong>Python type hints</strong> làm single source of truth. Một model <code>PredictRequest</code> vừa là schema validate, vừa là docs OpenAPI, vừa là response serializer. Nếu tự viết, bạn phải làm 3 lần: validate, docs, serialize — và dễ lệch nhau.</p>
+
+<h3>What: Khi client gửi JSON thiếu field <code>features</code>, FastAPI trả HTTP status code nào và body ra sao?</h3>
+<p>Tra <strong>422 Unprocessable Entity</strong> (không phải 400). Body dạng <code>{"detail":[{"loc":["body","features"],"msg":"Field required","type":"missing"}]}</code>. Đây là lỗi validation của Pydantic, không phải lỗi server.</p>
+</section>
+
+<section id="s3">
+<h2>3. Implementation - Code mẫu</h2>
+<p>Bây giờ chúng ta viết một FastAPI app hoàn chỉnh: load model sklearn, định nghĩa endpoint <code>POST /predict</code>, validate input bằng Pydantic, và trả kết quả. Toàn bộ dưới 40 dòng.</p>
+
+<h3>app.py — FastAPI prediction service</h3>
+<pre class="code language-python"><code>from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+import joblib
+import numpy as np
+
+app = FastAPI(title="Iris Prediction API", version="1.0.0")
+
+# Load model (singleton — load 1 lần khi start)
+model = joblib.load("iris_model.joblib")
+
+class PredictRequest(BaseModel):
+    features: list[float] = Field(..., min_length=4, max_length=4,
+                                  description="[sepal_len, sepal_wid, petal_len, petal_wid]")
+
+class PredictResponse(BaseModel):
+    prediction: str
+    confidence: float
+
+@app.get("/health")
+def health() -&gt; dict:
+    return {"status": "ok", "model_loaded": True}
+
+@app.post("/predict", response_model=PredictResponse)
+def predict(req: PredictRequest) -&gt; PredictResponse:
+    X = np.array(req.features).reshape(1, -1)
+    proba = model.predict_proba(X)[0]
+    pred_idx = int(np.argmax(proba))
+    return PredictResponse(
+        prediction=model.classes_[pred_idx],
+        confidence=float(proba[pred_idx])
+    )</code></pre>
+
+<h3>Chạy server</h3>
+<pre class="code language-python"><code>$ pip install fastapi uvicorn scikit-learn joblib
+$ uvicorn app:app --reload --port 8000
+# Server chạy tại http://127.0.0.1:8000
+# Swagger docs tại http://127.0.0.1:8000/docs</code></pre>
+
+<h3>Gọi API</h3>
+<pre class="code language-python"><code>$ curl -X POST http://127.0.0.1:8000/predict \
+  -H "Content-Type: application/json" \
+  -d '{"features": [5.1, 3.5, 1.4, 0.2]}'
+
+# Response:
+{"prediction": "setosa", "confidence": 0.96}</code></pre>
+
+<h3>TestClient — test không cần server thật</h3>
+<p><code>fastapi.testclient.TestClient</code> dùng <code>httpx</code> bên dưới. Bạn có thể test endpoint trong cùng process, không cần start uvicorn. Đây là cách viết unit test cho API.</p>
+
+<h3>test_predict.py — Unit test với TestClient</h3>
+<pre class="code language-python"><code>from fastapi.testclient import TestClient
+from app import app
+
+client = TestClient(app)
+
+def test_health():
+    r = client.get("/health")
+    assert r.status_code == 200
+    assert r.json()["status"] == "ok"
+
+def test_predict_valid():
+    r = client.post("/predict", json={"features": [5.1, 3.5, 1.4, 0.2]})
+    assert r.status_code == 200
+    assert r.json()["prediction"] == "setosa"
+
+def test_predict_invalid_features():
+    r = client.post("/predict", json={"features": [1.0]})
+    assert r.status_code == 422  # min_length=4 vi phạm</code></pre>
+
+<h3>Why: Vì sao nên load model singleton ở module level thay vì mỗi request load lại?</h3>
+<p>Model sklearn load mất <strong>vài chục đến vài trăm ms</strong> (deserialize pickle). Nếu mỗi request đều load, latency tăng vất vả. Load 1 lần khi start → mỗi request chỉ tốn thời gian <code>predict</code> (~μs với model nhỏ). Đây là singleton pattern.</p>
+
+<h3>What: <code>response_model=PredictResponse</code> khác gì so với return dict trực tiếp?</h3>
+<p>Nếu return dict, FastAPI serialize nguyên dict — có thể leak field thừa. Với <code>response_model</code>, FastAPI <strong>validate và filter</strong> theo schema: field thiếu → lỗi 500 (bug server), field thừa → bị loại. Đây là contract rõ ràng giữa server và client.</p>
+</section>
+
+<section id="s4">
+<h2>4. Experiment - Đo latency thực tế</h2>
+<p>Chúng ta đo 3 con số quan trọng nhất khi deploy ML API: endpoint latency, validation speed, và client overhead. Số liệu lấy từ <code>compute_numbers.py</code> chạy thật trên máy này.</p>
+
+<h3>Số liệu benchmark</h3>
+<table>
+<tr><th>Chỉ số</th><th>Giá trị</th></tr>
+<tr><td>FastAPI endpoint latency (avg)</td><td>2.32 ms</td></tr>
+<tr><td>Requests per second</td><td>430.9 rps</td></tr>
+<tr><td>Pydantic validation (avg)</td><td>1.77 μs</td></tr>
+<tr><td>httpx client creation (avg)</td><td>23.2 ms</td></tr>
+</table>
+
+<h3>Kết quả benchmark — compute_numbers.py</h3>
+<pre class="code language-python"><code>{
+  "fastapi_avg_latency_ms": 2.321,
+  "fastapi_requests_per_second": 430.9,
+  "pydantic_avg_validation_us": 1.77,
+  "pydantic_validations_per_second": 565772.0,
+  "httpx_avg_client_creation_us": 23170.16,
+  "httpx_clients_per_second": 43.2,
+  "fastapi_version": "0.141.1",
+  "pydantic_version": "2.13.5",
+  "httpx_version": "0.28.1",
+  "python_version": "3.12.3"
+}</code></pre>
+
+<h3>Bảng chi tiết benchmark</h3>
+<table>
+<tr><th>Benchmark</th><th>Giá trị</th><th>Đơn vị</th><th>Ý nghĩa thực tế</th></tr>
+<tr><td>FastAPI endpoint latency</td><td>2.321</td><td>ms</td><td>Thời gian 1 request POST /predict qua TestClient (warmup 10, measure 100)</td></tr>
+<tr><td>FastAPI throughput</td><td>430.9</td><td>req/s</td><td>Số request/giây xử lý được (single-threaded TestClient)</td></tr>
+<tr><td>Pydantic validation</td><td>1.77</td><td>μs</td><td>Thời gian validate 1 model 5 fields (warmup 100, measure 10000)</td></tr>
+<tr><td>Pydantic throughput</td><td>565,772</td><td>validations/s</td><td>Validation gần như free — không phải bottleneck</td></tr>
+<tr><td>httpx client creation</td><td>23,170</td><td>μs (≈23.2ms)</td><td>Tạo 1 httpx.Client() mới — RẤT CHẬM, phải reuse</td></tr>
+</table>
+
+<h3>Đọc kết quả</h3>
+<ul>
+<li><strong>Pydantic 1.77μs</strong> — validation gần như miễn phí. Đừng optimize phần này.</li>
+<li><strong>FastAPI 2.32ms</strong> — phần lớn là TestClient overhead + JSON serialize. Production (uvicorn + real network) thường nhanh hơn cho model nhỏ.</li>
+<li><strong>httpx 23.2ms</strong> — tạo client mới RẤT đắt (tạo connection pool, SSL context). <strong>Luôn reuse 1 client</strong> cho nhiều request.</li>
+</ul>
+
+<h3>Sai lầm phổ biến — httpx client per request</h3>
+<pre class="code language-python"><code># SAI — 23ms overhead mỗi request!
+def bad_call():
+    with httpx.Client() as client:  # tạo mới mỗi lần
+        return client.post(url, json=payload)
+
+# ĐÚNG — reuse 1 client
+client = httpx.Client()  # tạo 1 lần
+def good_call():
+    return client.post(url, json=payload)</code></pre>
+
+<h3>Why: Vì sao httpx client creation chậm gấp 10,000 lần Pydantic validation?</h3>
+<p>Pydantic validate = vài phép so sánh + coerce trong C extension (pydantic-core). httpx.Client() = <strong>tạo connection pool, SSL context, DNS cache, cookie jar</strong> — mỗi cái đều allocate memory và setup kernel-level state. Một là arithmetic, một là infra.</p>
+</section>
+
+<section id="s5">
+<h2>5. Engineering - Best practices</h2>
+<p>Từ prototype đến production, có vài pattern bắt buộc: error handling chuẩn, logging có cấu trúc, và cấu hình linh hoạt.</p>
+
+<h3>Error handling chuẩn</h3>
+<pre class="code language-python"><code>from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+class ModelNotFoundError(Exception):
+    def __init__(self, model_id: str):
+        self.model_id = model_id
+
+app = FastAPI()
+
+@app.exception_handler(ModelNotFoundError)
+async def model_not_found_handler(request: Request, exc: ModelNotFoundError):
+    return JSONResponse(
+        status_code=404,
+        content={"error": "model_not_found", "model_id": exc.model_id,
+                 "detail": f"Model '{exc.model_id}' chưa được load"}
+    )
+
+@app.get("/models/{model_id}")
+def get_model(model_id: str):
+    if model_id not in loaded_models:
+        raise ModelNotFoundError(model_id)  # → 404 JSON chuẩn
+    return {"model_id": model_id, "status": "loaded"}</code></pre>
+
+<h3>HTTP status codes cho ML API</h3>
+<table>
+<tr><th>Status</th><th>Khi nào dùng</th><th>Ví dụ</th></tr>
+<tr><td><code>200 OK</code></td><td>Prediction thành công</td><td><code>{"prediction": "setosa"}</code></td></tr>
+<tr><td><code>422 Unprocessable</code></td><td>Input sai schema (Pydantic)</td><td>features thiếu, sai kiểu</td></tr>
+<tr><td><code>404 Not Found</code></td><td>Model/endpoint không tồn tại</td><td><code>/models/v99</code></td></tr>
+<tr><td><code>429 Too Many Requests</code></td><td>Vượt rate limit</td><td>Token bucket hết</td></tr>
+<tr><td><code>500 Internal</code></td><td>Model predict lỗi (bug server)</td><td>Shape mismatch, NaN</td></tr>
+<tr><td><code>503 Service Unavailable</code></td><td>Model chưa load / đang warmup</td><td>Startup chưa xong</td></tr>
+</table>
+
+<h3>Cấu hình bằng environment variables</h3>
+<pre class="code language-python"><code>from pydantic_settings import BaseSettings
+
+class Settings(BaseSettings):
+    model_path: str = "iris_model.joblib"
+    host: str = "0.0.0.0"
+    port: int = 8000
+    log_level: str = "info"
+    max_batch_size: int = 64
+
+    class Config:
+        env_file = ".env"
+
+settings = Settings()  # tự đọc từ env vars</code></pre>
+
+<h3>Why: Vì sao ML API cần phân biệt 422 (input sai) và 500 (model lỗi)?</h3>
+<p>422 = <strong>lỗi client</strong> → client tự sửa input, không cần gọi lại. 500 = <strong>lỗi server</strong> → client nên retry/backoff, team server cần fix bug. Trộn lẫn làm monitoring sai: alert nhầm client bug thành server crash.</p>
+</section>
+
+<section id="s6">
+<h2>6. Knowledge Check</h2>
+
+<h3>Q1. Client gửi <code>{"features": [1.0, 2.0]}</code> nhưng model yêu cầu 4 features. FastAPI trả HTTP status code nào?</h3>
+<blockquote><strong>Đáp án:</strong> <strong>422 Unprocessable Entity</strong> — Pydantic validation fail vì <code>min_length=4</code> vi phạm. Đây là lỗi client, không phải lỗi server. Body chứa chi tiết lỗi từ Pydantic: <code>{"detail":[{"loc":["body","features"],...}]}</code>.</blockquote>
+
+<h3>Q2. Vì sao nên load model singleton ở module level thay vì mỗi request load lại bằng <code>joblib.load()</code>?</h3>
+<blockquote><strong>Đáp án:</strong> <code>joblib.load()</code> deserialize pickle mất <strong>vài chục đến vài trăm ms</strong> tùy model size. Load mỗi request → latency tăng gấp nhiều lần. Load 1 lần khi start → mỗi request chỉ tốn thời gian <code>predict</code> (μs với model nhỏ). Đây là singleton pattern: share 1 instance qua nhiều request.</blockquote>
+
+<h3>Q3. Benchmark cho thấy Pydantic validation chỉ 1.77μs, nhưng httpx client creation 23.2ms. Giải thích sự chênh lệch này.</h3>
+<blockquote><strong>Đáp án:</strong> Pydantic validate = vài phép so sánh + type coerce trong <strong>C extension</strong> (pydantic-core) — cực nhanh. httpx.Client() = tạo <strong>connection pool, SSL context, DNS cache, cookie jar</strong> — mỗi cái allocate memory và setup kernel-level state. Một là arithmetic thuần túy, một là network infra. Bài học: <strong>reuse client</strong>, đừng tạo mới mỗi request.</blockquote>
+
+<h3>Q4. Khi nào dùng <code>response_model=PredictResponse</code> thay vì return dict trực tiếp?</h3>
+<blockquote><strong>Đáp án:</strong> Luôn dùng <code>response_model</code> cho endpoint production. Nó: (1) <strong>validate response</strong> — bug server → lỗi 500 ngay khi dev, (2) <strong>filter field thừa</strong> — không leak internal data, (3) <strong>sinh OpenAPI schema</strong> — Swagger docs tự động. Return dict trực tiếp = không có contract, dễ leak.</blockquote>
+</section>
+
+<section id="s7">
+<h2>7. Mastery Checklist</h2>
+
+<h3>Learning tasks</h3>
+<ul>
+<li>Setup môi trường: <code>pip install fastapi uvicorn pydantic httpx</code></li>
+<li>Viết <code>app.py</code> với <code>/health</code> và <code>/predict</code> endpoints</li>
+<li>Chạy <code>uvicorn app:app --reload</code> và test bằng curl / Swagger docs</li>
+<li>Viết <code>test_predict.py</code> với TestClient — 3 test case (health, valid, invalid)</li>
+<li>Chạy <code>compute_numbers.py</code> — thấy benchmark output JSON</li>
+<li>Giải thích vì sao httpx client creation chậm gấp 10,000 lần Pydantic validation</li>
+</ul>
+
+<h3>Mastery checklist — Đánh giá level L0–L4</h3>
+<table>
+<tr><th>Level</th><th>Mô tả</th></tr>
+<tr><td><strong>L0</strong></td><td>Nói được FastAPI là gì và tại sao dùng cho ML API</td></tr>
+<tr><td><strong>L1</strong></td><td>Viết được endpoint <code>/predict</code> với Pydantic model từ đầu</td></tr>
+<tr><td><strong>L2</strong></td><td>Giải thích được 422 vs 500, và vì sao cần <code>response_model</code></td></tr>
+<tr><td><strong>L3</strong></td><td>Viết được unit test với TestClient cho 3+ endpoint</td></tr>
+<tr><td><strong>L4</strong></td><td>Đọc benchmark, giải thích bottleneck, và optimize httpx client reuse</td></tr>
+</table>
+
+<h3>Mini Project — Iris Prediction API hoàn chỉnh</h3>
+<p>Xây một FastAPI service hoàn chỉnh cho Iris dataset, sẵn sàng deploy:</p>
+<ol>
+<li>Train <code>RandomForestClassifier</code> trên Iris, lưu bằng <code>joblib</code></li>
+<li>Viết <code>app.py</code> với <code>/health</code>, <code>/predict</code>, <code>/batch-predict</code></li>
+<li>Validate input bằng Pydantic: <code>features: list[float]</code> (4 phần tử)</li>
+<li>Thêm error handler cho <code>ModelNotFoundError</code> → 404 JSON chuẩn</li>
+<li>Viết 5+ test case với TestClient (health, predict valid/invalid, batch, 404)</li>
+<li>Chạy <code>compute_numbers.py</code>, giải thích benchmark output</li>
+<li>Deploy bằng <code>uvicorn</code> và test bằng <code>curl</code> / Swagger docs</li>
+</ol>
+<p><strong>Deliverables:</strong> <code>app.py</code>, <code>test_predict.py</code>, <code>compute_numbers.py</code>, <code>numbers_output.json</code>, <code>README.md</code></p>
+
+<h3>Why: Vì sao mastery checklist đánh giá theo level L0–L4 thay vì chỉ pass/fail?</h3>
+<p>L0–L4 theo <strong>Bloom taxonomy</strong>: L0 nhớ, L1 hiểu, L2 giải thích, L3 áp dụng, L4 phân tích. Bạn có thể viết code (L3) nhưng không hiểu 422 vs 500 (L2) → sẽ gặp bug production. Checklist giúp bạn thấy <strong>lỗ hổng kiến thức</strong> cụ thể.</p>
+
+<h3>How: Làm sao verify mini project hoàn thành đúng mà không cần reviewer?</h3>
+<p>Chạy <strong>test suite</strong>: nếu 5+ test pass (health, predict valid/invalid, batch, 404), code đúng contract. Chạy <strong>compute_numbers.py</strong> → có <code>numbers_output.json</code> với các key benchmark. Mở <strong>Swagger docs</strong> (<code>/docs</code>) → thấy 3 endpoints với schema rõ ràng. Ba checks này = self-verification.</p>
+
+<h3>What: Trong mini project, tại sao cần endpoint <code>/batch-predict</code> thay vì chỉ <code>/predict</code>?</h3>
+<p><code>/predict</code> = 1 request → 1 prediction (latency-critical, online). <code>/batch-predict</code> = 1 request → N predictions (throughput-critical, offline/batch job). ML service thường cần cả hai: online cho user real-time, batch cho nightly scoring. Tách endpoint cho phép optimize riêng: <code>/predict</code> ưu tiên latency, <code>/batch-predict</code> ưu tiên throughput.</p>
+
+<blockquote><strong>Chapter 21 · Lesson 1 — FastAPI Basics cho ML Service.</strong> Số liệu benchmark lấy từ <code>compute_numbers.py</code> chạy trên FastAPI 0.141.1, Pydantic 2.13.5, httpx 0.28.1, Python 3.12.3. Môi trường: offline, không GPU.</blockquote>
+</section>
+
+<section id="s8">
+<h2>8. Knowledge Map - Sơ đồ kiến thức bài học</h2>
+<p>Bản đồ các khái niệm trong bài 21.1 và mối liên hệ giữa chúng, giúp bạn nắm toàn cảnh trước khi đi vào chi tiết từng phần.</p>
+
+<table>
+<tr><th>Nhóm</th><th>Khái niệm</th><th>Mối liên hệ</th></tr>
+<tr><td>Khung ứng dụng</td><td>FastAPI framework</td><td>Ứng dụng chính, dùng decorator <code>@app.get</code>/<code>@app.post</code> để khai báo path operation</td></tr>
+<tr><td>Khung ứng dụng</td><td>Path Operations</td><td><code>/health</code>, <code>/predict</code>, <code>/batch-predict</code>, <code>/models/{model_id}</code> — các endpoint của ML service</td></tr>
+<tr><td>Validation</td><td>Pydantic BaseModel</td><td>Định nghĩa <code>PredictRequest</code>/<code>PredictResponse</code>; vi phạm constraint → HTTP 422</td></tr>
+<tr><td>Validation</td><td>Field constraints</td><td><code>Field(...)</code> (required), <code>min_length</code>/<code>max_length</code>, <code>ge</code>/<code>le</code>, <code>pattern</code></td></tr>
+<tr><td>Server</td><td>uvicorn</td><td>Chạy app với <code>uvicorn app:app --reload --port 8000</code>; Swagger docs tại <code>/docs</code></td></tr>
+<tr><td>Server</td><td>Singleton model load</td><td><code>joblib.load()</code> một lần ở module level; mỗi request chỉ tốn thời gian <code>predict</code></td></tr>
+<tr><td>Testing</td><td>TestClient (httpx)</td><td>Test endpoint cùng process, không cần server thật; 3 test case: health, valid, invalid</td></tr>
+<tr><td>Client</td><td>httpx client reuse</td><td>Tạo <code>httpx.Client()</code> tốn ~23.2 ms — luôn reuse thay vì tạo mới mỗi request</td></tr>
+<tr><td>Production</td><td>Exception handler</td><td><code>ModelNotFoundError</code> → 404 JSON chuẩn</td></tr>
+<tr><td>Production</td><td>Cấu hình env vars</td><td><code>pydantic_settings.BaseSettings</code> đọc từ <code>.env</code></td></tr>
+<tr><td>Production</td><td>HTTP status codes</td><td>200 / 422 / 404 / 429 / 500 / 503 — mỗi mã ứng với một loại lỗi cụ thể</td></tr>
+<tr><td>Đo lường</td><td>Benchmark</td><td>Endpoint latency 2.32 ms, throughput 430.9 rps, Pydantic 1.77 μs, httpx 23.2 ms</td></tr>
+</table>
+
+<h3>Luồng dữ liệu một request prediction</h3>
+<ol>
+<li>Client gửi JSON <code>{"features": [5.1, 3.5, 1.4, 0.2]}</code> tới <code>POST /predict</code>.</li>
+<li>FastAPI parse body → Pydantic validate theo <code>PredictRequest</code> (sai → 422 ngay, không chạm model).</li>
+<li>Endpoint chuyển list sang <code>numpy</code> array, gọi <code>model.predict_proba</code> trên model đã load singleton.</li>
+<li><code>response_model=PredictResponse</code> validate và filter response trước khi serialize JSON.</li>
+<li>Client nhận <code>{"prediction": "setosa", "confidence": 0.96}</code> kèm HTTP 200.</li>
+</ol>
+
+<h3>Phân cốt lõi vs nâng cao</h3>
+<table>
+<tr><th>Trọng tâm (bắt buộc)</th><th>Mở rộng (nên làm)</th></tr>
+<tr>
+<td>
+<ul>
+<li>Path operation <code>@app.post("/predict")</code></li>
+<li>Pydantic model cho request và response</li>
+<li>Chạy uvicorn và gọi bằng curl / Swagger</li>
+<li>Singleton load model</li>
+<li>Phân biệt 422 và 500</li>
+<li>TestClient unit test</li>
+</ul>
+</td>
+<td>
+<ul>
+<li>Custom exception handler → 404 JSON</li>
+<li><code>pydantic_settings.BaseSettings</code> cho cấu hình</li>
+<li>Endpoint <code>/batch-predict</code> song song với <code>/predict</code></li>
+<li>Đọc và giải thích benchmark output</li>
+<li>Reuse httpx client trong code gọi API</li>
+</ul>
+</td>
+</tr>
+</table>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

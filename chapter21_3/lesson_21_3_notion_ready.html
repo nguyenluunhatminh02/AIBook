@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bài 21.3 - Wrap sklearn Model thành /predict Endpoint</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+  <style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}</style>
+</head>
+<body>
+  <header><h1>Bài 21.3 - Wrap sklearn Model thành /predict Endpoint</h1></header>
+
+  <p><span style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid #1d4ed8;background:#e8eefc;color:#1d4ed8">PRECOMPUTED FROM PYTHON</span> Chapter 21 · Lesson 3 · FastAPI · sklearn · Model Serving — mọi số liệu trong bài lấy từ <code>compute_numbers.py</code> chạy offline (sklearn 1.9.0, <code>time.perf_counter</code>).</p>
+
+  <p><em>Model đã train xong, accuracy đẹp — nhưng client vẫn không dùng được. Để biến một file <code>.joblib</code> thành API thật sự, bạn phải giải 4 câu hỏi: <strong>serialize thế nào</strong>, <strong>load lúc nào</strong>, <strong>predict ra sao</strong>, và <strong>quản lý nhiều version ra sao</strong>. Bài này đi từ serialization đến một <code>/predict</code> endpoint production-ready.</em></p>
+
+  <!-- ===================== S1 ===================== -->
+  <section id="s1">
+    <h2>1. Mục tiêu học tập</h2>
+    <p>Sau bài này, bạn sẽ làm được 4 việc tương ứng 4 trụ cột của model serving:</p>
+    <ul>
+      <li><strong>Serialization</strong> — dùng <code>joblib</code> (tối ưu numpy array) để lưu pipeline sklearn thành file <code>.joblib</code>, hiểu vì sao joblib khác pickle và vì sao phải pin version scikit-learn.</li>
+      <li><strong>Lifecycle loading</strong> — load model <em>một lần</em> khi server khởi động bằng FastAPI <code>lifespan</code>, giữ trong <code>app.state</code>, không load mỗi request.</li>
+      <li><strong>Prediction flow</strong> — thiết kế <code>POST /predict</code> (single) và <code>POST /batch-predict</code> (batch) với preprocessing giống hệt lúc train, trả <code>prediction</code> + <code>model_version</code> + <code>processing_time_ms</code>.</li>
+      <li><strong>Versioning</strong> — dựng <code>MODEL_REGISTRY</code> nhiều version, route theo <code>model_version</code> trong request, trả 404 kèm <code>available_versions</code> khi version không tồn tại.</li>
+    </ul>
+
+    <h3>Bản đồ kiến thức (Knowledge map)</h3>
+    <p>Bài được tổ chức theo 5 khối: <strong>Lý thuyết</strong> (nền tảng model serving) &rarr; <strong>Triển khai</strong> (code từ serialization đến endpoint) &rarr; <strong>Thử nghiệm</strong> (latency, throughput, preprocessing overhead, versioning) &rarr; <strong>Kỹ thuật production</strong> (best practices, security, observability) &rarr; <strong>Kiểm tra hiểu biết</strong> (mastery checklist, câu hỏi, mini project). Mỗi khối đều bám vào 4 trụ cột dưới đây:</p>
+    <table>
+      <thead><tr><th>Trụ cột</th><th>Khái niệm chính</th><th>Công cụ / pattern</th></tr></thead>
+      <tbody>
+        <tr><td>Serialize</td><td>joblib vs pickle, version compatibility</td><td><code>joblib.dump</code> / <code>joblib.load</code>, ONNX / skops</td></tr>
+        <tr><td>Load</td><td>global model instance, startup/shutdown</td><td>FastAPI <code>lifespan</code>, <code>app.state</code></td></tr>
+        <tr><td>Predict</td><td>single &amp; batch prediction, metadata</td><td><code>/predict</code>, <code>/batch-predict</code>, Pydantic schemas</td></tr>
+        <tr><td>Preprocess</td><td>cùng transform khi train và serve</td><td><code>Pipeline</code>, <code>StandardScaler</code>, <code>ColumnTransformer</code> + <code>OneHotEncoder</code></td></tr>
+        <tr><td>Version</td><td>model versioning, version routing</td><td><code>MODEL_REGISTRY</code>, <code>model_version</code>, A/B testing</td></tr>
+        <tr><td>Observe</td><td>metadata response, structured log</td><td><code>model_version</code>, <code>processing_time_ms</code>, <code>request_id</code></td></tr>
+      </tbody>
+    </table>
+
+    <h3>Điều kiện tiên quyết</h3>
+    <ul>
+      <li>21_2: Input validation &amp; error handling (Pydantic, RFC 7807, <code>ModelNotFoundError</code>)</li>
+      <li>sklearn model training (ch5-6)</li>
+      <li>Model serialization basics</li>
+    </ul>
+
+    <h3>Kết quả học mong đợi (Learning outcomes)</h3>
+    <p>Kết thúc bài, bạn có thể tự trả lời 4 câu hỏi then chốt của mọi endpoint <code>/predict</code>:</p>
+    <ol>
+      <li><strong>Serialize thế nào?</strong> — <code>joblib.dump(pipeline, "models/v1.0.joblib")</code>, một file chứa cả scaler lẫn classifier, pin <code>scikit-learn==1.9.0</code> trong <code>requirements.txt</code>.</li>
+      <li><strong>Load lúc nào?</strong> — đúng một lần trong khối <code>yield</code> của <code>lifespan</code> lúc startup, đặt vào <code>app.state.registry</code>; không bao giờ gọi <code>joblib.load()</code> trong handler.</li>
+      <li><strong>Predict ra sao?</strong> — <code>POST /predict</code> cho 1 mẫu, <code>POST /batch-predict</code> cho tối đa 1000 mẫu trong 1 ma trận; cả hai trả <code>model_version</code> và <code>processing_time_ms</code>.</li>
+      <li><strong>Quản lý nhiều version ra sao?</strong> — <code>MODEL_REGISTRY</code> map version &rarr; pipeline, <code>resolve_version()</code> trả 404 kèm <code>available_versions</code> khi thiếu, mặc định <code>latest</code> = <code>max(keys)</code>.</li>
+    </ol>
+  </section>
+
+  <!-- ===================== S2 ===================== -->
+  <section id="s2">
+    <h2>2. Vấn đề thực tế &amp; bối cảnh</h2>
+
+    <blockquote>
+      <p><strong>Vấn đề thực tế:</strong> Bạn train một Random Forest cho bài toán chấm điểm tín dụng, model đạt AUC 0.91 — nhưng model nằm im trong notebook. Muốn team sản phẩm dùng, bạn phải dựng endpoint <code>/predict</code>: load model, nhận JSON features, trả về score. Lỗi thường gặp nhất: chạy scaler <em>trong</em> API khác scaler lúc train, nên prediction lệch mà không ai phát hiện cho đến khi khách khiếu nại.</p>
+      <p><strong>Vì sao cần kiến thức này:</strong> <code>/predict</code> là cầu nối giữa model và người dùng. Nó quyết định model có <strong>phục vụ đúng</strong> (cùng preprocessing, cùng version) hay <strong>phục vụ sai</strong> (silent failure). Đây cũng là bài toán xuất hiện ở mọi job ML production: từ recommendation engine đến credit scoring.</p>
+      <p><strong>Trước đây giải quyết thế nào:</strong> Thời sơ khai, developer viết <code>pickle.dump(model, f)</code> rồi load trong một script Flask thủ công, mỗi endpoint một hàm <code>predict()</code>, scaler xử lý rải rác ở nhiều nơi. Model đổi thì copy đè file, không biết client đang dùng bản nào, và không ai log thời gian inference.</p>
+      <p><strong>Hạn chế cách cũ:</strong> (1) <strong>Không versioning</strong> — model v2 ghi đè v1, không rollback được; (2) <strong>Preprocessing tách rời</strong> — scaler sai thì kết quả sai âm thầm; (3) <strong>Không metadata</strong> — không biết request dùng model nào, inference mất bao lâu; (4) <strong>Load model mỗi request</strong> — chậm gấp 100 lần so với global instance.</p>
+    </blockquote>
+
+    <h3>Hiểu nhanh — nếu đây là lần đầu bạn đọc</h3>
+    <blockquote>
+      <p><strong>Ví dụ đời thường:</strong> Bạn có một đầu bếp giỏi (model) đã thuộc công thức (weights). Để quán ăn (API) bán được món, bạn cần: (1) ghi công thức ra sổ (serialize); (2) cho đầu bếp vào ca làm việc ngay khi mở quán (load lúc startup); (3) nhận order và trả món (predict); (4) có cả đầu bếp A và B với công thức khác nhau, khách chọn ai (versioning).</p>
+      <p><strong>Bài này học gì:</strong> Làm đúng 4 việc đó bằng sklearn + FastAPI: serialize bằng <code>joblib</code>, load bằng <code>lifespan</code>, thiết kế <code>/predict</code> và <code>/batch-predict</code> với preprocessing đúng như lúc train, và route theo <code>model_version</code> trong request.</p>
+    </blockquote>
+
+    <h3>Chip tóm tắt nội dung bài</h3>
+    <ul>
+      <li>joblib vs pickle &middot; version compatibility</li>
+      <li>FastAPI lifespan &middot; global model instance</li>
+      <li>Single &amp; batch prediction</li>
+      <li>Preprocessing pipeline &middot; scaler + encoder</li>
+      <li>Model versioning &middot; version routing</li>
+      <li>Metadata &middot; model_version, processing_time_ms</li>
+    </ul>
+
+    <h3>Cảnh báo — 3 lỗi thường gặp khi bắt đầu</h3>
+    <ol>
+      <li><strong>Load model mỗi request:</strong> Gọi <code>joblib.load()</code> bên trong handler — mỗi request tốn hàng chục ms chỉ để đọc file. Load <em>một lần</em> khi server khởi động, giữ trong global variable.</li>
+      <li><strong>Preprocessing lệch giữa train và serve:</strong> Train dùng <code>StandardScaler.fit(X_train)</code>, nhưng API lại fit scaler trên dữ liệu request. Hai scaler khác nhau &rarr; prediction sai mà không crash. Phải <em>fit một lần</em>, serialize <em>cùng model</em>.</li>
+      <li><strong>Tin file pickle từ internet:</strong> <code>joblib.load()</code> chạy code tùy ý (<strong>pickle RCE</strong>). Chỉ load model bạn tự train hoặc từ nguồn uy tín, ưu tiên <code>skops</code> / ONNX nếu có thể.</li>
+    </ol>
+  </section>
+
+  <!-- ===================== S3 ===================== -->
+  <section id="s3">
+    <h2>3. Lý thuyết cốt lõi</h2>
+    <p>Trước khi viết code, hãy hiểu 4 trụ cột: serialization (lưu model), lifecycle loading (nạp model vào server), prediction flow (single vs batch), và versioning (quản lý nhiều model cùng lúc).</p>
+
+    <h3>3.1 Model Serialization — joblib vs pickle</h3>
+    <blockquote>
+      <p><em>Serialization converts a trained estimator into bytes on disk. joblib is pickle-compatible but optimized for large numpy arrays, which sklearn models contain internally.</em></p>
+      <p><strong>Tiếng Việt:</strong> Serialization (lưu tuần tự) biến object model đã train thành file trên đĩa. <code>pickle</code> là chuẩn của Python; <code>joblib</code> tương thích với pickle nhưng tối ưu cho mảng numpy lớn (sklearn model nào cũng chứa). Thực tế: <strong>dùng joblib cho sklearn</strong>, <code>joblib.dump(model, "m.joblib")</code> &rarr; <code>joblib.load(...)</code>. Lưu ý version: model train bằng sklearn 1.9 có thể không load được trên 1.4 — nên pin version trong <code>requirements.txt</code>.</p>
+    </blockquote>
+    <p><strong>So sánh nhanh:</strong></p>
+    <ul>
+      <li><strong>joblib</strong> — tối ưu numpy array, nhanh hơn với model RandomForest/GB, API: <code>dump</code>/<code>load</code></li>
+      <li><strong>pickle</strong> — chuẩn Python, dùng cho object phức tạp, kém hiệu quả với ma trận lớn</li>
+      <li><strong>ONNX / skops</strong> — format thay thế, an toàn hơn (không chạy code tùy ý), tương thích đa framework</li>
+      <li><strong>Lưu ý:</strong> KHÔNG dùng pickle cho dữ liệu không tin tưởng — unpickle = chạy code</li>
+    </ul>
+
+    <h3>3.2 Loading Model trong FastAPI — lifespan</h3>
+    <blockquote>
+      <p><em>FastAPI lifespan context manager runs code once at startup (load model) and once at shutdown (release resources), replacing the deprecated on_event("startup").</em></p>
+      <p><strong>Tiếng Việt:</strong> Model phải load <em>một lần</em> khi server khởi động, không phải mỗi request. FastAPI cung cấp <code>lifespan</code> (thay cho <code>on_event("startup")</code> đã deprecated): khối <code>yield</code> chạy trước khi nhận request (load model vào <code>app.state</code>), sau <code>yield</code> chạy khi server tắt (đóng model). Model toàn cục = <strong>load 1 lần, predict N lần</strong>.</p>
+    </blockquote>
+    <p><strong>Lifecycle model trong FastAPI:</strong></p>
+    <ol>
+      <li><strong>Startup</strong> — lifespan block: <code>joblib.load</code> &rarr; <code>app.state.model</code></li>
+      <li><strong>Serving</strong> — mỗi request: đọc <code>app.state.model</code> &rarr; predict &rarr; trả JSON</li>
+      <li><strong>Shutdown</strong> — sau <code>yield</code>: giải phóng bộ nhớ, ghi log</li>
+      <li><strong>Sai:</strong> <code>model = joblib.load(...)</code> bên trong handler = tốn 20-50ms mỗi request</li>
+    </ol>
+
+    <h3>3.3 Single Prediction Endpoint — Request/Response</h3>
+    <blockquote>
+      <p><em>A prediction endpoint accepts validated feature input, runs the loaded estimator, and returns the prediction with metadata. The response schema is a contract with clients.</em></p>
+      <p><strong>Tiếng Việt:</strong> Endpoint <code>POST /predict</code> nhận <code>features: list[float]</code> (đã Pydantic validate ở bài 21_2), chạy <code>model.predict</code>, trả JSON. Response nên chứa <strong>metadata</strong>: <code>model_version</code> (phiên bản nào trả lời), <code>processing_time_ms</code> (inference mất bao lâu), và giá trị dự đoán. Batch endpoint <code>/batch-predict</code> nhận list các mẫu, trả list kết quả — hiệu suất hơn nhiều nhờ vectorization.</p>
+    </blockquote>
+
+    <h3>3.4 Feature Preprocessing Pipeline — cùng transform khi train và serve</h3>
+    <blockquote>
+      <p><em>sklearn Pipeline chains transformers and estimator into one object, so fit and predict apply identical transformations. Serving the whole pipeline prevents train-serve skew.</em></p>
+      <p><strong>Tiếng Việt:</strong> Đúng nguyên tắc vàng: <strong>train sao thì serve vậy</strong>. Thay vì lưu model và scaler riêng lẻ, gộp bằng <code>Pipeline([("scaler", StandardScaler()), ("clf", LogisticRegression())])</code> — một file <code>.joblib</code> duy nhất. Khi predict, <code>pipeline.predict(X)</code> tự động transform rồi inference. Categorical features dùng <code>ColumnTransformer</code> với <code>OneHotEncoder</code>. Số đo overhead: preprocess 1 sample ≈ <strong>1.34 ms</strong>, batch 100 sample chỉ <strong>0.0174 ms/mẫu</strong> (số liệu từ <code>compute_numbers.py</code>).</p>
+    </blockquote>
+    <div class="math-block">$$z = \frac{x - \mu}{\sigma}$$</div>
+    <p>StandardScaler chuẩn hóa mỗi cột số về mean 0, std 1 — giá trị <code>μ</code> và <code>σ</code> phải được <em>fit lúc train</em> và serialize cùng pipeline; khi serve chỉ <code>transform()</code>, không bao giờ <code>fit()</code> lại.</p>
+
+    <h3>3.5 Model Versioning — nhiều version, route theo request</h3>
+    <blockquote>
+      <p><em>A model registry maps version strings to loaded estimators. Requests carry a model_version parameter so clients can pin, canary, or A/B test versions.</em></p>
+      <p><strong>Tiếng Việt:</strong> Thay vì một model, bạn giữ <code>MODEL_REGISTRY = {"v1.0": ..., "v2.0": ..., "v3.0": ...}</code> — mỗi version một file joblib, load hết khi startup. Request có field <code>model_version</code> (mặc định version mới nhất); nếu version không tồn tại &rarr; trả 404 kèm <code>available_versions</code>. Đây là nền cho <strong>A/B testing</strong>: 20% traffic sang v1, 80% sang v2. Liên kết tới 22_2 (MLflow Model Registry) — ngoài API, ta cần registry tập trung cho production nhiều service.</p>
+    </blockquote>
+  </section>
+
+  <!-- ===================== S4 ===================== -->
+  <section id="s4">
+    <h2>4. Socratic Deep Dive — 9 tầng hỏi đáp</h2>
+
+    <h3>Tầng 1 — Why: Tại sao phải wrap model thành endpoint thay vì cho client load file joblib trực tiếp?</h3>
+    <blockquote>
+      <p>Client không nên tải cả model về: (1) <strong>bảo mật</strong> — file joblib chứa toàn bộ weights, lộ là đối thủ copy được; (2) <strong>đồng bộ</strong> — mỗi client một bản copy, đổi model phải gửi lại file cho tất cả; (3) <strong>tính toán</strong> — client yếu không đủ RAM/RUN RandomForest; (4) <strong>kiểm soát</strong> — server log được request, rate limit được, version được thống nhất. Endpoint giữ model ở một nơi duy nhất — single source of truth.</p>
+    </blockquote>
+
+    <h3>Tầng 2 — What: joblib khác pickle như thế nào khi serialize sklearn model?</h3>
+    <blockquote>
+      <p>Về bản chất joblib <em>gọi pickle</em>, nhưng thêm 2 tối ưu: (1) <strong>numpy array</strong> được lưu bằng <code>np.save</code> (binary, không qua pickle từng phần tử) — model có ma trận lớn nhanh hơn rõ rệt; (2) <strong>memory-mapping</strong> — <code>joblib.load(..., mmap_mode="r")</code> cho phép nhiều tiến trình dùng chung file model mà không copy toàn bộ vào RAM. sklearn chính thức khuyến nghị joblib. Lưu ý: file joblib <em>không</em> tương thích ngược giữa các major version sklearn — pin <code>scikit-learn==1.9.0</code> trong requirements.</p>
+    </blockquote>
+
+    <h3>Tầng 3 — How: Làm sao FastAPI load model một lần khi startup thay vì mỗi request?</h3>
+    <blockquote>
+      <p>Dùng <code>lifespan</code> context manager (FastAPI ≥ 0.93): khai báo <code>async def lifespan(app)</code> có <code>yield</code>; khối <code>yield</code> trước &rarr; chạy lúc startup (load model, put vào <code>app.state.model</code>), khối sau <code>yield</code> &rarr; chạy lúc shutdown. Truyền vào <code>FastAPI(lifespan=lifespan)</code>. Trong handler chỉ cần <code>request.app.state.model</code>. Cách cũ <code>@app.on_event("startup")</code> vẫn chạy nhưng đã deprecated — lý do: khó test, thứ tự với middleware không rõ ràng.</p>
+    </blockquote>
+
+    <h3>Tầng 4 — What if: Nếu bạn fit scaler ngay trong request handler thay vì load scaler đã fit?</h3>
+    <blockquote>
+      <p>Disaster im lặng: scaler fit trên <em>1 sample</em> của request =&gt; mean = sample đó, std = 0 (đặc biệt với 1 mẫu) =&gt; transform trả về 0/NaN hoặc giá trị lệch hoàn toàn so với lúc train. Model nhận input khác phân bố train &rarr; prediction sai nhưng <strong>không crash</strong> — API vẫn 200 OK. Đây là <strong>train-serve skew</strong> cổ điển. Nguyên tắc bất di bất dịch: scaler/encoder phải fit lúc train, serialize cùng pipeline, khi serve chỉ <code>transform()</code> — không bao giờ <code>fit()</code>.</p>
+    </blockquote>
+
+    <h3>Tầng 5 — Trade-offs: Nên tách endpoint cho từng model hay dùng chung /predict với tham số version?</h3>
+    <blockquote>
+      <p><strong>Tách endpoint</strong> (<code>/predict/v1</code>, <code>/predict/v2</code>): rõ ràng, cache được theo URL, client không cần truyền version. Nhưng nhân mã endpoint mỗi khi thêm version, routing layer phình to.</p>
+      <p><strong>Chung endpoint + <code>model_version</code></strong> (<code>/predict</code> với body <code>{"model_version": "v2.0", ...}</code>): một route duy nhất, dễ thêm version, dễ A/B test bằng cách đổi % traffic. Nhược: client phải biết tên version, và mỗi version phải validate.</p>
+      <p><strong>Best practice:</strong> dùng chung endpoint, version mặc định = latest, version cụ thể chỉ khi client chủ động pin (canary/rollback).</p>
+    </blockquote>
+
+    <h3>Tầng 6 — Failure: Điều gì xảy ra nếu client gửi model_version "v9.9" không tồn tại trong MODEL_REGISTRY?</h3>
+    <blockquote>
+      <p>Nếu không kiểm tra, <code>MODEL_REGISTRY[version]</code> raise <code>KeyError</code> &rarr; FastAPI trả <strong>500 Internal Server Error</strong> với body chung chung <code>{"detail": "Internal Server Error"}</code> — client không biết version nào có, server ghi traceback. Cách đúng (kế thừa bài 21_2): kiểm tra trước, raise <code>ModelNotFoundError</code> (kế thừa HTTPException) &rarr; trả <strong>404</strong> kèm <code>{"available_versions": ["v1.0","v2.0","v3.0"]}</code>. Client ngay lập tức biết phải sửa gì. Đây là lỗi phổ biến nhất khi mở rộng registry.</p>
+    </blockquote>
+
+    <h3>Tầng 7 — Verification: Làm sao chứng minh preprocessing trong API giống hệt lúc train?</h3>
+    <blockquote>
+      <p>Test <strong>consistency</strong>: (1) Chọn 10 mẫu từ <code>X_train</code>; (2) Tính <code>y_train_pred = pipeline_in_notebook.predict(X_sample)</code>; (3) Gửi chính 10 mẫu đó qua <code>POST /predict</code>; (4) So sánh từng cặp — phải <code>np.allclose(pred_api, pred_notebook)</code> với sai số &lt; 1e-9. Nếu lệch &gt; 1e-6 =&gt; preprocessing khác nhau (khác scaler, khác thứ tự cột, hoặc dtype). Thêm test: đổi <code>StandardScaler</code> thành <code>RobustScaler</code> trong API — nếu test consistency fail =&gt; test đang bắt đúng lỗi.</p>
+    </blockquote>
+
+    <h3>Tầng 8 — Connection: Lesson này liên quan thế nào đến 21_2, 21_4 và 22_2?</h3>
+    <blockquote>
+      <p><strong>Liên kết ngược:</strong> 21_2 dạy Pydantic validation &amp; error handling — <code>/predict</code> ở bài này dùng lại <code>PredictRequest</code>, <code>ModelNotFoundError</code>, format RFC 7807 đã học.</p>
+      <p><strong>Liên kết tiếp:</strong> 21_4 (Dockerfile multi-stage) đóng gói service đã có endpoint này — model file phải nằm trong image; 21_5 (docker-compose + healthcheck) deploy kèm smoke test gửi request vào <code>/predict</code>.</p>
+      <p><strong>Liên kết ngang:</strong> 22_2 (MLflow Model Registry) giải quyết versioning <em>ngoài</em> API — thay vì dict <code>MODEL_REGISTRY</code> hardcode, production dùng MLflow để log/load version tập trung.</p>
+    </blockquote>
+
+    <h3>Tầng 9 — Application: Trong production thật, bạn ưu tiên single hay batch endpoint trước, và tại sao?</h3>
+    <blockquote>
+      <p><strong>Single <code>/predict</code> trước</strong> — đây là default của hầu hết sản phẩm: user bấm nút, một dự đoán, latency dưới 100 ms là quan trọng. Batch đến sau khi có use case cụ thể: nightly scoring, re-ranking hàng nghìn user, ETL feature. Thực tế đo được: batch 100 mẫu throughput ≈ <strong>25.744 mẫu/giây</strong> trong khi single chỉ ≈ <strong>300 mẫu/giây</strong> — tức batch nhanh ~86×/mẫu, nhưng mỗi request lại thêm HTTP overhead. Chiến lược: <code>/predict</code> cho interactive, <code>/batch-predict</code> (tối đa 1000 mẫu/request) cho offline, và ghi <code>processing_time_ms</code> vào log để monitor cả hai.</p>
+    </blockquote>
+  </section>
+
+  <!-- ===================== S5 ===================== -->
+  <section id="s5">
+    <h2>5. Triển khai từng bước</h2>
+    <p>Bắt đầu từ việc serialize một pipeline sklearn, rồi dựng FastAPI app với lifespan loading, endpoint single/batch, version routing, và metadata đầy đủ.</p>
+
+    <h3>Bước 1: Train &amp; Serialize pipeline với joblib</h3>
+    <pre class="code"><code class="language-python"># train_and_save.py — train 1 pipeline, save 1 file
+import joblib
+import numpy as np
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+
+X_train = np.load("X_train.npy")
+y_train = np.load("y_train.npy")
+
+pipeline = Pipeline([
+    ("scaler", StandardScaler()),   # fit CUNG luc voi model
+    ("clf", LogisticRegression(max_iter=200))
+])
+pipeline.fit(X_train, y_train)
+
+joblib.dump(pipeline, "models/v1.0.joblib")   # 1 file = scaler + model
+print("saved:", joblib.load("models/v1.0.joblib").score(X_train, y_train))</code></pre>
+
+    <h3>Bước 2: Pydantic Schemas cho Predict</h3>
+    <pre class="code"><code class="language-python"># schemas.py
+from pydantic import BaseModel, Field
+from typing import List, Optional
+
+class PredictRequest(BaseModel):
+    features: List[float] = Field(
+        ..., min_length=13, max_length=13,
+        description="13 features, dung thu tu nhu luc train"
+    )
+    model_version: str = Field(
+        default="latest",
+        description="Version can su dung, 'latest' = moi nhat"
+    )
+
+class BatchPredictRequest(BaseModel):
+    instances: List[PredictRequest] = Field(
+        ..., min_length=1, max_length=1000,
+        description="Toi da 1000 mau moi request"
+    )
+    model_version: str = "latest"
+
+class PredictResponse(BaseModel):
+    prediction: float
+    model_version: str
+    processing_time_ms: float
+
+class BatchPredictResponse(BaseModel):
+    predictions: List[float]
+    model_version: str
+    processing_time_ms: float
+    count: int</code></pre>
+
+    <h3>Bước 3: FastAPI app với lifespan &amp; Model Registry</h3>
+    <pre class="code"><code class="language-python"># main.py
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Request, HTTPException
+import joblib, time, glob, os
+
+MODEL_REGISTRY: dict[str, object] = {}   # version -> pipeline
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # --- STARTUP: load TAT CA version 1 lan ---
+    for path in sorted(glob.glob("models/*.joblib")):
+        version = os.path.basename(path).replace(".joblib", "")
+        MODEL_REGISTRY[version] = joblib.load(path)   # joblib, khong pickle
+    app.state.registry = MODEL_REGISTRY
+    app.state.latest = max(MODEL_REGISTRY.keys())     # "v3.0" &gt; "v2.0"
+    yield
+    # --- SHUTDOWN: giai phong ---
+    MODEL_REGISTRY.clear()
+
+app = FastAPI(title="Sklearn Serving API", lifespan=lifespan)
+
+def resolve_version(v: str) -> tuple[str, object]:
+    """Tra ve (version, model) hoac raise 404."""
+    key = app.state.latest if v == "latest" else v
+    if key not in MODEL_REGISTRY:
+        raise HTTPException(status_code=404, detail={
+            "error_code": "MODEL_NOT_FOUND",
+            "message": f"Version '{v}' khong ton tai",
+            "available_versions": sorted(MODEL_REGISTRY.keys()),
+        })
+    return key, MODEL_REGISTRY[key]</code></pre>
+
+    <h3>Bước 4: Single Prediction Endpoint</h3>
+    <pre class="code"><code class="language-python">import numpy as np
+
+@app.post("/predict", response_model=PredictResponse)
+def predict(req: PredictRequest, request: Request):
+    version, model = resolve_version(req.model_version)
+    t0 = time.perf_counter()
+
+    X = np.asarray(req.features, dtype=float).reshape(1, -1)
+    y = model.predict(X)[0]          # pipeline: scaler.transform + clf.predict
+
+    elapsed = (time.perf_counter() - t0) * 1000
+    return PredictResponse(
+        prediction=float(y),
+        model_version=version,
+        processing_time_ms=round(elapsed, 3),
+    )</code></pre>
+
+    <h3>Bước 5: Batch Prediction Endpoint</h3>
+    <pre class="code"><code class="language-python">@app.post("/batch-predict", response_model=BatchPredictResponse)
+def batch_predict(req: BatchPredictRequest):
+    version, model = resolve_version(req.model_version)
+    t0 = time.perf_counter()
+
+    # MOT ma tran cho toan bo batch — sklearn vectorize trong C
+    X = np.asarray(
+        [inst.features for inst in req.instances], dtype=float
+    )
+    y = model.predict(X)             # 1 lan goi thay vi N lan
+
+    elapsed = (time.perf_counter() - t0) * 1000
+    return BatchPredictResponse(
+        predictions=[float(v) for v in y],
+        model_version=version,
+        processing_time_ms=round(elapsed, 3),
+        count=len(y),
+    )</code></pre>
+
+    <h3>Bước 6: Healthcheck &amp; Version listing</h3>
+    <pre class="code"><code class="language-python">@app.get("/health")
+def health():
+    return {"status": "ok", "models": sorted(MODEL_REGISTRY.keys())}
+
+@app.get("/models")
+def list_models():
+    return {
+        "latest": app.state.latest,
+        "versions": sorted(MODEL_REGISTRY.keys()),
+    }</code></pre>
+
+    <p><em>Lưu ý: Code trên chạy được với file <code>models/*.joblib</code> thật. Trong môi trường offline của bài này, số liệu latency/throughput đều lấy từ <code>compute_numbers.py</code> đã chạy với sklearn 1.9.0 — xem Experiment.</em></p>
+
+    <h3>Kết quả mong đợi (expected outputs)</h3>
+    <p>Response mẫu từ <code>POST /predict</code>:</p>
+    <pre class="code"><code class="language-python">{
+  "prediction": 0.873,
+  "model_version": "v2.0",
+  "processing_time_ms": 0.412
+}</code></pre>
+    <p>Response mẫu từ <code>POST /batch-predict</code> (metadata: <code>predictions</code>, <code>model_version</code>, <code>processing_time_ms</code>, <code>count</code>). Version không tồn tại:</p>
+    <pre class="code"><code class="language-python">HTTP 404
+{
+  "detail": {
+    "error_code": "MODEL_NOT_FOUND",
+    "message": "Version 'v9.9' khong ton tai",
+    "available_versions": ["v1.0", "v2.0", "v3.0"]
+  }
+}</code></pre>
+  </section>
+
+  <!-- ===================== S6 ===================== -->
+  <section id="s6">
+    <h2>6. Thử nghiệm latency, throughput &amp; versioning</h2>
+    <p>Dùng 4 experiment dưới đây để so sánh 3 model, đổi batch size, bật/tắt preprocessing, và mô phỏng route theo version — tất cả số liệu precomputed từ Python (sklearn 1.9.0, <code>time.perf_counter</code>).</p>
+
+    <h3>Experiment 1 — So sánh Latency 3 Model</h3>
+    <p>Đo thời gian <code>model.predict</code> cho 1 sample, trung bình 1000 lần (warm-up 100 lần loại bỏ), 10 features.</p>
+    <table>
+      <thead><tr><th>Model</th><th>Latency (ms/sample)</th><th>Target</th><th>Status</th><th>File size</th><th>Size target</th></tr></thead>
+      <tbody>
+        <tr><td>LogisticRegression</td><td>0.1721</td><td>&lt; 1.0 ms</td><td>PASS</td><td>927 bytes (0.91 KB)</td><td>&lt; 1 MB — PASS</td></tr>
+        <tr><td>RandomForest (n=50)</td><td>3.7384</td><td>&lt; 5.0 ms</td><td>PASS</td><td>665641 bytes (650.04 KB / 0.635 MB)</td><td>&lt; 10 MB — PASS</td></tr>
+        <tr><td>GradientBoosting (n=50)</td><td>0.2364</td><td>&lt; 10.0 ms</td><td>PASS</td><td>138216 bytes (134.98 KB / 0.132 MB)</td><td>&lt; 20 MB — PASS</td></tr>
+      </tbody>
+    </table>
+    <p><em>Note: Số máy-dependent; đây là giá trị từ 1 lần chạy compute_numbers.py.</em></p>
+    <p>Đọc số liệu: LogisticRegression nhẹ nhất (0.91 KB) và nhanh nhất (0.1721 ms) — phù hợp interactive endpoint; RandomForest chậm hơn (~3.74 ms) do phải đi qua 50 cây, file nặng 650.04 KB nhưng vẫn trong target &lt; 10 MB; GradientBoosting cân bằng giữa hai (0.2364 ms, 134.98 KB). Cả 3 model đều PASS cả latency lẫn dung lượng file.</p>
+
+    <h3>Experiment 2 — Batch Size &amp; Throughput</h3>
+    <p>Đo <code>time.perf_counter</code>, 50 lần lặp, RandomForest(n=50), 10 features. Mục tiêu throughput &gt; 1000 mẫu/giây.</p>
+    <div class="math-block">$$\text{throughput} = \frac{N_{\text{samples}}}{t_{\text{total}}}$$</div>
+    <table>
+      <thead><tr><th>Batch size</th><th>Samples/sec</th><th>ms/mẫu</th><th>Status</th><th>Ghi chú</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>299.5</td><td>3.3391</td><td>FAIL</td><td>Single request ~300 mẫu/giây — dưới target vì mỗi request thêm HTTP + parse overhead</td></tr>
+        <tr><td>10</td><td>2943.2</td><td>0.3398</td><td>PASS</td><td>Gain ~9.8× so với batch=1</td></tr>
+        <tr><td>100</td><td>25744.1</td><td>0.0388</td><td>PASS</td><td>Gain ~86× so với batch=1</td></tr>
+        <tr><td>1000</td><td>169406.0</td><td>0.0059</td><td>PASS</td><td>Batch càng lớn throughput càng cao nhưng latency từng request cũng tăng — cân nhắc SLA</td></tr>
+      </tbody>
+    </table>
+    <p>Định nghĩa latency mỗi mẫu với batch:</p>
+    <div class="math-block">$$t_{\text{per-sample}} = \frac{t_{\text{batch}}}{N}$$</div>
+
+    <h3>Experiment 3 — Overhead Preprocessing</h3>
+    <p>Đo thời gian <code>ColumnTransformer</code> (StandardScaler 5 cột số + OneHotEncoder 3 cột category).</p>
+    <table>
+      <thead><tr><th>Chế độ</th><th>Thời gian</th><th>ms/mẫu</th><th>Target</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>1 sample (interactive)</td><td>1.338 ms (100 iters)</td><td>1.338</td><td>&lt; 2 ms/mẫu</td><td>PASS — preprocessing không phải bottleneck</td></tr>
+        <tr><td>Batch 100 samples</td><td>1.744 ms tổng (1 batch)</td><td>0.0174</td><td>&lt; 2 ms/mẫu</td><td>PASS — gấp ~77× nhanh hơn so với 1 sample/lần</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Experiment 4 — Model Versioning &amp; Routing</h3>
+    <p>3 version LogisticRegression với C khác nhau; mô phỏng phân bổ 100 request (np.random seed 42).</p>
+    <table>
+      <thead><tr><th>Version</th><th>C parameter</th><th>Train accuracy</th><th>Traffic share</th><th>Route status</th></tr></thead>
+      <tbody>
+        <tr><td>v1.0</td><td>0.1</td><td>0.99</td><td>15/100 requests (15%)</td><td>Pinned version — client phải chỉ định rõ</td></tr>
+        <tr><td>v2.0</td><td>1.0</td><td>0.994</td><td>62/100 requests (62%)</td><td>LATEST — là default khi client gửi "latest"</td></tr>
+        <tr><td>v3.0</td><td>10.0</td><td>0.996</td><td>23/100 requests (23%)</td><td>Pinned version — client phải chỉ định rõ</td></tr>
+      </tbody>
+    </table>
+    <p>Routing: <code>model_version</code> trong request &rarr; dict lookup &rarr; 404 nếu thiếu. <code>resolve_version("latest")</code> &rarr; <code>max(keys)</code> = "v2.0". Phân bổ traffic mô phỏng A/B: 20% v1, 60% v2, 20% v3 (np.random seed 42).</p>
+  </section>
+
+  <!-- ===================== S7 ===================== -->
+  <section id="s7">
+    <h2>7. Kỹ thuật production</h2>
+    <p>Các pattern đã chứng minh cho model serving: lifecycle đúng, registry an toàn, observability, và checklist kiểm thử trước khi deploy.</p>
+
+    <h3>7.1 Serving Architecture — 4 lớp của một /predict</h3>
+    <ol>
+      <li><strong>Validation</strong> (Pydantic) — check features length, dtype, version</li>
+      <li><strong>Version resolution</strong> (registry) — latest hay pinned, 404 nếu thiếu</li>
+      <li><strong>Inference</strong> (pipeline) — scaler.transform + clf.predict, 1 lần</li>
+      <li><strong>Metadata</strong> (response) — model_version, processing_time_ms, count</li>
+    </ol>
+
+    <h3>7.2 Model Registry Pattern</h3>
+    <table>
+      <thead><tr><th>Chiến lược</th><th>Cơ chế</th><th>Ưu điểm</th><th>Khi nào dùng</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><strong>Dict hardcode</strong></td>
+          <td><code>MODEL_REGISTRY = {"v1.0": ..., "v2.0": ...}</code> load lúc startup</td>
+          <td>Đơn giản, không phụ thuộc ngoài</td>
+          <td>Demo, 1 service, &lt; 5 version</td>
+        </tr>
+        <tr>
+          <td><strong>File convention</strong></td>
+          <td>Glob <code>models/*.joblib</code>, tên file = version</td>
+          <td>Thêm version = thêm file, không sửa code</td>
+          <td>Deploy 1 máy, rollback bằng file</td>
+        </tr>
+        <tr>
+          <td><strong>MLflow Registry</strong></td>
+          <td>Load qua <code>mlflow.sklearn.load_model("models:/name/2")</code></td>
+          <td>Metadata tập trung, stage transitions, audit</td>
+          <td>Production nhiều team (xem 22_2)</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>7.3 Security — pickle RCE &amp; 5 pitfall</h3>
+    <blockquote>
+      <p><strong>Pitfall 1: <code>joblib.load()</code> = chạy code.</strong> File pickle có thể chứa <code>os.system</code> — load file không tin tưởng = RCE (remote code execution). Chỉ load model tự train; nếu nhận model từ bên thứ ba, ưu tiên <code>skops.io</code> (whitelist types) hoặc ONNX.</p>
+      <p><strong>Pitfall 2: Load model mỗi request.</strong> 20-50 ms đọc file mỗi request &rarr; 1000 rps = 20-50 giây CPU/giây chỉ để load. Luôn load trong lifespan.</p>
+      <p><strong>Pitfall 3: Preprocessing lệch train/serve.</strong> Scaler riêng lẻ, fit lại trong API, hoặc thứ tự cột sai &rarr; prediction sai âm thầm. Serialize nguyên pipeline trong 1 file.</p>
+      <p><strong>Pitfall 4: Không pin sklearn version.</strong> Model train 1.9.0, deploy trên image có 1.4.0 &rarr; load lỗi hoặc cảnh báo tương thích. Pin exact version.</p>
+      <p><strong>Pitfall 5: Không giới hạn batch size.</strong> Client gửi 1 triệu mẫu trong 1 request &rarr; OOM. Giới hạn <code>max_length</code> trong Pydantic.</p>
+    </blockquote>
+
+    <h3>7.4 Observability — Logging &amp; Metadata</h3>
+    <p>Mỗi response đều mang metadata — để log và debug:</p>
+    <pre class="code"><code class="language-python">{
+  "prediction": 0.873,
+  "model_version": "v2.0",
+  "processing_time_ms": 0.412,
+  "request_id": "req_9f3a2b1c"
+}</code></pre>
+    <p>Structured log cho mỗi request:</p>
+    <pre class="code"><code class="language-python">logger.info(json.dumps({
+    "event": "prediction_success",
+    "model_version": "v2.0",
+    "latency_ms": 0.412,
+    "batch_size": 1,
+    "request_id": "req_9f3a2b1c"
+}))</code></pre>
+
+    <h3>7.5 Testing Strategy</h3>
+    <ul>
+      <li><strong>Consistency Tests</strong> — Gửi 10 mẫu từ <code>X_train</code> qua API, so với <code>pipeline.predict</code> trong notebook — phải <code>np.allclose</code> sai số &lt; 1e-9. Nếu lệch &gt; 1e-6 thì preprocessing khác nhau (khác scaler, khác thứ tự cột, hoặc dtype).</li>
+      <li><strong>Contract Tests</strong> — <code>TestClient</code>: assert response có đủ <code>prediction</code>, <code>model_version</code>, <code>processing_time_ms</code>; version sai &rarr; 404 với <code>available_versions</code>.</li>
+      <li><strong>Load Tests</strong> — Locust/k6: so throughput batch=1 vs batch=100. Mục tiêu: batch 100 &gt; 1000 mẫu/giây (đo được 25.744).</li>
+      <li><strong>Negative test</strong> — Đổi <code>StandardScaler</code> thành <code>RobustScaler</code> trong API: test consistency phải fail, chứng minh test đang bắt đúng lỗi lệch train/serve.</li>
+    </ul>
+
+    <h3>Chiến lược phục vụ theo loại request</h3>
+    <p>Theo số liệu đo được, chiến lược khuyến nghị là:</p>
+    <ul>
+      <li><strong><code>/predict</code> cho interactive</strong> — user bấm nút, một dự đoán, latency dưới 100 ms là quan trọng; single request đạt khoảng 300 mẫu/giây.</li>
+      <li><strong><code>/batch-predict</code> cho offline</strong> — nightly scoring, re-ranking hàng nghìn user, ETL feature; giới hạn tối đa 1000 mẫu/request; batch 100 mẫu đạt 25.744 mẫu/giây (gấp ~86×/mẫu so với batch=1).</li>
+      <li><strong>Monitor cả hai</strong> — ghi <code>processing_time_ms</code> vào structured log để theo dõi latency từng loại request.</li>
+    </ul>
+
+    <h3>7.6 Checklist trước khi deploy (Production readiness)</h3>
+    <ul>
+      <li>[ ] Model load trong lifespan, KHÔNG load mỗi request</li>
+      <li>[ ] Scaler/encoder serialize CÙNG model trong 1 pipeline</li>
+      <li>[ ] Version không tồn tại &rarr; 404 + available_versions</li>
+      <li>[ ] Batch tối đa 1000 mẫu, có Pydantic max_length</li>
+      <li>[ ] Response có model_version + processing_time_ms</li>
+      <li>[ ] Consistency test: API prediction == notebook prediction</li>
+      <li>[ ] Pin scikit-learn, joblib, numpy trong requirements.txt</li>
+      <li>[ ] Chỉ load joblib từ nguồn tin cậy (tránh pickle RCE)</li>
+    </ul>
+  </section>
+
+  <!-- ===================== S8 ===================== -->
+  <section id="s8">
+    <h2>8. Kiểm tra hiểu biết</h2>
+    <p>Hoàn thành checklist bên dưới, rồi thử trả lời các câu hỏi bằng lời, không chỉ nhớ thuộc.</p>
+
+    <h3>Mức độ thành thạo L0–L4</h3>
+    <ul>
+      <li>[ ] <strong>L0 Unfamiliar</strong> — Chưa phân biệt được joblib và pickle; không biết model load ở đâu trong FastAPI.</li>
+      <li>[ ] <strong>L1 Recognition</strong> — Nhận diện được <code>lifespan</code> vs load-per-request; đọc được response có <code>model_version</code>.</li>
+      <li>[ ] <strong>L2 Understanding</strong> — Giải thích được tại sao scaler phải fit lúc train, tại sao batch nhanh hơn single ~86×/mẫu.</li>
+      <li>[ ] <strong>L3 Application</strong> — Tự viết được pipeline + lifespan + <code>/predict</code> + <code>/batch-predict</code> với version routing.</li>
+      <li>[ ] <strong>L4 Transfer</strong> — Thiết kế được model registry nhiều version với rollback, consistency test suite, và metadata logging cho production.</li>
+    </ul>
+
+    <h3>Câu hỏi thảo luận</h3>
+    <ol>
+      <li>Vì sao <code>joblib.load()</code> nằm trong handler của endpoint lại là lỗi performance, trong khi nó vẫn "hoạt động đúng"? Số liệu nào trong bài này cho thấy hậu quả?</li>
+      <li>Bạn có model train với <code>StandardScaler</code>, nhưng team production lại tự viết <code>(x - mean) / std</code> với mean/std hardcode. Điều gì sẽ xảy ra, và làm sao phát hiện bằng test?</li>
+      <li>Client gửi <code>{"model_version": "v9.9"}</code>. Server trả 500 với <code>KeyError</code>. Hãy viết lại đoạn code và response 404 đúng chuẩn bài 21_2.</li>
+    </ol>
+
+    <h3>Mini project</h3>
+    <blockquote>
+      <p>Xây <code>/predict</code> và <code>/batch-predict</code> cho model LogisticRegression đã train trên housing dataset 13 features. Yêu cầu:</p>
+      <ol>
+        <li>Train pipeline (StandardScaler + LogisticRegression), save 1 file <code>joblib</code>;</li>
+        <li>Load bằng <code>lifespan</code>, giữ trong <code>app.state</code>;</li>
+        <li><code>/predict</code> trả <code>prediction</code>, <code>model_version</code>, <code>processing_time_ms</code>;</li>
+        <li><code>/batch-predict</code> giới hạn 500 mẫu, trả về list predictions;</li>
+        <li>Version sai &rarr; 404 với <code>available_versions</code>;</li>
+        <li>Viết test consistency: 10 mẫu train, API output == <code>pipeline.predict</code>. Deploy bằng <code>uvicorn main:app</code> và test bằng <code>curl</code>.</li>
+      </ol>
+    </blockquote>
+
+    <h3>Tự phản tư</h3>
+    <ol>
+      <li>Điều gì về model serving (serialization, lifespan, versioning, metadata) bạn hiểu rõ nhất sau bài này — hoặc nêu một số liệu bạn lấy làm bằng chứng.</li>
+      <li>Trong dự án đã làm, model nào đang được serve? Nó load thế nào, preprocessing có khớp lúc train không, có version nào không?</li>
+      <li>Nếu bạn chỉ có 1 giờ để cải thiện endpoint /predict hiện tại, bạn sẽ làm việc gì đầu tiên, tại sao?</li>
+    </ol>
+
+    <h3>Bảng thuật ngữ</h3>
+    <table>
+      <thead><tr><th>Thuật ngữ</th><th>Định nghĩa</th></tr></thead>
+      <tbody>
+        <tr><td><strong>joblib</strong></td><td>Library serialize/deserialize sklearn model, tương thích pickle nhưng tối ưu cho mảng numpy lớn; API: <code>dump</code>/<code>load</code>.</td></tr>
+        <tr><td><strong>lifespan</strong></td><td>Context manager của FastAPI chạy code lúc startup (trước <code>yield</code>) và shutdown (sau <code>yield</code>); thay cho <code>on_event</code> deprecated.</td></tr>
+        <tr><td><strong>Pipeline</strong></td><td>sklearn gộp nhiều transformer + estimator thành 1 object, fit/predict áp cùng transform — chống train-serve skew.</td></tr>
+        <tr><td><strong>train-serve skew</strong></td><td>Lệch giữa preprocessing lúc train và lúc serve — prediction sai mà không crash.</td></tr>
+        <tr><td><strong>Model registry</strong></td><td>Tập hợp map version &rarr; model đã load; hỗ trợ routing, canary, rollback.</td></tr>
+        <tr><td><strong>Version routing</strong></td><td>Chọn model theo tham số <code>model_version</code> trong request; version thiếu &rarr; 404 với danh sách khả dụng.</td></tr>
+        <tr><td><strong>Batch prediction</strong></td><td>Dự đoán nhiều mẫu trong 1 request, vectorize trong C — throughput cao hơn single nhiều lần.</td></tr>
+        <tr><td><strong>processing_time_ms</strong></td><td>Metadata đo thời gian inference bằng <code>time.perf_counter()</code>, gắn vào mọi response.</td></tr>
+        <tr><td><strong>pickle RCE</strong></td><td>Lỗ hổng: unpickle file không tin tưởng chạy code tùy ý — chỉ load joblib từ nguồn tin cậy.</td></tr>
+        <tr><td><strong>ONNX / skops</strong></td><td>Format serialize thay thế an toàn hơn pickle (whitelist / portable), tích hợp đa framework.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ===================== S9 ===================== -->
+  <section id="s9">
+    <h2>9. Mastery Checklist</h2>
+    <p>Đánh dấu từng mục khi bạn tự tin làm được — tích lại toàn bộ là hoàn thành bài.</p>
+    <ul>
+      <li>[ ] Phân biệt được joblib và pickle: tại sao joblib nhanh hơn với numpy array, khi nào dùng ONNX/skops.</li>
+      <li>[ ] Giải thích được lifecycle model trong FastAPI: startup (load 1 lần vào <code>app.state</code>) &rarr; serving (predict N lần) &rarr; shutdown (giải phóng).</li>
+      <li>[ ] Viết được <code>lifespan</code> + <code>MODEL_REGISTRY</code> load toàn bộ <code>models/*.joblib</code> lúc startup.</li>
+      <li>[ ] Train và serialize 1 pipeline <code>StandardScaler + LogisticRegression</code> thành 1 file joblib (train sao thì serve vậy).</li>
+      <li>[ ] Thiết kế <code>POST /predict</code> trả <code>prediction</code>, <code>model_version</code>, <code>processing_time_ms</code>.</li>
+      <li>[ ] Thiết kế <code>POST /batch-predict</code> vectorize 1 ma trận, giới hạn max_length 1000 mẫu, trả <code>count</code>.</li>
+      <li>[ ] Xử lý version sai: 404 + <code>available_versions</code> thay vì 500 KeyError.</li>
+      <li>[ ] Giải thích train-serve skew và cách chống: serialize scaler CÙNG model, khi serve chỉ <code>transform()</code>.</li>
+      <li>[ ] Đọc và giải thích số liệu: LR 0.1721 ms, RF 3.7384 ms; batch=100 25744.1 mẫu/giây (~86× batch=1); preprocess 1.338 ms/1 sample &rarr; 0.0174 ms/mẫu batch 100.</li>
+      <li>[ ] Viết consistency test: 10 mẫu train, API output == <code>pipeline.predict</code> (sai số &lt; 1e-9).</li>
+      <li>[ ] Nêu 5 pitfall production: pickle RCE, load mỗi request, preprocessing lệch, không pin version, không giới hạn batch.</li>
+      <li>[ ] Liên hệ được bài 21_2 (validation), 21_4/21_5 (Docker deploy), 22_2 (MLflow registry).</li>
+    </ul>
+
+    <h3>Tài liệu tham khảo &amp; liên kết bài học</h3>
+    <p>Các bài liên quan trong chương trình:</p>
+    <ul>
+      <li><strong>21_2 (nguồn)</strong> — Input validation &amp; error handling: Pydantic <code>PredictRequest</code>, <code>ModelNotFoundError</code>, format lỗi RFC 7807 được dùng lại nguyên vẹn trong bài này.</li>
+      <li><strong>21_4 (tiếp theo)</strong> — Dockerfile multi-stage: đóng gói service đã có endpoint <code>/predict</code>; file model <code>.joblib</code> phải nằm trong image.</li>
+      <li><strong>21_5 (tiếp theo)</strong> — docker-compose + healthcheck: deploy kèm smoke test gửi request thật vào <code>/predict</code>.</li>
+      <li><strong>22_2 (ngang)</strong> — MLflow Model Registry: thay thế dict <code>MODEL_REGISTRY</code> hardcode bằng registry tập trung cho production nhiều service.</li>
+    </ul>
+
+    <p><strong>Tài liệu tham khảo:</strong>
+      <a href="https://scikit-learn.org/stable/model_persistence.html">sklearn Model Persistence</a> ·
+      <a href="https://fastapi.tiangolo.com/advanced/events/">FastAPI Lifespan Events</a> ·
+      <a href="https://joblib.readthedocs.io/en/latest/">Joblib Documentation</a> ·
+      <a href="https://scikit-learn.org/stable/modules/compose.html">sklearn Pipelines</a>
+    </p>
+    <p><em>AIBook · Chapter 21 · Lesson 3 — Wrap sklearn Model thành /predict Endpoint · run_label: PRECOMPUTED FROM PYTHON · Số liệu từ compute_numbers.py chạy offline (sklearn 1.9.0)</em></p>
+  </section>
+
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

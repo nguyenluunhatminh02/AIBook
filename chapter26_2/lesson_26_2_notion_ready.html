@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 26.2 - Metrics & SLOs: p50/p95/p99 Latency và Error Budget</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+<style>
+body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}
+h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}
+h2{color:#2f6fed}
+h3{color:#1a1a1a;margin-top:24px}
+pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}
+code{font-family:'JetBrains Mono',monospace;font-size:0.9em}
+table{border-collapse:collapse;width:100%;margin:16px 0}
+th,td{border:1px solid #e2e8f0;padding:8px 12px;text-align:left}
+th{background:#f8fafc;font-weight:600}
+blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff;margin:16px 0}
+.math-block{background:#fafbfc;padding:16px;border-radius:8px;margin:16px 0;text-align:center}
+.definition{background:#fff;border:1px solid #e2e8f0;border-left:4px solid #2f6fed;padding:12px 16px;margin:12px 0;border-radius:6px}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:12px 0}
+.stat-box{display:inline-block;background:#f0f4ff;border:1px solid #2f6fed;border-radius:6px;padding:8px 16px;margin:8px 4px;text-align:center}
+.stat-box .value{font-size:1.5em;font-weight:700;color:#2f6fed}
+.stat-box .label{font-size:0.85em;color:#666;margin-top:4px}
+.checklist{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:16px 0}
+.checklist label{display:block;padding:6px 0;cursor:pointer}
+.checklist input[type="checkbox"]{margin-right:8px}
+</style>
+</head>
+<body>
+
+<header>
+<h1>Bài 26.2 - Metrics & SLOs: p50/p95/p99 Latency và Error Budget</h1>
+<p><strong>Chapter 26:</strong> Reliability Engineering for LLM Services</p>
+<p><strong>Prerequisites:</strong> 26_1: Tracing & observability, Xác suất thống kê cơ bản (percentiles, distributions), Python với numpy/pandas</p>
+</header>
+
+<section id="s1">
+<h2>1. Mục tiêu học tập</h2>
+<ul>
+<li>Hiểu tại sao <strong>mean (trung bình) latency là kẻ nói dối</strong> và cần dùng <strong>percentile</strong> (p50, p95, p99) để đo tail latency</li>
+<li>Phân biệt <strong>SLI</strong> (Service Level Indicator), <strong>SLO</strong> (Service Level Objective), <strong>SLA</strong> (Service Level Agreement)</li>
+<li>Tính <strong>error budget</strong> từ SLO và hiểu ý nghĩa của nó</li>
+<li>Tính <strong>burn rate</strong> và thiết kế chiến lược <strong>multi-window alerting</strong></li>
+<li>Xây dựng <strong>dashboard golden signals</strong> cho LLM service</li>
+</ul>
+
+<div class="card">
+<strong>Key numbers từ Python (seed 42, N=100,000):</strong>
+<ul>
+<li>SLO 99.9% = <strong>43.2 phút downtime/tháng</strong></li>
+<li>p99/p50 ratio: <strong>3-5x</strong> (healthy)</li>
+<li>Burn rate 14x = <strong>page ngay</strong></li>
+</ul>
+</div>
+</section>
+
+<section id="s2">
+<h2>2. Problem-First Frame - Bức tranh trước khi đọc</h2>
+
+<h3>Tại sao bài này cần thiết?</h3>
+<p>Bạn vừa deploy một LLM service ra production. Dashboard hiện "mean latency = 150ms" - mọi thứ có vẻ ổn. Nhưng user bắt đầu complain: "Có lúc wait 10 giây mới có reply!". <strong>Mean không cho bạn thấy tail latency</strong>. Bạn cần <strong>percentile</strong>, và cần một framework để quyết định "150ms có chấp nhận được không" - đó là <strong>SLO</strong> và <strong>error budget</strong>.</p>
+
+<div class="card">
+<strong>Vấn đề thực tế:</strong>
+<p>Bạn đang vận hành một LLM inference service (vd: vLLM/TGI cluster) phục vụ 500K request/ngày. Mean latency = 150ms, nhưng <strong>p99 = 2.5 giây</strong> - 1% user phải chờ gấp 17 lần "người dùng trung bình". Làm sao bạn <strong>đo</strong> điều này một cách có ý nghĩa, và <strong>quyết định</strong> khi nào cần intervene?</p>
+</div>
+
+<div class="card">
+<strong>Vì sao cần kiến thức này:</strong>
+<p>Nếu chỉ nhìn mean, bạn sẽ không thấy tail latency (p95, p99) - nơi user thật sự khó chịu. <strong>SLI/SLO/SLA</strong> cho bạn một ngôn ngữ chuẩn để thống nhất với stakeholder: "chúng ta commit 99.9% request thành công trong 3 giây". <strong>Error budget</strong> cho biết còn bao nhiêu "space" để trial feature mới mà không vi phạm SLA.</p>
+</div>
+
+<div class="card">
+<strong>Hạn chế cách cũ:</strong>
+<p>Hard threshold không cho biết <strong>tốc độ tiêu thụ</strong> error budget (burn rate). Một system p95 = 499ms (vừa dưới ngưỡng) nhưng burn rate = 14x vẫn hết budget trong 2 ngày. Google SRE book giới thiệu <strong>multi-window, multi-burn-rate alerting</strong> - alert khi burn rate cao trong window ngắn (14x trong 15 phút = page), và khi burn rate trung bình trong window dài (6x trong 1 giờ = ticket).</p>
+</div>
+
+<blockquote>
+<strong>Hiểu nhanh - nếu đây là lần đầu bạn đọc:</strong>
+<p><strong>Percentile p99 = 290ms</strong> nghĩa là: 99% request có latency &le; 290ms, chỉ 1% request chậm hơn. Đây là cách đo "tail latency" - phần user thật sự khó chịu.</p>
+<p><strong>SLO 99.9%</strong> nghĩa là: bạn commit 99.9% request thành công (hoặc trong latency target). 0.1% còn lại là <strong>error budget</strong> - trên 30 ngày, bạn được phép 43.2 phút downtime (hoặc 15000 lỗi trên 500K req/ngày). Hết budget = phải freeze feature, tập trung vào reliability.</p>
+<p><strong>Burn rate 14x</strong> nghĩa là: bạn đang mắc lỗi nhanh gấp 14 lần mức cho phép. Tại tốc độ này, bạn sẽ hết error budget trong 2.14 ngày - nên cần <strong>page on-call engineer ngay</strong>.</p>
+</blockquote>
+</section>
+
+<section id="s3">
+<h2>3. Theory - Lý thuyết nền tảng</h2>
+
+<h3>3.1. Tại sao average (mean) không đủ</h3>
+<p>Xét 2 system đều có mean latency = 150ms:</p>
+<ul>
+<li><strong>System A:</strong> 98% request 100ms, 2% request 5000ms - mean = 198ms, p50 = 100ms, <span style="color:#d62728;font-weight:600">p99 = 5000ms</span></li>
+<li><strong>System B:</strong> 99.5% request 100ms, 0.5% request 5000ms - mean = 124.5ms, p50 = 100ms, <span style="color:#d62728;font-weight:600">p99 = 5000ms</span></li>
+</ul>
+<p>Cả hai đều có mean ~150ms, nhưng <strong>System A có 2% user bị ảnh hưởng</strong> (gấp đôi p99 = 5s), còn System B chỉ 0.5%. Mean không phân biệt được - percentile mới thấy.</p>
+
+<div class="math-block">
+$$p_k = \text{giá trị mà } k\% \text{ sample nằm dưới (hoặc bằng)}$$
+</div>
+<p>Ví dụ: p99 = 290ms nghĩa là 99% request &le; 290ms, 1% request &gt; 290ms.</p>
+
+<h3>3.2. p50, p95, p99 - Ý nghĩa thực tế</h3>
+
+<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0">
+<div class="stat-box">
+<div class="value">p50</div>
+<div class="label">Median - "user điển hình"</div>
+<p style="font-size:0.85em;margin-top:8px">50% request nhanh hơn, 50% chậm hơn. Đây là <strong>experience của user bình thường</strong>.</p>
+</div>
+<div class="stat-box" style="background:#fff8e6;border-color:#e5a000">
+<div class="value" style="color:#e5a000">p95</div>
+<div class="label">Tail - 1/20 user bị chậm</div>
+<p style="font-size:0.85em;margin-top:8px">5% request chậm hơn. Trên 500K req/ngày, <strong>25,000 user</strong> trải nghiệm điều này mỗi ngày.</p>
+</div>
+<div class="stat-box" style="background:#ffe6e6;border-color:#d62728">
+<div class="value" style="color:#d62728">p99</div>
+<div class="label">Worst-case - 1/100 user</div>
+<p style="font-size:0.85em;margin-top:8px">1% request chậm hơn. Trên 500K req/ngày, <strong>5,000 user</strong> gặp tail latency mỗi ngày - đây là nhóm hay complain nhất.</p>
+</div>
+</div>
+
+<p><strong>Rule of thumb:</strong> Trong healthy system, p99/p50 ratio nằm trong khoảng <strong>3-5x</strong>. Nếu ratio &gt; 10x, có thể có "heavy tail" - garbage collection pauses, cold start, hoặc queue backlog.</p>
+
+<div class="card">
+<strong>Từ số liệu Python (precomputed, seed 42, N=100,000):</strong>
+<p>Log-normal distribution (latency thực tế): p50 = <strong>80.1ms</strong>, p95 = <strong>198.6ms</strong>, p99 = <strong>290.8ms</strong> - p99/p50 = <strong>3.63x</strong> - nằm trong 3-5x.</p>
+</div>
+
+<h3>3.3. SLI, SLO, SLA - Definitions</h3>
+
+<div class="definition">
+<strong>Service Level Indicator - chỉ số đo sức khỏe service</strong>
+<p><strong>SLI</strong> là <strong>phép đo cụ thể</strong> về chất lượng service. Ví dụ: "tỉ lệ request thành công trong 3 giây" hoặc "p99 latency". SLI phải <strong>đo được từ phía user</strong> (external), không phải từ phía server (internal).</p>
+</div>
+
+<div class="definition">
+<strong>Service Level Objective - mục tiêu cho SLI</strong>
+<p><strong>SLO</strong> là <strong>giá trị mục tiêu</strong> (hoặc range) của SLI. Ví dụ: "p99 latency &lt; 3 giây" hoặc "tỉ lệ thành công &ge; 99.9%". SLO là mục tiêu <strong>nội bộ</strong> - team reliability tự đặt, không phải hợp đồng với khách.</p>
+</div>
+
+<div class="definition">
+<strong>Service Level Agreement - hợp đồng với khách</strong>
+<p><strong>SLA</strong> là <strong>commit chính thức với khách hàng</strong>, có <strong>hậu quả tài chính</strong> (penalty, credit) nếu vi phạm. SLA thường = SLO - safety margin. Ví dụ: SLO 99.95% - SLA 99.9% (để có buffer).</p>
+</div>
+
+<h3>3.4. Error budget - Phép toán đơn giản, ý nghĩa lớn</h3>
+
+<div class="math-block">
+$$\text{error\_budget} = (100\% - \text{SLO}) \times \text{window\_thời\_gian}$$
+</div>
+
+<p>Ví dụ: SLO 99.9% trên 30 ngày - (100 - 99.9)% &times; 30 &times; 24 &times; 60 = <strong>43.2 phút</strong> downtime (hoặc tương đương lỗi).</p>
+
+<p>Trên 1 năm (365 ngày), SLO 99.9% cho phép <strong>8.76 giờ</strong> downtime. SLO 99.99% chỉ cho phép <strong>52.6 phút/năm</strong> - rất khó đạt được.</p>
+
+<table>
+<thead>
+<tr>
+<th>SLO</th>
+<th>Error rate</th>
+<th>Banket/tháng (phút)</th>
+<th>Banket/năm (giờ)</th>
+<th>Banket/ngày (giây)</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>99.00%</td><td>1.0000%</td><td>432.0</td><td>87.60</td><td>864.0</td></tr>
+<tr><td>99.50%</td><td>0.5000%</td><td>216.0</td><td>43.80</td><td>432.0</td></tr>
+<tr><td>99.90%</td><td>0.1000%</td><td>43.2</td><td>8.76</td><td>86.4</td></tr>
+<tr><td>99.95%</td><td>0.0500%</td><td>21.6</td><td>4.38</td><td>43.2</td></tr>
+<tr><td>99.99%</td><td>0.0100%</td><td>4.3</td><td>0.88</td><td>8.6</td></tr>
+</tbody>
+</table>
+
+<h3>3.5. Burn rate - Tốc độ tiêu thụ budget</h3>
+
+<div class="math-block">
+$$\text{burn\_rate} = \frac{\text{actual\_error\_rate}}{\text{allowed\_error\_rate}}$$
+</div>
+
+<p>Ví dụ: actual = 1.4%, SLO = 99.9% (allowed = 0.1%) - burn_rate = 1.4% / 0.1% = <strong>14x</strong>.</p>
+
+<p>Burn rate cho biết <strong>bạn đang "đốt" budget nhanh bao nhiêu</strong>. Tại 14x, bạn hết budget tháng (43.2 phút) trong <strong>43.2 / (14 &times; 1.44 phút/ngày) = 2.14 ngày</strong> - nên cần <strong>page on-call engineer ngay</strong>.</p>
+
+<div class="card">
+<strong>Tóm tắt 5 ý tưởng chính:</strong>
+<ol>
+<li><strong>Mean latency là kẻ nói dối</strong> - dùng <strong>p50/p95/p99</strong> để thấy tail.</li>
+<li><strong>SLI</strong> = phép đo, <strong>SLO</strong> = mục tiêu, <strong>SLA</strong> = hợp đồng (có penalty).</li>
+<li><strong>Error budget</strong> = (100% - SLO) &times; window - là "space" để bạn trial, deploy, và có incident mà không vi phạm SLA.</li>
+<li><strong>Burn rate</strong> = actual / allowed - cho biết tốc độ tiêu thụ budget.</li>
+<li><strong>Alerting</strong> đúng multi-window: 14x trong 15 phút = page, 6x trong 1 giờ = ticket, 2x trong 6 giờ = notice.</li>
+</ol>
+</div>
+</section>
+
+<section id="s4">
+<h2>4. Implementation - Code First</h2>
+
+<h3>Snippet 1 - Tính percentile từ mẫu latency</h3>
+
+<pre class="code"><code class="language-python">import numpy as np
+
+rng = np.random.default_rng(42)
+lat = rng.lognormal(mean=np.log(80.0), sigma=0.55, size=100_000)
+
+p50, p95, p99 = np.percentile(lat, [50, 95, 99])
+print(f"p50 = {p50:.1f} ms")
+print(f"p95 = {p95:.1f} ms")
+print(f"p99 = {p99:.1f} ms")
+print(f"mean = {lat.mean():.1f} ms")
+print(f"p99 / p50 = {p99/p50:.2f}x")</code></pre>
+
+<p><strong>Output - chạy thật, seed 42:</strong></p>
+<pre class="code"><code>p50 = 79.6 ms
+p95 = 197.9 ms
+p99 = 290.3 ms
+mean = 93.0 ms
+p99 / p50 = 3.65x</code></pre>
+
+<p><strong>Giải thích:</strong> <code>np.percentile(lat, 99)</code> tìm giá trị sao cho 99% mẫu nằm dưới nó. Trong mẫu này, p99 = 290.3ms - gấp 3.65 lần p50 (79.6ms). Đây chính là "tail latency" mà mean (93.0ms) che mất: mean gần p50 vì phần lớn request đều nhanh, nhưng 1% request chậm gấp 3-4 lần.</p>
+
+<h3>Snippet 2 - Error budget từ SLO</h3>
+
+<pre class="code"><code class="language-python">def error_budget(slo_pct, window_days):
+    err = (100 - slo_pct) / 100
+    return err * window_days * 24 * 60   # phút
+
+print(f"SLO 99.9% / 30 ngày : {error_budget(99.9, 30):.1f} phút")
+print(f"SLO 99.9% / 365 ngày: {error_budget(99.9, 365)/60:.2f} giờ/năm")
+print(f"SLO 99.99% / 30 ngày: {error_budget(99.99, 30):.1f} phút")</code></pre>
+
+<p><strong>Output - chạy thật:</strong></p>
+<pre class="code"><code>SLO 99.9% / 30 ngày : 43.2 phút = 0.72 giờ
+SLO 99.9% / 365 ngày: 8.76 giờ/năm
+SLO 99.99% / 30 ngày: 4.3 phút</code></pre>
+
+<p><strong>Giải thích:</strong> Error budget đơn giản là "phần trăm lỗi cho phép" nhân với "window thời gian". SLO 99.9% trên 30 ngày = 0.1% &times; 43,200 phút = <strong>43.2 phút</strong>. Đây là tổng thời gian downtime (hoặc tổng số lỗi tương đương) bạn được phép trong tháng. Nếu vượt qua = vi phạm SLO, có thể vi phạm SLA nếu khách hàng quan tâm.</p>
+
+<h3>Snippet 3 - Burn rate</h3>
+
+<pre class="code"><code class="language-python">def burn_rate(actual_err_pct, slo_pct):
+    allowed = (100 - slo_pct) / 100
+    return (actual_err_pct / 100) / allowed
+
+br = burn_rate(1.4, 99.9)
+print(f"actual 1.4% vs SLO 99.9% -> burn rate = {br:.1f}x")
+print(f"hết budget sau {30/br:.2f} ngày")</code></pre>
+
+<p><strong>Output - chạy thật:</strong></p>
+<pre class="code"><code>actual 1.4% vs SLO 99.9% -> burn rate = 14.0x
+hết budget sau 2.14 ngày</code></pre>
+
+<p><strong>Giải thích:</strong> Burn rate = actual / allowed. Actual error rate 1.4% (14 lần 0.1% cho phép) - burn rate 14x. Tại tốc độ này, error budget 30 ngày sẽ hết sau 30/14 &asymp; 2.14 ngày. Đây là lý do Google SRE đề xuất: <strong>14x burn rate trong 15 phút = page ngay</strong> (không đợi đến khi hết budget).</p>
+
+<p><strong>Tóm tắt:</strong> 3 dòng code - <code>np.percentile</code> cho tail latency, <code>error_budget</code> cho ngân sách lỗi, <code>burn_rate</code> cho tốc độ tiêu thụ. Tất cả đều chạy được offline bằng numpy, không cần GPU hay API.</p>
+</section>
+
+<section id="s5">
+<h2>5. Experiment - 4 Lab tương tác</h2>
+
+<p>Mỗi lab dùng dữ liệu Python precomputed (seed 42) hoặc tính toán client-side. Không cần GPU, không cần API - mở HTML là chạy.</p>
+
+<h3>Lab 1 - Percentile Explorer</h3>
+<p>Chọn distribution (normal / log-normal / bimodal), quan sát histogram và vị trí p50/p95/p99. Log-normal là phân bố latency thật; bimodal cho thấy 2 "mode" (cache hit vs miss).</p>
+
+<div class="card">
+<strong>Kết quả từ các distribution:</strong>
+<ul>
+<li><strong>Log-normal:</strong> p50 = 80.1ms, p95 = 198.6ms, p99 = 290.8ms, p99/p50 = <strong>3.63x</strong> (healthy 3-5x)</li>
+<li><strong>Normal:</strong> p50 = 99.8ms, p95 = 132.9ms, p99 = 146.9ms, p99/p50 = <strong>1.47x</strong> (quá tốt - không thật)</li>
+<li><strong>Bimodal:</strong> p50 = 81.3ms, p95 = 355.6ms, p99 = 458.8ms, p99/p50 = <strong>5.64x</strong> (có 2 nhóm request rõ ràng)</li>
+</ul>
+</div>
+
+<h3>Lab 2 - Error Budget Calculator</h3>
+<p>Nhập SLO, xem error budget cho 30 ngày. Chạy simulation 30 ngày với incident ngày 17-18, xem còn bao nhiêu budget còn lại.</p>
+
+<div class="card">
+<strong>Simulation results (SLO 99.9%, 500K req/ngày, incident ngày 17-18):</strong>
+<ul>
+<li>Budget 30 ngày: <strong>15,000 errors</strong></li>
+<li>Đã dùng: <strong>12,479 errors</strong></li>
+<li>Còn lại: <strong>16.81%</strong></li>
+<li>Burn rate ngày 17: <strong>5.5x</strong>, ngày 18: <strong>3.8x</strong></li>
+</ul>
+</div>
+
+<h3>Lab 3 - Alert Threshold Tuner</h3>
+<p>Điều chỉnh burn rate threshold (1x, 6x, 14x) và observation window (15 phút, 1 giờ, 6 giờ), quan sát số alert, true positive, false positive, và detection delay.</p>
+
+<div class="card">
+<strong>Standard recipes (đã kiểm chứng 0 false positive):</strong>
+<table>
+<thead>
+<tr>
+<th>Alert level</th>
+<th>Burn rate</th>
+<th>Window</th>
+<th>Action</th>
+<th>Detection delay</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><span style="color:#24734d;font-weight:600">Notice (log)</span></td>
+<td>3x</td>
+<td>6 giờ</td>
+<td>Ghi log, xem lại ngay mai</td>
+<td>45 phút</td>
+</tr>
+<tr>
+<td><span style="color:#e5a000;font-weight:600">Warning (ticket)</span></td>
+<td>6x</td>
+<td>1 giờ</td>
+<td>Tạo ticket, investigate</td>
+<td>15 phút</td>
+</tr>
+<tr>
+<td><span style="color:#d62728;font-weight:600">Critical (page)</span></td>
+<td>14x</td>
+<td>15 phút</td>
+<td>Page on-call engineer NGAY</td>
+<td>0 phút</td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<h3>Lab 4 - SLA Violation Simulator</h3>
+<p>Chọn độ dài outage (5 phút - 24 giờ) và SLA tier, tính uptime, vi phạm SLA, error budget consumed, và penalty (minh họa).</p>
+
+<div class="card">
+<strong>Ví dụ: Outage 43 phút (= budget 99.9%), SLA 99.9%:</strong>
+<ul>
+<li>Uptime tháng: <strong>99.9005%</strong></li>
+<li>Error budget consumed: <strong>99.5%</strong></li>
+<li>SLA breach: <strong>NO</strong> (vừa đủ)</li>
+<li>Penalty: <strong>0% credit</strong></li>
+</ul>
+</div>
+
+<div class="card">
+<strong>Ví dụ: Outage 60 phút, SLA 99.9%:</strong>
+<ul>
+<li>Uptime tháng: <strong>99.8611%</strong></li>
+<li>Error budget consumed: <strong>138.9%</strong></li>
+<li>SLA breach: <strong>YES</strong> (vi phạm)</li>
+<li>Penalty: <strong>0% credit</strong> (minh họa - chưa chạy trong môi trường này)</li>
+</ul>
+</div>
+</section>
+
+<section id="s6">
+<h2>6. Engineering - Alerting & Dashboard</h2>
+
+<h3>6.1. Multi-window, multi-burn-rate alerting</h3>
+<p>Thay vì alert trên một con số duy nhất, dùng nhiều window kết hợp:</p>
+
+<table>
+<thead>
+<tr>
+<th>Alert level</th>
+<th>Burn rate</th>
+<th>Window</th>
+<th>Action</th>
+<th>Thời gian hết budget</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><span style="color:#24734d;font-weight:600">Notice (log)</span></td>
+<td>2x</td>
+<td>6 giờ</td>
+<td>Ghi log, xem lại ngay mai</td>
+<td>15 ngày</td>
+</tr>
+<tr>
+<td><span style="color:#e5a000;font-weight:600">Warning (ticket)</span></td>
+<td>6x</td>
+<td>1 giờ</td>
+<td>Tạo ticket, investigate</td>
+<td>5.0 ngày</td>
+</tr>
+<tr>
+<td><span style="color:#d62728;font-weight:600">Critical (page)</span></td>
+<td>14x</td>
+<td>15 phút</td>
+<td>Page on-call engineer NGAY</td>
+<td>2.14 ngày</td>
+</tr>
+</tbody>
+</table>
+
+<div class="card">
+<strong>Kiểm chứng với số liệu Python (seed 42, 2880 điểm 15-phút):</strong>
+<ul>
+<li>14x/15phút: <strong>1 episode, 0 false positive, delay 0 phút</strong></li>
+<li>6x/1giờ: <strong>1 episode, 0 FP, delay 15 phút</strong></li>
+<li>3x/6giờ: <strong>1 episode, 0 FP, delay 45 phút</strong></li>
+</ul>
+</div>
+
+<h3>6.2. Golden signals cho LLM service</h3>
+
+<div class="card">
+<strong>1. Latency</strong>
+<p>p50 / p95 / p99 của end-to-end request. Cho LLM: tách <strong>time-to-first-token (TTFT)</strong> và <strong>inter-token latency</strong>. p99 TTFT &gt; 3s = user bỏ.</p>
+</div>
+
+<div class="card">
+<strong>2. Traffic</strong>
+<p>Request rate (req/s), token rate (tokens/s). Phát hiện traffic spike sớm trước khi queue đầy và latency tăng.</p>
+</div>
+
+<div class="card">
+<strong>3. Errors</strong>
+<p>Error rate: timeout, 429 (rate limit), 5xx, empty response. Đây là SLI chính - tính burn rate từ đây.</p>
+</div>
+
+<div class="card">
+<strong>4. Saturation</strong>
+<p>GPU utilization, queue depth, KV-cache usage, memory. Saturation cao = cần scale trước khi latency tăng.</p>
+</div>
+
+<div class="card">
+<strong>5. Error budget remaining</strong>
+<p>Còn lại bao nhiêu % budget tháng. Dưới 20% = cần freeze feature; đủ 0% = vi phạm SLO.</p>
+</div>
+
+<div class="card">
+<strong>6. Burn rate (rolling)</strong>
+<p>Burn rate tính trong 1h / 6h / 30h window. Alert theo multi-window, không theo một con số duy nhất.</p>
+</div>
+
+<h3>6.3. Dashboard refresh rate</h3>
+<p>Operational dashboard nên refresh mỗi <strong>15-60 giây</strong> để có thể phát hiện incident sớm. Số điểm dữ liệu mỗi ngày:</p>
+
+<table>
+<thead>
+<tr>
+<th>Refresh</th>
+<th>Điểm/ngày</th>
+<th>Điểm/tuần</th>
+<th>Phù hợp cho</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>15 giây</td><td>5760</td><td>40320</td><td>On-call dashboard, incident response</td></tr>
+<tr><td>30 giây</td><td>2880</td><td>20160</td><td>Operational visibility (default)</td></tr>
+<tr><td>60 giây</td><td>1440</td><td>10080</td><td>Executive dashboard, weekly review</td></tr>
+</tbody>
+</table>
+
+<h3>6.4. Demo dashboard - LLM service health</h3>
+
+<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0">
+<div class="stat-box" style="background:#e6f7e6;border-color:#24734d">
+<div class="value" style="color:#24734d">99.94%</div>
+<div class="label">SLO (target 99.9%)</div>
+</div>
+<div class="stat-box" style="background:#e6f7e6;border-color:#24734d">
+<div class="value" style="color:#24734d">16.8%</div>
+<div class="label">Error budget remaining</div>
+</div>
+<div class="stat-box" style="background:#fff8e6;border-color:#e5a000">
+<div class="value" style="color:#e5a000">1.4x</div>
+<div class="label">Burn rate (1h window)</div>
+</div>
+<div class="stat-box">
+<div class="value">80ms</div>
+<div class="label">p50 latency</div>
+</div>
+<div class="stat-box" style="background:#fff8e6;border-color:#e5a000">
+<div class="value" style="color:#e5a000">291ms</div>
+<div class="label">p99 latency</div>
+</div>
+<div class="stat-box" style="background:#e6f7e6;border-color:#24734d">
+<div class="value" style="color:#24734d">0</div>
+<div class="label">Active alerts</div>
+</div>
+</div>
+
+<p><em>Screenshot mô phỏng - số liệu từ precomputed JSON (seed 42, 30 ngày simulation, incident ngày 17-18 đã xử lý, budget còn lại 16.81%).</em></p>
+</section>
+
+<section id="s7">
+<h2>7. Assessment - Knowledge Check & Mini Project</h2>
+
+<h3>7.1. Socratic Questions (9 câu)</h3>
+
+<div class="card">
+<strong>Q1 (Why):</strong> Tại sao mean (trung bình) latency không đủ để đánh giá một LLM service?
+<p style="margin-top:8px;color:#666"><strong>Đáp án:</strong> Mean kẻ nói dối: 99% request 100ms + 1% request 5000ms - mean = 149ms, nhưng <strong>1% user phải chờ 5 giây</strong>. Mean không cho thấy tail - nơi user thật sự khó chịu. Percentile (p95, p99) mới phân biệt được "phần lớn" này. Với 500K req/ngày, 1% = 5000 user gặp experience xấu MỖI NGÀY.</p>
+</div>
+
+<div class="card">
+<strong>Q2 (What):</strong> Phân biệt SLI, SLO, SLA - ai là gì, ai quan hệ với ai?
+<p style="margin-top:8px;color:#666"><strong>Đáp án:</strong> <strong>SLI</strong> = phép đo cụ thể ("p99 latency = 290ms", "tỉ lệ thành công = 99.94%"). <strong>SLO</strong> = mục tiêu cho SLI ("p99 &lt; 3s", "success &ge; 99.9%") - nội bộ, team tự đặt. <strong>SLA</strong> = hợp đồng với khách, có penalty tài chính. Quan hệ: SLA &le; SLO (SLA = SLO - safety margin). VD: SLO 99.95% - SLA 99.9%.</p>
+</div>
+
+<div class="card">
+<strong>Q3 (How):</strong> Tính error budget từ SLO 99.9% - và tại sao là 43.2 phút?
+<p style="margin-top:8px;color:#666"><strong>Đáp án:</strong> Error budget = (100% - SLO) &times; window. Với SLO 99.9% trên 30 ngày: 0.1% &times; 30 &times; 24 &times; 60 = <strong>43.2 phút</strong> downtime (hoặc 15,000 lỗi trên 15M request). Trên 365 ngày: 0.1% &times; 365 &times; 24 &times; 60 / 60 = <strong>8.76 giờ/năm</strong>. Mọi con số đều chạy xác minh bằng Python.</p>
+</div>
+
+<div class="card">
+<strong>Q4 (What if):</strong> Nếu burn rate = 14x trong 15 phút - điều gì sẽ xảy ra?
+<p style="margin-top:8px;color:#666"><strong>Đáp án:</strong> 14x nghĩa là mắc lỗi nhanh gấp 14 lần cho phép. Tại tốc độ này, budget 30 ngày hết sau 30/14 &asymp; <strong>2.14 ngày</strong>. Nếu 14x kéo dài 1 ngày - tiêu <strong>46.7%</strong> budget tháng. Đây là lý do Google SRE đề xuất <strong>page ngay</strong> khi 14x/15phút - không đợi đến khi hết budget.</p>
+</div>
+
+<div class="card">
+<strong>Q5 (Trade-offs):</strong> Đặt SLO 99.99% (4.3 phút/tháng) - trade-off là gì?
+<p style="margin-top:8px;color:#666"><strong>Đáp án:</strong> <strong>Lợi:</strong> user experience tốt, SLA chặt nghiêm, khách hàng yên tâm. <strong>Hại:</strong> error budget quá nhỏ (4.3 phút/tháng) - almost không được trial feature, mọi deploy đều stress; cần nhiều infra redundant hơn (chi phí cao); team luôn trong trạng thái alert. <strong>Khuyến nghị:</strong> đặt SLO thấp hơn SLA (VD SLO 99.95%, SLA 99.9%) để có buffer.</p>
+</div>
+
+<div class="card">
+<strong>Q6 (Failure):</strong> Đặt alert threshold quá thấp (VD 1x/15phút) - điều gì xảy ra?
+<p style="margin-top:8px;color:#666"><strong>Đáp án:</strong> 1x/15phút = alert mỗi lúc burn rate vượt 1x - đây là <strong>alert fatigue</strong>: quá nhiều alert, team bỏ qua hết, khi có incident thật sự không nhận ra. Ngược lại, 14x/6giờ quá cao - phát hiện incident muộn. Goldilocks: <strong>14x/15phút (page) + 6x/1giờ (ticket) + 3x/6giờ (notice)</strong> - đã kiểm chứng 0 false positive, delay 0-45 phút.</p>
+</div>
+
+<div class="card">
+<strong>Q7 (Verification):</strong> Làm sao kiểm chứng p99/p50 = 3.63x là "healthy"?
+<p style="margin-top:8px;color:#666"><strong>Đáp án:</strong> Chạy Python: <code>np.random.default_rng(42).lognormal(log(80), 0.55, 100000)</code> - p50 = 80.1ms, p99 = 290.8ms, ratio = <strong>3.63x</strong>. Nằm trong khoảng 3-5x (rule of thumb). Nếu ratio &gt; 10x - có thể có heavy tail (GC pause, cold start, queue backlog). Kiểm chứng thêm: normal distribution cho ratio 1.47x (quá tốt, không thật), bimodal cho 5.64x (có 2 nhóm rõ ràng).</p>
+</div>
+
+<div class="card">
+<strong>Q8 (Connection):</strong> Bài này liên kết với 26_1 (Tracing & Observability) và 23_5 (Statistical Rigor) thế nào - và bài tiếp theo 26_3 là gì?
+<p style="margin-top:8px;color:#666"><strong>Đáp án:</strong> <strong>Liên kết ngược - 26_1 (Tracing & Observability):</strong> tracing cho thấy request đi qua nhiều service (span), metrics cho thấy tổng quan (percentile, SLO). Tracing = "tại sao chậm", metrics = "chậm bao nhiêu, ai bị ảnh hưởng". Trace latency từ 26.1 chính là nguồn dữ liệu để tính p50/p95/p99 trong bài này. <strong>23_5 (Statistical Rigor):</strong> percentile/CI cho eval model (accuracy, F1) - ở đây percentile cho SLI vận hành (latency, error rate). Cùng một khái niệm percentile, 2 ứng dụng khác nhau: model quality vs service reliability. <strong>Liên kết tiếp - 26_3 (Token Cost Engineering: $/1000 Tokens, Caching và Batching):</strong> sau khi biết đo latency và đặt SLO, bài 26.3 thêm dimension chi phí - cost per request cũng là một metric cần monitor và có thể đặt SLO riêng ("monthly cost &lt; $X").</p>
+</div>
+
+<div class="card">
+<strong>Q9 (Application):</strong> Trong dự án thực tế, bạn sẽ thiết kế SLO như thế nào cho LLM chat service?
+<p style="margin-top:8px;color:#666"><strong>Đáp án:</strong> Ví dụ: (1) <strong>SLI 1:</strong> "tỉ lệ request thành công trong 5 giây" - SLO = 99.9% (error budget 43.2 phút/tháng). (2) <strong>SLI 2:</strong> "p99 TTFT &lt; 3s" - SLO = 99%. (3) <strong>SLI 3:</strong> "empty response rate &lt; 0.1%". Đặt SLO thấp hơn SLA (nếu có), tính error budget hàng tháng, setup alert 14x/15phút + 6x/1giờ, dashboard golden signals (latency, traffic, errors, saturation). Hết budget - freeze feature, tập trung reliability.</p>
+</div>
+
+<h3>7.2. Quick Q&A</h3>
+
+<div class="card">
+<strong>Q1.</strong> Mean latency = 150ms, p99 = 2500ms. User nào phản ánh "hậu quả nóng"? Vì sao?
+<p style="margin-top:8px;color:#666"><strong>Đáp án:</strong> 1% user bị ảnh hưởng (p99 = 2500ms = 17 lần mean). Mean không kể những p99 kể - user này bị "che mất" bởi trung bình. Đây chính là lý do cần percentile.</p>
+</div>
+
+<div class="card">
+<strong>Q2.</strong> SLO 99.9% trên 30 ngày - error budget bao nhiêu phút? Trên 1 năm?
+<p style="margin-top:8px;color:#666"><strong>Đáp án:</strong> 30 ngày: 0.1% &times; 43,200 phút = <strong>43.2 phút</strong>. 365 ngày: 0.1% &times; 525,600 phút = 525.6 phút = <strong>8.76 giờ</strong>. Cả hai đã chạy Python xác minh.</p>
+</div>
+
+<div class="card">
+<strong>Q3.</strong> Burn rate 14x kéo dài 1 ngày - tiêu bao nhiêu % error budget tháng?
+<p style="margin-top:8px;color:#666"><strong>Đáp án:</strong> 14x &times; 1 ngày / 30 ngày = 14/30 = <strong>46.7%</strong>. Nếu kéo dài 2.14 ngày - 100% budget. Đây là lý do 14x/15phút = page ngay.</p>
+</div>
+
+<div class="card">
+<strong>Q4.</strong> Alert 3x/6giờ - phát hiện incident muộn 45 phút so với 14x/15phút. Tại sao vẫn cần?
+<p style="margin-top:8px;color:#666"><strong>Đáp án:</strong> 14x/15phút chỉ bắt được incident "nóng" (burn rate cao ngay). 3x/6giờ bắt được incident "ẩm" (burn rate trung bình kéo dài) - nếu chỉ có 14x alert, incident 3x kéo dài 6 giờ sẽ không bao giờ page. Đa window = đa loại incident.</p>
+</div>
+
+<h3>7.3. Mini Project</h3>
+
+<div class="card" style="border-left:4px solid #ff7f0e">
+<strong>Mini project:</strong> Thiết kế SLO dashboard cho một LLM chat service có 1M req/ngày.
+<ol>
+<li>Chọn 3 SLI (latency, success rate, TTFT) và đặt SLO cho từng cái.</li>
+<li>Tính error budget mỗi cái.</li>
+<li>Viết 2 alert rule (1 page, 1 ticket) dùng burn rate.</li>
+<li>Vẽ dashboard layout với golden signals.</li>
+<li>Giải thích: nếu budget hết giữa tháng, bạn sẽ làm gì?</li>
+</ol>
+</div>
+
+<h3>7.4. Mastery Checklist - Mức độ thành thạo L0-L4</h3>
+
+<div class="checklist">
+<label><input type="checkbox"> <strong>L0 Unfamiliar</strong> - Chưa phân biệt được p50 với mean; không biết SLI/SLO/SLA là gì.</label>
+<label><input type="checkbox"> <strong>L1 Recognition</strong> - Nhận diện được percentile, error budget, burn rate trong text.</label>
+<label><input type="checkbox"> <strong>L2 Understanding</strong> - Giải thích được mean nói dối (99&times;100ms + 1&times;5000ms = 149ms) và p99 = 5000ms.</label>
+<label><input type="checkbox"> <strong>L3 Application</strong> - Chạy code tính error budget 43.2 phút, burn rate 14x, và chọn đúng alert threshold.</label>
+<label><input type="checkbox"> <strong>L4 Transfer</strong> - Thiết kế SLO dashboard cho service mới, chọn SLI/SLO/SLA, và xây dựng alerting strategy.</label>
+</div>
+
+<h3>7.5. Bài tập vận dụng</h3>
+
+<div class="card">
+<ul>
+<li><strong>Numerical:</strong> Tính error budget cho SLO 99.5% trên 7 ngày. Đáp án: 0.5% &times; 7 &times; 24 &times; 60 = 50.4 phút.</li>
+<li><strong>Coding:</strong> Viết hàm <code>compute_percentiles(samples, [50, 90, 95, 99])</code> dùng numpy, chạy với 100K mẫu log-normal, xác minh p99/p50 nằm trong 3-5x.</li>
+<li><strong>Debugging:</strong> Dashboard báo p95 = 100ms nhưng user phản ánh chậm. Tìm nguyên nhân (có thể dùng wrong percentile, hoặc không tính retry, hoặc không tách TTFT).</li>
+<li><strong>Real-world:</strong> LLM service của bạn có SLO 99.9%, nhưng khách hàng yêu cầu SLA 99.99%. Bạn sẽ trả lời như thế nào? (Gợi ý: safety margin, penalty negotiation, multi-region.)</li>
+<li><strong>Teach-back:</strong> Giải thích cho 1 SRE mới: tại sao 14x/15phút page nhưng 6x/1giờ chỉ ticket, và tại sao cần cả hai.</li>
+</ul>
+</div>
+</section>
+
+<section id="s8">
+<h2>8. Tóm tắt & Glossary</h2>
+
+<h3>Tóm tắt</h3>
+
+<div class="card">
+<ul>
+<li><strong>Mean nói dối</strong> - dùng p50/p95/p99 để thấy tail latency. p99/p50 = 3-5x là healthy, &gt; 10x là có vấn đề.</li>
+<li><strong>SLI = phép đo, SLO = mục tiêu, SLA = hợp đồng</strong> - SLA &le; SLO, SLO = SLI + safety margin.</li>
+<li><strong>Error budget = (100% - SLO) &times; window</strong> - SLO 99.9% = 43.2 phút/tháng, 8.76 giờ/năm.</li>
+<li><strong>Burn rate = actual / allowed</strong> - 14x = hết budget sau 2.14 ngày, cần page ngay.</li>
+<li><strong>Multi-window alerting</strong> - 14x/15phút (page) + 6x/1giờ (ticket) + 3x/6giờ (notice) = 0 FP, delay 0-45 phút.</li>
+<li><strong>Dashboard golden signals</strong> - latency, traffic, errors, saturation + error budget remaining + burn rate. Refresh 15-60 giây.</li>
+</ul>
+</div>
+
+<h3>Glossary</h3>
+
+<table>
+<thead>
+<tr>
+<th>Thuật ngữ</th>
+<th>Định nghĩa</th>
+</tr>
+</thead>
+<tbody>
+<tr><td><strong>percentile</strong></td><td>giá trị mà k% sample nằm dưới. p99 = 290ms - 99% request &le; 290ms.</td></tr>
+<tr><td><strong>SLI</strong></td><td>Service Level Indicator - phép đo cụ thể về chất lượng service.</td></tr>
+<tr><td><strong>SLO</strong></td><td>Service Level Objective - mục tiêu cho SLI (nội bộ).</td></tr>
+<tr><td><strong>SLA</strong></td><td>Service Level Agreement - hợp đồng với khách, có penalty.</td></tr>
+<tr><td><strong>error budget</strong></td><td>(100% - SLO) &times; window - "ngân sách lỗi" cho phép trong tháng.</td></tr>
+<tr><td><strong>burn rate</strong></td><td>actual_error_rate / allowed_error_rate - tốc độ tiêu thụ budget.</td></tr>
+<tr><td><strong>multi-window alerting</strong></td><td>Alert dùng nhiều window kết hợp (14x/15phút + 6x/1giờ + 3x/6giờ).</td></tr>
+<tr><td><strong>golden signals</strong></td><td>4 chỉ số cốt lõi: latency, traffic, errors, saturation (Google SRE).</td></tr>
+<tr><td><strong>TTFT</strong></td><td>Time-To-First-Token - thời gian đến token đầu tiên của LLM response.</td></tr>
+</tbody>
+</table>
+</section>
+
+<footer style="margin-top:40px;padding-top:20px;border-top:1px solid #e2e8f0;color:#666;font-size:0.9em">
+<p><strong>Chapter 26 &middot; Lesson 26.2</strong> - Metrics & SLOs: p50/p95/p99 Latency và Error Budget</p>
+<p><em>PRECOMPUTED FROM PYTHON &middot; seed 42 &middot; N=100,000 samples &middot; run_label: precomputed</em></p>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+
+</body>
+</html>

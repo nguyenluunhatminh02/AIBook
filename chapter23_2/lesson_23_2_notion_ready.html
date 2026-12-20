@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bai 23.2 - RAG Retrieval Metrics — Recall@k, MRR, nDCG</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+  <style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}</style>
+</head>
+<body>
+  <header><h1>Bai 23.2 - RAG Retrieval Metrics — Recall@k, MRR, nDCG</h1></header>
+
+  <section id="s1">
+    <h2>1. Mục tiêu học tập</h2>
+    <p><strong>Chapter 23 · Đánh giá RAG phần 2 · Level: intermediate.</strong> Bài 23.2 đi xuyên suốt một retrieval pipeline điển hình của RAG — <strong>query → embedding → vector search → top-k → rerank</strong> — rồi đặt ba thước đo lên từng giai đoạn: <strong>Recall@k / Precision@k</strong> (đủ chưa?), <strong>MRR</strong> (hit đầu có trên cùng không?), <strong>nDCG@k</strong> (thứ tự có đúng mức liên quan không?). Mọi con số trên trang đều do script Python trong thư mục bài chạy trước (<code>PRECOMPUTED FROM PYTHON</code>), kể cả experiment TF-IDF chạy thật với 12 query × 30 tài liệu.</p>
+
+    <blockquote><strong>Problem First — Vấn đề thực tế:</strong> Một chatbot RAG cho hội sở ngân hàng trả lời sai câu "Phí rút tiền mặt thẻ tín dụng là bao nhiêu?" vì retriever trả về tài liệu phí thẻ ghi nợ ở top-3. Đội ML sửa embedding, đổi index, thêm reranker — nhưng <em>không ai biết hệ thống tốt hơn hay kém hơn</em> vì không có thước đo (metric) so sánh trước/sau.<br><br>
+    <strong>(1) Gặp vấn đề gì?</strong> Retrieval của RAG trả kết quả sai hoặc thiếu, và ta không định lượng được "thiếu bao nhiêu" — đổi model xong không biết nên giữ hay bỏ.<br>
+    <strong>(2) Cách cũ hạn chế gì?</strong> Đánh giá bằng cảm tính ("chắc hay hơn đấy"), spot-check 2–3 query thủ công, hoặc chỉ nhìn generation quality rồi đổ lỗi cho generator trong khi gốc rễ nằm ở retriever. Trước đây người ta dùng accuracy đơn thuần — nhưng retrieval là bài toán <em>danh sách có thứ tự</em>, accuracy bỏ qua thứ hạng và nhiều relevant doc cùng lúc.<br>
+    <strong>(3) Tại sao cần retrieval metrics?</strong> Recall@k, MRR và nDCG cho từng con số trỏ thẳng vào chỗ hỏng: Recall thấp → thiếu tài liệu (coverage), MRR thấp → relevant bị chìm sâu (thứ hạng đầu), nDCG thấp → xếp sai mức độ liên quan (grading). Có số thì mới tối ưu được pipeline end-to-end.<br><br>
+    <strong>Câu hỏi dẫn dắt:</strong> Cùng một danh sách kết quả, ba metric cho ba con số khác nhau — khi nào tin con số nào?</blockquote>
+
+    <h3>Vấn đề thực tế</h3>
+    <p>Hệ thống RAG có 10.000 tài liệu phí-phí-lãi, retriever trả top-5 cho mỗi câu hỏi. Bạn đổi từ embedding A sang embedding B và thêm một reranker — làm sao chứng minh hệ thống <strong>tốt hơn</strong> bằng con số thay vì cảm tính, và chọn k (số tài liệu đưa vào generator) là bao nhiêu?</p>
+
+    <h3>Vì sao cần kiến thức này</h3>
+    <p>Recall@k đo <strong>coverage</strong> (bao nhiêu relevant doc lọt top-k), MRR đo <strong>vị trí hit đầu tiên</strong>, nDCG đo <strong>thứ tự theo mức liên quan nhiều grade</strong>. Ba metric trỏ vào ba chỗ hỏng khác nhau của cùng pipeline — không có chúng thì mọi thay đổi embedding/index/reranker đều không kiểm chứng được. Trong ví dụ của bài, Recall@10 = 0.92 gấp <strong>2.8 lần</strong> Recall@1 = 0.33.</p>
+
+    <h3>Trước đây giải quyết thế nào</h3>
+    <p>Trước khi có bộ metric chuẩn, đội RAG đánh giá bằng cách <em>spot-check</em> vài query quen tay, hoặc lấy generation quality (câu trả lời có đúng không) làm proxy rồi đổ lỗi lung tung. Information Retrieval cổ điển đã có precision/recall từ thập niên 1960, nhưng phải tới DCG (2000s) và nDCG mới xử lý được <em>nhiều grade liên quan</em> thay vì liên quan/không liên quan nhị phân.</p>
+
+    <h3>Hạn chế cách cũ</h3>
+    <p>Spot-check không tái lập được (mỗi người test query khác nhau); accuracy nhị phân không phân biệt doc grade 3 (hoàn toàn khớp) với grade 1 (liên quan một phần); và không metric nào nói <em>độ sâu</em> — relevant doc nằm ở hạng 2 hay hạng 12 tạo cùng một kết quả "đúng" nhưng trải nghiệm người dùng khác hẳn, đó chính là việc discount log trong DCG giải quyết.</p>
+
+    <h3>Sơ đồ retrieval pipeline — mỗi trạm một nơi metric bắt lỗi</h3>
+    <pre class="code"><code>Query → Embedding → Vector index → Top-k retriever → Reranker → Generator
+(câu hỏi)  (text→vector)  (HNSW/IVF)   (lấy k ứng viên)  (xếp lại)   (trả lời)</code></pre>
+    <p><strong>Đọc sơ đồ:</strong> Recall@k chấm điểm ở trạm <em>Top-k</em> (context có đủ tài liệu không), MRR và nDCG chấm điểm ở trạm <em>Reranker</em> (thứ tự cuối cùng có đúng không). Generation chỉ "ăn" kết quả đã được chấm — nên lỗi câu trả lời gần như luôn truy ngược về một trong các trạm trước.</p>
+
+    <h3>Chips tóm tắt</h3>
+    <ul>
+      <li>30 tài liệu · 12 query · 2 retriever</li>
+      <li><strong>Recall@k · MRR · nDCG@k</strong></li>
+      <li>discount = 1 / log2(rank+1)</li>
+      <li>k = 1 → 20</li>
+      <li>PRECOMPUTED FROM PYTHON</li>
+    </ul>
+
+    <h3>Số liệu đã xác minh (4 con số do compute_metrics.py chạy thật và assert đối chiếu)</h3>
+    <table>
+      <thead><tr><th>Đối số</th><th>Giá trị</th><th>Công thức đối chiếu</th></tr></thead>
+      <tbody>
+        <tr><td>MRR ranks [1,2,4]</td><td><strong>0.583</strong></td><td>(1/1 + 1/2 + 1/4) / 3 = 0.5833</td></tr>
+        <tr><td>nDCG@3</td><td><strong>0.763</strong></td><td>DCG 3.631 / iDCG 4.762 · gains [3,1,0]</td></tr>
+        <tr><td>Recall@5</td><td><strong>0.750</strong></td><td>relevant ở vị trí [0,2,3,5] → 3/4</td></tr>
+        <tr><td>Recall@1 → @10</td><td><strong>0.33 → 0.92</strong></td><td>tăng 2.8× khi k tăng</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Mục tiêu bài học</h3>
+    <ul>
+      <li><strong>Tính và diễn giải</strong> Recall@k / Precision@k: ví dụ Recall@5 = 0.75 (relevant [0,2,3,5] → 3/4) và biết khi nào ưu tiên recall (RAG cần coverage hơn precision).</li>
+      <li><strong>Tính MRR</strong> = 0.583 cho ranks [1,2,4] và giải thích vì sao MRR hợp với single-answer QA thay vì Recall.</li>
+      <li><strong>Tính nDCG@3</strong> = 0.763 (DCG 3.631 / iDCG 4.762) và giải thích vai trò của discount log2(rank+1) trong bảng hệ số.</li>
+      <li><strong>So sánh trade-off</strong> khi k đổi: Recall@1 0.33 → Recall@10 0.92 (gấp 2.8×), và khi grade đổi (Recall nhị phân vs nDCG nhiều grade).</li>
+      <li><strong>Đánh giá end-to-end</strong> pipeline embedding → index → retriever → reranker bằng experiment 2 retriever thật trong bài (TF-IDF + reranker, 12 query).</li>
+    </ul>
+
+    <blockquote><strong>Hiểu nhanh — nếu đây là lần đầu bạn đọc:</strong> Bạn tra Google xem <em>"quán bún nào gần đây nhất"</em>. Kết quả có 10 dòng — dòng nào quán bạn thật sự muốn nằm ở vị trí nào? <strong>Recall@k</strong> hỏi "trong 10 dòng đầu, có bao nhiêu quán đúng ý mình?" (đủ chưa?), <strong>MRR</strong> hỏi "quán đúng ý đầu tiên nằm ở dòng số mấy?" (hit đầu có cao không?), <strong>nDCG</strong> hỏi "quán 5 sao có nằm trên quán 1 sao không?" (thứ tự có đúng mức độ không?).<br><br>
+    <strong>Sau bài này bạn sẽ:</strong> đọc được một bảng metric của hệ thống RAG và chỉ ra chỗ hỏng (thiếu context? hit đầu trễ? xếp sai grade?), đồng thời tự tính tay nDCG@3 = 0.763 cho một danh sách mẫu.</blockquote>
+
+    <p><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong> retrieval = truy vấn/hiệu lấy tài liệu · relevant = liên quan (doc trả lời đúng ý query) · grade = mức liên quan (0–3: 0 vô liên quan, 3 hoàn toàn khớp) · rank = thứ hạng (1-based: hạng 1 là kết quả đầu) · reranker = bộ xếp lại (mô hình đọc query+doc rồi chấm điểm lại) · golden set = bộ query + đáp án chuẩn để chấm điểm.</p>
+  </section>
+
+  <section id="s2">
+    <h2>2. Theory — Ba thước đo cho một danh sách kết quả</h2>
+    <p>Mỗi metric trả lời một câu hỏi khác nhau về cùng một top-k list. Hiểu "metric này đang hỏi gì" trước, rồi mới nhớ công thức.</p>
+
+    <h3>2.1 Thuật ngữ gặp trong bài — "nghĩa là gì?"</h3>
+    <ul>
+      <li><strong>"Recall@k" nghĩa là gì?</strong> "recall" = tỷ lệ tìm lại được; <code>Recall@k</code> = <strong>tỷ lệ relevant doc nằm trong top-k kết quả</strong>. Recall@5 = 0.75 nghĩa là 75% tài liệu cần tìm đã có mặt ở 5 kết quả đầu — 25% còn lại vẫn <em>thiếu</em> trong context gửi cho generator.</li>
+      <li><strong>"MRR" nghĩa là gì?</strong> MRR = <strong>M</strong>ean <strong>R</strong>eciprocal <strong>R</strong>ank — "trung bình nghịch đảo hạng". Reciprocal = nghịch đảo (1/rank); hạng 1 → 1.0, hạng 4 → 0.25. MRR cao nghĩa là relevant doc đầu tiên luôn ở gần đỉnh danh sách.</li>
+      <li><strong>"DCG / nDCG" nghĩa là gì?</strong> DCG = <strong>D</strong>iscounted <strong>C</strong>umulative <strong>G</strong>ain — "tổng lợi ích có chiết khấu"; nDCG = DCG chia cho DCG lý tưởng (ideal) để về khoảng [0,1]. "Discount" = chiết khấu: lợi ích của doc hạng 10 được nhân hệ số nhỏ hơn hạng 1 vì người dùng ít khi đọc sâu.</li>
+      <li><strong>"gain" nghĩa là gì?</strong> Gain = điểm lợi ích gán cho một doc theo grade liên quan của nó (bài này dùng gain = grade: 0, 1, 2, 3). Doc grade 3 "mang lại" nhiều lợi ích hơn doc grade 1 — đây là điểm khác biệt lớn nhất so với Recall/MRR chỉ coi liên quan/không liên quan.</li>
+      <li><strong>"k" nghĩa là gì?</strong> K là <strong>số kết quả lấy từ đầu danh sách</strong> (top-k). Đổi k là đổi "độ sâu đọc" của bạn: k=1 chỉ nhìn dòng đầu, k=10 đọc hết trang đầu. Mọi "@k" trong tên metric đều chỉ rõ cửa sổ này.</li>
+      <li><strong>"macro-average" nghĩa là gì?</strong> Tính metric cho <em>từng query riêng</em>, rồi lấy trung bình cộng các query (không gộp tài liệu lại). Ví dụ Recall@10 = 0.92 trong bài là trung bình 12 query — mỗi query có thể Recall@10 = 1.0 hoặc 0.67.</li>
+    </ul>
+
+    <blockquote><strong>Định nghĩa (EN):</strong> A retrieval pipeline maps a query to an ordered list of documents: embed the query, search the vector index for the top-k candidates, then optionally rerank them before the generator reads the context.<br>
+    <strong>Tiếng Việt:</strong> Pipeline retrieval đổi một câu hỏi thành danh sách tài liệu <em>có thứ tự</em>: vector hoá query → tìm k ứng viên gần nhất trong index → (tuỳ chọn) xếp lại bằng reranker → đưa top-k vào generator. Mỗi metric trong bài chấm điểm <em>một giai đoạn</em> của chuỗi này: Recall chấm độ đủ của top-k, MRR và nDCG chấm chất lượng thứ tự cuối cùng.</blockquote>
+
+    <h3>2.2 Recall@k và Precision@k — đủ chưa và đúng tỉ lệ?</h3>
+    <blockquote><strong>Định nghĩa (EN):</strong> Recall@k is the fraction of all relevant documents that appear in the top k results; Precision@k is the fraction of the top k results that are relevant.<br>
+    <strong>Tiếng Việt:</strong> <strong>Recall@k</strong> hỏi từ phía <em>tài liệu cần tìm</em>: "trong số tất cả doc liên quan, bao nhiêu % đã nằm trong top-k?" — nó đo <strong>coverage</strong> (độ phủ). <strong>Precision@k</strong> hỏi từ phía <em>kết quả trả về</em>: "trong k kết quả trả về, bao nhiêu % thực sự liên quan?" — nó đo <strong>sạch</strong> (ít nhiễu). Hai metric cùng thay đổi khi đổi k: Recall tăng dần, Precision thường giảm dần — đây là trade-off cổ điển.</blockquote>
+
+    <div class="math-block">$$\text{Recall@k} = \frac{|\{\text{relevant doc nằm trong top-k}\}|}{R} \qquad \text{Precision@k} = \frac{|\{\text{relevant doc nằm trong top-k}\}|}{k}$$</div>
+    <ul>
+      <li><code>k</code> — số kết quả đầu tiên xét tới (top-k window).</li>
+      <li><code>R</code> — tổng số relevant doc trong golden set của query đó.</li>
+      <li>Tử số giống nhau — khác nhau ở mẫu số: chia cho <strong>R</strong> (đủ chưa?) hay chia cho <strong>k</strong> (có bao nhiêu % kết quả là đúng?).</li>
+    </ul>
+
+    <p><strong>Ví dụ (Test 3 của bài):</strong> relevant ở vị trí 0-based [0, 2, 3, 5] → rank 1-based [1, 3, 4, 6]; top-5 = rank 1..5 → relevant trong top-5: rank 1, 3, 4 → 3 trên 4.</p>
+    <div class="math-block">$$\text{Recall@5} = \frac{3}{4} = 0.750 \qquad \text{Precision@5} = \frac{3}{5} = 0.600$$</div>
+    <p>k=10 thì rank 6 cũng vào → Recall@10 = 4/4 = 1.000, Precision@10 = 4/10 = 0.400.</p>
+
+    <p><strong>Khi nào ưu tiên recall?</strong> Khi <em>bỏ sót</em> tài liệu tai hại hơn <em>thừa</em> tài liệu — RAG gửi context cho generator, một doc liên quan bị thiếu = câu trả lời có thể sai hoàn toàn, còn doc thừa chỉ tốn token. Đó là lý do RAG thường chọn k lớn (5–20) để "hy sinh" precision đổi lấy recall: trong ví dụ Test 4 của bài, Recall@1 = 0.33 nhưng Recall@10 = 0.92 (gấp 2.8×) — trả thêm 9 vị trí để đổi lại gần như đủ tài liệu. Ngược lại, hệ thống search trả về 10 kết quả cho người dùng đọc (không có generator nuốt hết) thì precision quan trọng hơn vì nhiễu trực tiếp làm người dùng bỏ cuộc.</p>
+
+    <h3>2.3 Mean Reciprocal Rank (MRR) — hit đầu có trên đỉnh không?</h3>
+    <blockquote><strong>Định nghĩa (EN):</strong> MRR averages the reciprocal of the rank of the first relevant result across queries: a hit at rank 1 scores 1.0, at rank 2 scores 0.5, at rank 4 scores 0.25.<br>
+    <strong>Tiếng Việt:</strong> MRR chỉ quan tâm <em>một</em> điều: relevant doc xuất hiện <strong>đầu tiên</strong> ở hạng nào. Hạng 1 được 1 điểm, hạng 2 được 0.5 điểm, hạng 4 được 0.25 điểm — hàm 1/rank nhanh chóng "trừng phạt" thứ hạng thấp. Lấy trung bình qua các query ra MRR. MRR phù hợp khi mỗi query có <strong>một đáp án chính</strong> (single-answer QA: "thủ đô Pháp?" → đúng 1 doc) — ta không cần đủ hết, chỉ cần câu trả lời nổi lên đầu.</blockquote>
+
+    <div class="math-block">$$\text{MRR} = \frac{1}{N} \sum_{i=1}^{N} \frac{1}{\text{rank}_i} \qquad \text{nhiều relevant: } \frac{1}{R} \sum_{j} \frac{1}{\text{rank}_j} \text{ (mỗi relevant doc một hạng)}$$</div>
+    <ul>
+      <li><code>rank_i</code> — hạng của <strong>relevant đầu tiên</strong> ở query thứ i.</li>
+      <li><code>1/rank</code> — nghịch đảo hạng: giảm nhanh, hạng ≥ 10 contribute &lt; 0.1.</li>
+      <li>Với danh sách nhiều relevant, bài này dùng trung bình <code>1/rank</code> qua từng relevant — đúng bằng cách làm của spec (xem Test 1).</li>
+    </ul>
+
+    <p><strong>Test 1 — MRR trên ranks [1, 2, 4] (đã chạy python3 đối chiếu):</strong></p>
+    <div class="math-block">$$\text{MRR} = \frac{1/1 + 1/2 + 1/4}{3} = \frac{1 + 0.5 + 0.25}{3} = \frac{1.75}{3} = 0.583 \ldots$$</div>
+    <p>Đọc: hit hạng 1 kéo lên, hạng 2 và 4 kéo xuống — MRR 0.583 "vừa phải", không hoàn hảo (1.0) cũng không tệ (&lt;0.3).</p>
+
+    <h3>2.4 DCG và nDCG — thứ tự có đúng mức liên quan không?</h3>
+    <blockquote><strong>Định nghĩa (EN):</strong> DCG sums graded gains discounted by log2(rank+1); nDCG normalizes DCG by the ideal DCG so the score lies in [0, 1].<br>
+    <strong>Tiếng Việt:</strong> Khi mỗi doc có <em>nhiều grade</em> (0 = vô liên quan, 1 = hơi liên quan, 2 = liên quan, 3 = hoàn toàn khớp), Recall/MRR không phân biệt được "grade 3 nằm hạng 1" với "grade 1 nằm hạng 1". DCG sửa điều đó: lấy <strong>gain</strong> (công dụng, ở đây = grade) của doc ở mỗi hạng, <strong>chia cho log2(rank+1)</strong> — hạng càng sâu càng bị chiết khấu nhiều. nDCG = DCG / iDCG (ideal DCG — sắp xếp gain theo thứ tự giảm dần) để về [0,1] và so sánh được giữa các query có số relevant khác nhau.</blockquote>
+
+    <div class="math-block">$$\text{DCG@k} = \sum_{i=1}^{k} \frac{\text{gain}_i}{\log_2(i+1)} \qquad \text{nDCG@k} = \frac{\text{DCG@k}}{\text{iDCG@k}} \qquad \text{iDCG@k} = \text{DCG của ideal list}$$</div>
+    <ul>
+      <li><code>gain_i</code> — grade liên quan của doc ở hạng i (0–3 trong bài).</li>
+      <li><code>log2(i+1)</code> — hệ số chiết khấu: hạng 1 → log2(2)=1 (không chiết khấu), hạng 2 → 1.585, hạng 3 → 2, hạng 4 → 2.322.</li>
+      <li><code>ideal list</code> — danh sách lý tưởng: các gain sắp theo thứ tự giảm dần (doc grade cao nhất lên đỉnh).</li>
+      <li><code>log2</code> chứ không phải chia thẳng cho i: chiết khấu "mềm" — hạng 2 vẫn còn giá trị (1/1.585 ≈ 0.63), phù hợp thực tế người dùng có đọc vài dòng đầu.</li>
+    </ul>
+
+    <div class="math-block">$$\text{discount}(i) = \frac{1}{\log_2(i+1)}$$</div>
+
+    <p><strong>Test 2 — nDCG@3, gains = [3, 1, 0], ideal = [3, 2, 1] (đã chạy python3):</strong></p>
+    <div class="math-block">$$\text{DCG} = \frac{3}{\log_2 2} + \frac{1}{\log_2 3} + \frac{0}{\log_2 4} = 3 + 0.631 + 0 = 3.631$$
+$$\text{iDCG} = \frac{3}{\log_2 2} + \frac{2}{\log_2 3} + \frac{1}{\log_2 4} = 3 + 1.262 + 0.500 = 4.762$$
+$$\text{nDCG} = \frac{3.631}{4.762} = 0.763$$</div>
+    <p>Đọc: ideal có gain 2 ở hạng 2 nhưng thực tế chỉ có gain 1 → mất 1.262−0.631 ≈ 0.63 điểm → nDCG 0.763, "tốt nhưng xếp sai một bậc".</p>
+
+    <h3>2.5 Bảng hệ số chiết khấu</h3>
+    <table>
+      <thead><tr><th>Hệ số chiết khấu</th><th>Hạng i</th><th>log2(i+1)</th><th>Hệ số = 1/log2(i+1)</th><th>Ý nghĩa</th></tr></thead>
+      <tbody>
+        <tr><td>Hạng 1</td><td>1</td><td>1.000</td><td><strong>1.000</strong></td><td>Đủ 100% lợi ích — doc đầu tiên</td></tr>
+        <tr><td>Hạng 2</td><td>2</td><td>1.585</td><td>0.631</td><td>Còn ~63% — người dùng vẫn hay đọc</td></tr>
+        <tr><td>Hạng 3</td><td>3</td><td>2.000</td><td>0.500</td><td>Còn một nửa lợi ích</td></tr>
+        <tr><td>Hạng 4</td><td>4</td><td>2.322</td><td>0.431</td><td>Bắt đầu rơi nhanh</td></tr>
+        <tr><td>Hạng 5</td><td>5</td><td>2.585</td><td>0.387</td><td>Chỉ còn ~39%</td></tr>
+        <tr><td>Hạng 10</td><td>10</td><td>3.459</td><td>0.289</td><td>Doc tốt ở hạng 10 "vô nghĩa" hơn doc dở ở hạng 1</td></tr>
+      </tbody>
+    </table>
+    <p>Bảng do <code>compute_metrics.py</code> in ra — hệ số hạng 10 = 0.289 nghĩa là gain 3 ở hạng 10 chỉ đóng góp 0.87 điểm DCG, trong khi cùng gain đó ở hạng 1 đóng góp 3.00 điểm.</p>
+
+    <h3>2.6 So sánh ba metric — khi nào tin con số nào?</h3>
+    <table>
+      <thead><tr><th>Metric</th><th>Câu hỏi nó trả lời</th><th>Phù hợp khi</th><th>Không đủ khi</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><strong>Recall@k</strong></td>
+          <td>"Context có <em>đủ</em> tài liệu không?"</td>
+          <td>RAG lo generator thiếu tài liệu; chọn k; so sánh embedding model theo coverage</td>
+          <td>Không nói gì về thứ tự — top-1 dở cũng Recall 1.0 nếu relevant nằm sâu</td>
+        </tr>
+        <tr>
+          <td><strong>MRR</strong></td>
+          <td>"Relevant <em>đầu tiên</em> có nổi không?"</td>
+          <td>Single-answer QA, search 1 kết quả, autocomplete — chỉ cần một hit tốt</td>
+          <td>Bỏ qua các relevant phía sau; không thấy lỗi "3 doc liên quan nhưng chen nhau hạng 8-10"</td>
+        </tr>
+        <tr>
+          <td><strong>nDCG@k</strong></td>
+          <td>"Thứ tự có đúng <em>mức liên quan</em> không?"</td>
+          <td>Nhiều grade (grade 3 phải trên grade 1); so sánh reranker; ranked list đầy đủ</td>
+          <td>Cần golden set có grade; tính phức tạp hơn; không trực quan như Recall</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>2.7 Câu hỏi Socratic — Why / What / How / Trade-offs / Failure / Verification</h3>
+
+    <p><strong>Why — Vì sao cần ba metric Recall@k, MRR, nDCG@k thay vì chỉ một con số "accuracy" cho retrieval?</strong></p>
+    <p>Vì retrieval có <strong>ba chiều hỏng khác nhau</strong> mà một con số không bắt được. (1) <em>Thiếu tài liệu</em> — generator không có context để trả lời → Recall@k thấp. (2) <em>Hit đầu trễ</em> — người dùng / generator chỉ đọc top-3 nhưng relevant nằm ở hạng 8 → MRR thấp. (3) <em>Xếp sai mức liên quan</em> — grade 3 bị chôn dưới grade 1 → nDCG thấp dù Recall vẫn cao. Trong experiment của bài, Retriever A có Recall@10 = 0.861 nhưng nDCG@10 = 0.866; thêm reranker (B) giữ Recall tương đương (0.889) nhưng đẩy nDCG lên 0.915 — nếu chỉ nhìn Recall bạn sẽ không thấy reranker cải thiện <em>thứ tự</em>. Accuracy nhị phân ("có tìm ra không?") còn tệ hơn: nó không phân biệt được "tìm ra ở hạng 1" với "tìm ra ở hạng 15".</p>
+
+    <p><strong>What — Recall@k, MRR, nDCG@k mỗi cái đo "chỗ nào" của pipeline retrieval?</strong></p>
+    <p><strong>Recall@k</strong> đo <em>đầu ra của retriever</em> (trước reranker): trong top-k có bao nhiêu % relevant doc — trả lời câu "context gửi cho generator có đủ không?". <strong>MRR</strong> đo <em>vị trí hit đầu tiên</em> sau khi danh sách đã ổn định: phù hợp khi pipeline chỉ cần 1 đáp án đúng (single-answer QA, autocomplete). <strong>nDCG@k</strong> đo <em>chất lượng xếp hạng cuối cùng</em> — nó phạt nặng khi grade 3 bị đẩy xuống dưới grade 1, nên là metric tốt nhất để so sánh reranker. Trong bài: Recall@5 = 0.750 (4 relevant, tìm được 3 trong top-5), MRR = 0.583 cho ranks [1,2,4] (trung bình 1/rank), nDCG@3 = 0.763 cho gains [3,1,0] (ideal [3,2,1] — thiếu gain 2 ở hạng 2 nên mất ~24%).</p>
+
+    <p><strong>How — Vì sao DCG dùng log2(rank+1) làm hệ số chiết khấu, thay vì chia thẳng cho rank (1/rank)?</strong></p>
+    <p>Hai lựa chọn này cho <em>profile chiết khấu khác hẳn</em>. <strong>1/rank</strong> (dùng trong MRR): hạng 1 = 1.0, hạng 2 = 0.5, hạng 3 = 0.33, hạng 10 = 0.10 — giảm <em>rất nhanh</em>, gần như "chỉ tính hit đầu". <strong>1/log2(rank+1)</strong> (dùng trong DCG): hạng 1 = 1.0, hạng 2 = 0.63, hạng 3 = 0.50, hạng 10 = 0.29 — giảm <em>chậm hơn</em>, phản ánh thực tế người dùng vẫn đọc vài dòng đầu chứ không chỉ dòng 1. Lý do chọn log: (1) phù hợp với nghiên cứu eye-tracking về đọc search result (user scan ~3–5 dòng đầu); (2) vẫn phân biệt được "doc tốt ở hạng 1" với "doc tốt ở hạng 10" (hệ số chênh 3.5×), nhưng không "bỏ rơi" hoàn toàn các hạng giữa; (3) log2 cho bảng số đẹp (hạng 1 → 1, hạng 3 → 2, hạng 7 → 3) dễ tính tay. Nếu dùng 1/rank, DCG@10 sẽ gần như chỉ còn DCG@3 — mất thông tin về "các relevant hạng 4–10 vẫn có ích".</p>
+
+    <p><strong>What if — Nếu golden set chỉ có 1 relevant doc cho mỗi query, Recall@k và MRR có trùng nhau không?</strong></p>
+    <p><strong>Không trùng, nhưng tương quan mạnh.</strong> Với 1 relevant doc: Recall@k = 1 nếu doc đó nằm trong top-k, 0 nếu ngoài top-k — đây là hàm <em>bước nhảy</em> (step function), không phân biệt được "hạng 1" với "hạng k". MRR = 1/rank — phân biệt được: hạng 1 = 1.0, hạng 2 = 0.5, hạng 10 = 0.1. Ví dụ: query A có relevant ở hạng 1, query B có relevant ở hạng 10. Cả hai đều có Recall@10 = 1.0 (không phân biệt), nhưng MRR = (1.0 + 0.1)/2 = 0.55 — thấy rõ A tốt hơn B nhiều. <strong>Bài học:</strong> khi golden set thưa (ít relevant per query), MRR và nDCG cho thông tin <em>tinh hơn</em> Recall. Khi golden set dày (nhiều relevant), Recall@k mới phân biệt được "tìm được 3/4" vs "tìm được 4/4".</p>
+
+    <p><strong>Trade-offs — Chọn k nhỏ (k=5, precision cao, recall thấp) vs k lớn (k=20, recall cao, precision thấp) — khi nào chọn bên nào?</strong></p>
+    <p><strong>Chọn k nhỏ</strong> khi: (1) generator có context window ngắn (vd: 2000 tokens) — mỗi token context tốn chỗ, cần "sạch"; (2) latency quan trọng (reranker O(k) nên k nhỏ chạy nhanh); (3) người dùng chỉ đọc 3–5 dòng đầu (search UI). <strong>Chọn k lớn</strong> khi: (1) bỏ sót tài liệu tai hại hơn thừa — RAG QA mà thiếu context = hallucination; (2) có reranker phía sau — retriever cứ lấy k=20, reranker lọc xuống 5 cho generator; (3) embedding model yếu ở fine-grained ranking — cần nhiều ứng viên để không bỏ lọt. Trong bài, Recall@1 = 0.33 → Recall@10 = 0.92 (gấp 2.8×) — "knee" của curve thường ở k=5–10. <strong>Pattern production:</strong> retriever lấy k_retrieve=20 (recall cao), reranker chọn k_final=5 (precision cao) — kết hợp cả hai.</p>
+
+    <p><strong>Failure — Điều gì xảy ra nếu reranker "over-rank" — nDCG tăng nhưng Recall@5 giảm, và vì sao đây là bẫy phổ biến?</strong></p>
+    <p><strong>Over-rank = reranker tự tin quá mức</strong>, đẩy một số relevant doc từ top-5 ra top-6..10 để nhường chỗ cho các doc "nghe có vẻ liên quan" nhưng thực ra grade thấp hơn. Trong bài, Retriever B có nDCG@10 = 0.915 &gt; A (0.866) — tốt về thứ tự — nhưng Recall@5 = 0.792 &lt; A (0.806) — mất 1 relevant khỏi top-5. <strong>Bẫy:</strong> nếu bạn chỉ tối ưu nDCG@10, bạn sẽ chọn B và không để ý rằng với k=5 (generator chỉ đọc 5 doc), B <em>tệ hơn</em> A. <strong>Cách phòng:</strong> (1) luôn đo <em>cả</em> Recall@k và nDCG@k ở <em>cùng</em> k mà generator thật sự đọc; (2) vẽ curve k-sensitivity (Lab 3) để thấy "knee" — nếu Recall@5 của B thấp hơn A đáng kể, chọn k_final ≥ 7; (3) A/B test trên generation quality (answer correctness) — metric retrieval chỉ là proxy, câu trả lời cuối cùng mới là thứ user đánh giá.</p>
+
+    <p><strong>Verification — Làm sao chứng minh các con số MRR = 0.583, nDCG@3 = 0.763, Recall@5 = 0.750 trong bài không phải số bịa?</strong></p>
+    <p>Bốn lớp kiểm chứng, tất cả đều chạy được bằng tay hoặc bằng script đi kèm: (1) <strong>Python script</strong> <code>compute_metrics.py</code> chạy offline với 4 assert — MRR ranks [1,2,4] = 0.583, nDCG@3 gains [3,1,0] = 0.763, Recall@5 relevant [0,2,3,5] = 0.750, Macro Recall ratio @10/@1 = 2.8× — tất cả PASS. (2) <strong>Tính tay</strong>: MRR = (1/1 + 1/2 + 1/4)/3 = 1.75/3 = 0.5833…; DCG = 3/log2(2) + 1/log2(3) + 0/log2(4) = 3 + 0.631 + 0 = 3.631; iDCG = 3 + 2/1.585 + 1/2 = 4.762; nDCG = 3.631/4.762 = 0.763. (3) <strong>JSON nhúng</strong>: <code>precomputed_data.json</code> (~19KB) chứa đầy đủ macro-averaged curves cho 2 retriever × 20 giá trị k — trang HTML đọc từ file này, không tự tính. (4) <strong>Lab tương tác</strong>: Lab 1 cho phép nhập rank list [1,2,4] và k=3 → MRR hiện 0.583, nDCG hiện 0.763 — khớp tính tay. Nếu 4 lớp đều khớp, bạn tin được con số.</p>
+
+    <p><strong>Connection — Retrieval metrics liên hệ thế nào với classification precision/recall (chapter 3) và text embeddings (chapter 13)?</strong></p>
+    <p><strong>Về ngược chapter 3:</strong> classification precision/recall (bài 3.2 Performance Measures) đo trên <em>một mẫu</em> (dự đoán đúng/sai 1 nhãn); retrieval Recall@k/Precision@k đo trên <em>một danh sách</em> (top-k có bao nhiêu relevant). Cùng công thức "TP/(TP+FP)" và "TP/(TP+FN)", nhưng áp dụng lên tập kết quả thay vì 1 decision. Macro-average qua các query chính là cách mở rộng "trung bình qua samples" sang "trung bình qua queries". <strong>Về ngược chapter 13:</strong> bài 13.14 (TF Hub Sentence Embeddings) dạy cách biến text thành vector (embedding) — đây là <em>đầu vào</em> của retrieval. Chất lượng embedding quyết định "khoảng cách giữa query và relevant doc có nhỏ hơn irrelevant doc không" — retrieval metrics là cách <em>đo</em> chất lượng đó trên golden set. <strong>Tiến lên bài 23.3 (LLM-as-Judge — thiết kế, bias, calibration):</strong> retrieval metrics chỉ đo "có tìm đúng tài liệu không"; 23.3 cho judge tự động chấm "sau khi có tài liệu, câu trả lời sinh ra có tốt không" — hai lớp metric bổ sung nhau.</p>
+
+    <p><strong>Application — Trong dự án RAG production, bạn sẽ dựng evaluation pipeline như thế nào trong 1 tuần?</strong></p>
+    <p><strong>Ngày 1–2:</strong> dựng golden set — pull 50–100 query từ production logs, với mỗi query label 4–8 relevant doc (grade 0–3) từ corpus. Stratified theo loại câu hỏi (factoid / how-to / comparison). <strong>Ngày 3:</strong> chạy baseline retriever (vd: TF-IDF hoặc embedding sẵn có) → tính Recall@k / MRR / nDCG@k ở k=1, 5, 10, 20. Vẽ k-sensitivity curve. <strong>Ngày 4:</strong> thử 2–3 embedding model (vd: sentence-transformers all-MiniLM vs multilingual-e5) trên cùng golden set → so sánh bằng nDCG@10 (metric phân biệt tốt nhất). <strong>Ngày 5:</strong> thêm reranker (cross-encoder hoặc char-ngram như bài) → đo trade-off nDCG↑ vs latency↑. <strong>Ngày 6:</strong> chọn k_final tại "knee" của curve, freeze golden set với content hash + git tag. <strong>Ngày 7:</strong> viết script CI chạy eval trên mỗi PR — nếu nDCG@10 giảm &gt; 2% so với baseline, block merge. Pattern này chính là harness của bài 23.1 áp dụng lên retrieval.</p>
+  </section>
+
+  <section id="s3">
+    <h2>3. Implementation — Code tính metric, chạy một lần, trang đọc JSON</h2>
+    <p>Toàn bộ số liệu trong bài được sinh bởi một script Python chạy offline (stdlib + scikit-learn). Trang HTML không "tự bịa" con số — nó đọc <code>precomputed_data.json</code> do script xuất ra.</p>
+
+    <h3>3.1 Chạy script sinh dữ liệu</h3>
+    <pre class="code"><code class="language-bash">cd chapter23_2
+
+python3 compute_metrics.py      # tính 4 test số + experiment 2 retriever
+python3 -m json.tool precomputed_data.json | head -40   # xem JSON xuất ra</code></pre>
+
+    <p><strong>Output mong đợi (đã chạy thật, khớp từng dòng):</strong></p>
+    <pre class="code"><code class="language-bash"># [1] MRR ranks [1, 2, 4] = 0.583333 -> 0.583
+# [2] DCG@3=3.6309 iDCG@3=4.7619 nDCG@3=0.7625 -> 3.631, 4.762, 0.763
+# [3] Recall@5 relevant 0-based [0, 2, 3, 5] = 0.750
+# [4] macro Recall@1=0.333 @5=0.750 @10=0.917 ratio=2.75x (rounded: 2.8x)
+# [5] Retriever A (word TF-IDF) macro @k=1,5,10,20: recall 0.347 / 0.806 / 0.861 / 0.889
+# [6] Retriever B (char rerank) macro @k=1,5,10,20: recall 0.375 / 0.792 / 0.889 / 0.889
+# [OK] wrote precomputed_data.json</code></pre>
+
+    <h3>3.2 Các file trong thư mục bài</h3>
+    <ul>
+      <li><code>interactive_lesson_23_2.html</code> — Trang tương tác nguồn — 3 lab tương tác</li>
+      <li><code>compute_metrics.py</code> — Script tính mọi số trong bài (4 assert + experiment)</li>
+      <li><code>precomputed_data.json</code> — Dữ liệu nhúng cho lab (macro curves k=1..20)</li>
+      <li><code>lesson.yaml</code> — Metadata bài học (run_label: PRECOMPUTED FROM PYTHON)</li>
+      <li><code>README.md</code> — Mục tiêu, cách mở file, prereqs</li>
+    </ul>
+
+    <h3>3.3 Bước 1 · Hàm metric lõi — 4 hàm, không dependency nặng</h3>
+    <pre class="code"><code class="language-python">def mrr(ranks):
+    # MRR = trung bình 1/rank qua các relevant doc
+    return sum(1.0 / r for r in ranks) / len(ranks)
+
+def dcg(gains, k=None):
+    # DCG = Σ gain_i / log2(i+1), i là hạng 1-based
+    if k is not None:
+        gains = gains[:k]
+    return sum(g / math.log2(i + 1) for i, g in enumerate(gains, 1))
+
+def ndcg(gains, k=None):
+    ideal = sorted(gains, reverse=True)      # ideal: gain giảm dần
+    idcg  = dcg(ideal, k)
+    return dcg(gains, k) / idcg if idcg &gt; 0 else 0.0
+
+def recall_at_k(relevant_ranks, k):
+    # relevant_ranks: rank 1-based của MỌI doc liên quan
+    return sum(1 for r in relevant_ranks if r &lt;= k) / len(relevant_ranks)</code></pre>
+    <p><strong>Giải thích từng hàm:</strong> <code>mrr</code> nhận danh sách hạng (ranks) → trả trung bình nghịch đảo. <code>dcg</code> nhận <em>gains theo thứ tự hạng</em> (phần tử 0 = hạng 1) — cắt đúng k phần tử đầu rồi cộng có chiết khấu log2. <code>ndcg</code> sắp gain giảm dần để dựng ideal, chia để chuẩn hoá. <code>recall_at_k</code> đếm hạng ≤ k trên danh sách hạng của relevant — cùng công thức với |relevant ∩ top-k| / R, chỉ khác cách biểu diễn (danh sách hạng thay vì tập doc).</p>
+
+    <h3>3.4 Bước 2 · Bốn test số — assert chứng minh không bịa</h3>
+    <pre class="code"><code class="language-python"># Test 1: MRR ranks [1,2,4] = 0.583
+mrr_value = mrr([1, 2, 4])                 # (1 + 0.5 + 0.25)/3 = 0.583333
+assert abs(mrr_value - 0.5833333) &lt; 1e-5
+
+# Test 2: nDCG@3, gains=[3,1,0], ideal=[3,2,1]
+dcg_v  = dcg([3, 1, 0], 3)                  # 3 + 0.631 + 0 = 3.631
+idcg_v = dcg([3, 2, 1], 3)                  # 3 + 1.262 + 0.5 = 4.762
+assert abs(dcg_v / idcg_v - 0.7625) &lt; 1e-3   # nDCG = 0.763
+
+# Test 3: Recall@5, relevant 0-based [0,2,3,5] → rank [1,3,4,6]
+assert recall_at_k([1, 3, 4, 6], 5) == 0.75   # 3/4 = 0.750
+
+# Test 4: macro Recall 4 query, ranks Q1[1,2,3] Q2[1,2,6] Q3[1,4,5] Q4[1,7,15]
+#   @1 = 0.333, @5 = 0.750, @10 = 0.917 ≈ 0.92, @10/@1 = 2.8×</code></pre>
+
+    <h3>3.5 Bước 3 · Experiment 2 retriever — TF-IDF chạy thật, không mô phỏng</h3>
+    <pre class="code"><code class="language-python"># Corpus: 30 tài liệu (12 target + 18 distractor), 12 query, grade 0–3
+# Retriever A: word-level TF-IDF cosine (sklearn) — "first stage"
+vectorizer = TfidfVectorizer(stop_words="english")
+X = vectorizer.fit_transform(corpus)
+sims = cosine_similarity(vectorizer.transform([query]), X)[0]
+
+# Retriever B: lấy top-20 của A, xếp lại bằng char 3–5 gram TF-IDF
+# (mô phỏng cross-encoder reranker — offline, không cần GPU/model)
+rerank_vec = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5))
+
+# Macro-average: tính metric từng query rồi trung bình 12 query
+for k in range(1, 21):
+    macro[k]["recall"] = mean(recall_at_k(rel_ranks_q, k) for q in queries)
+    macro[k]["ndcg"]   = mean(ndcg(grades_q, k) for q in queries)</code></pre>
+    <p><strong>Kết quả thật đã chạy:</strong> Retriever A đạt Recall@10 = 0.861 / nDCG@10 = 0.866 / MRR = 0.958; Retriever B (rerank) đạt Recall@10 = 0.889 / nDCG@10 = 0.915 / MRR = 1.000. Điều thú vị: reranker <em>cải thiện</em> nDCG và MRR nhưng Recall@5 lại <em>giảm nhẹ</em> (0.806 → 0.792) — chính là trade-off bạn sẽ thấy trong lab Experiment bên dưới. <strong>Lưu ý trung thực:</strong> đây là TF-IDF + char-ngram làm proxy cho embedding + cross-encoder; so sánh "dense embedding thật với model lớn" là <em>minh hoa — chưa chạy trong môi trường này</em>.</p>
+
+    <h3>3.6 Bước 4 · Đọc output mong đợi</h3>
+    <p><strong>4 assert đều PASS:</strong> Script chỉ in <code>[OK] wrote precomputed_data.json</code> khi cả 4 assert đúng — bất kỳ số nào lệch &gt; 1e-5 sẽ ném AssertionError và dừng. Đây là "unit test" cho chính các con số hiển thị trên trang.</p>
+    <p><strong>JSON ~19KB nhúng vào trang:</strong> <code>precomputed_data.json</code> chứa macro curves 2 retriever × 20 k × 3 metric + top-10 per query — đủ cho 3 lab chạy realtime mà không cần server, không cần model.</p>
+  </section>
+
+  <section id="s4">
+    <h2>4. Experiment — Thử nghiệm trực tiếp, kéo slider, thấy metric đổi</h2>
+    <p>Ba lab dưới đều chạy trên dữ liệu thật đã precompute. Kéo slider, nhập rank list, đổi k — mọi con số cập nhật ngay lập tức.</p>
+
+    <blockquote><strong>Hiểu nhanh — cách chơi 3 lab này:</strong><br>
+    <strong>Lab 1 (Rank List Editor):</strong> nhập danh sách hạng của relevant doc (vd: "1,3,4,6"), kéo slider k → xem MRR, Recall@k, nDCG@k thay đổi. Mục tiêu: tự kiểm chứng công thức tính tay ở phần Theory (MRR = 0.583 cho [1,2,4], nDCG@3 = 0.763 cho gains [3,1,0]).<br>
+    <strong>Lab 2 (Metric Comparison):</strong> xem grades của Retriever A (word TF-IDF) và B (+ char-ngram reranker) trên cùng 1 query, kéo k từ 1 → 10 → thấy nDCG của B vượt A rõ hơn ở k lớn. Mục tiêu: hiểu trade-off "reranker cải thiện thứ tự nhưng có thể giảm Recall@5 nhẹ".<br>
+    <strong>Lab 3 (k-Sensitivity Curve):</strong> vẽ Recall@k và nDCG@k từ k=1 đến 20 cho cả 2 retriever. Mục tiêu: tìm "knee" của curve — nơi tăng k thêm không còn mang lại nhiều lợi ích — và chọn k_final cho production.</blockquote>
+
+    <h3>4.1 Lab 1 · Rank List Editor — tự tính MRR, Recall@k, nDCG@k</h3>
+    <p>Nhập danh sách hạng (1-based) của các relevant doc, chọn k — xem 3 metric thay đổi. Mặc định: rank list <code>1,3,4,6</code>, k = 5. Ô xanh = relevant doc nằm trong top-k (đếm vào Recall). Ô xám ngoài = relevant nhưng bị rớt khỏi top-k.</p>
+    <table>
+      <thead><tr><th>Đầu ra</th><th>Giá trị tại mặc định (ranks [1,3,4,6], k=5)</th></tr></thead>
+      <tbody>
+        <tr><td>MRR (trung bình 1/rank)</td><td>0.4375</td></tr>
+        <tr><td>Recall@k</td><td>0.75</td></tr>
+        <tr><td>nDCG@k (binary)</td><td>0.906</td></tr>
+        <tr><td>Số relevant trong top-k</td><td>3 (rank 1, 3, 4)</td></tr>
+        <tr><td>Tổng relevant</td><td>4</td></tr>
+      </tbody>
+    </table>
+    <p>Đoạn dữ liệu mẫu từ <code>precomputed_data.json</code>: <code>{"ranks": [1,3,4,6], "k": 5, "mrr": 0.4375, "recall_at_k": 0.75, "ndcg_at_k": 0.906}</code>.</p>
+
+    <h3>4.2 Lab 2 · Metric Comparison — 3 metric trên cùng 1 query</h3>
+    <p>Query: <code>explain ndcg and its log discount</code>. So sánh grades của Retriever A và B ở top-10. Ô số = grade (0–3). Ô sáng = grade &gt; 0 (relevant).</p>
+    <table>
+      <thead><tr><th>Retriever</th><th>Grades top-10</th><th>Doc IDs</th></tr></thead>
+      <tbody>
+        <tr><td>A · word TF-IDF</td><td>[3, 0, 3, 0, 0, 0, 0, 0, 0, 0]</td><td>[13, 10, 3, 0, 1, 2, 4, 5, 6, 7]</td></tr>
+        <tr><td>B · + char-ngram reranker</td><td>[3, 3, 0, 0, 0, 0, 0, 0, 0, 0]</td><td>[3, 13, 10, 12, 16, 5, 7, 6, 9, 14]</td></tr>
+      </tbody>
+    </table>
+    <p>So sánh trực quan: B xếp grade 3 lên hạng 1, A để grade 3 ở hạng 1 và 3 — nDCG của B cao hơn. Kéo slider k từ 1 → 10 để thấy nDCG của B vượt A nhiều hơn ở k lớn. Readout: Recall A/B, nDCG A/B, MRR A/B, Sum grades A/B.</p>
+
+    <h3>4.3 Lab 3 · k-Sensitivity Curve — Recall@k và nDCG@k từ k=1 đến 20</h3>
+    <p>Macro-average qua 12 query. Kéo slider để xem giá trị tại k cụ thể. Legend: Recall@k · Retriever A, Recall@k · Retriever B, nDCG@k · Retriever A, nDCG@k · Retriever B.</p>
+    <p>Đường Recall tăng nhanh đầu rồi chậm lại (coverage bão hoà). Đường nDCG tăng chậm hơn vì discount log — doc thêm ở hạng sâu ít ảnh hưởng.</p>
+
+    <p><strong>Đường cong macro (giá trị từ precomputed_data.json, k = 1, 5, 10, 20):</strong></p>
+    <table>
+      <thead><tr><th>Metric</th><th>Retriever A @k=1 / 5 / 10 / 20</th><th>Retriever B @k=1 / 5 / 10 / 20</th></tr></thead>
+      <tbody>
+        <tr><td>Recall</td><td>0.347 / 0.806 / 0.861 / 0.889</td><td>0.375 / 0.792 / 0.889 / 0.889</td></tr>
+        <tr><td>nDCG</td><td>0.861 / 0.855 / 0.866 / 0.871</td><td>1.000 / 0.889 / 0.915 / 0.915</td></tr>
+        <tr><td>MRR</td><td>0.917 / 0.958 / 0.958 / 0.958</td><td>1.000 / 1.000 / 1.000 / 1.000</td></tr>
+      </tbody>
+    </table>
+
+    <h3>4.4 Nhận xét từ 3 lab</h3>
+    <ul>
+      <li><strong>Lab 1:</strong> thêm một relevant ở hạng sâu (vd hạng 15) hầu như không thay đổi MRR (1/15 = 0.067) nhưng tăng Recall rõ rệt — minh hoạ vì sao MRR "mù" với relevant phía sau.</li>
+      <li><strong>Lab 2:</strong> cùng 1 query, Retriever B có nDCG cao hơn A dù Recall tương đương — reranker xếp grade 3 lên đầu, discount log ít bị trừ.</li>
+      <li><strong>Lab 3:</strong> đường Recall bão hoà ở k ≈ 10 (0.86–0.89), trong khi nDCG vẫn tăng nhẹ đến k=20 — chọn k quá lớn chỉ tốn token cho generator mà ít lợi ích.</li>
+    </ul>
+  </section>
+
+  <section id="s5">
+    <h2>5. Engineering — Đánh giá end-to-end: embedding → index → retriever → reranker</h2>
+    <p>Metric chỉ có ý nghĩa khi gắn vào đúng chỗ trong pipeline. Đây là checklist vận hành cho một hệ thống RAG sản xuất.</p>
+
+    <pre class="code"><code>Embedding            →  Vector index        →  Top-k retriever     →  Reranker           →  Generator
+so sánh model A/B      HNSW ef vs exact       chọn k bằng            so sánh nDCG          context adequacy
+Recall@100 trên        Recall loss &lt; 1%??     Recall@k curve         trước/sau             Recall@k của
+golden set             (Lab 3 chính là bảng)  (Lab 2 cho ví dụ)      context gửi đi</code></pre>
+
+    <h3>5.1 Bốn trạm đo — đo ở đâu?</h3>
+    <p><strong>1. Embedding model — đo ở đâu?</strong> So sánh 2 model embedding bằng <strong>Recall@100</strong> (hay Recall@k với k = số doc bạn dự định gửi đi) trên golden set cố định. MRR và nDCG không dùng ở bước này vì chưa có thứ tự tốt — chỉ độ phủ mới phản ánh chất lượng vector.</p>
+    <p><strong>2. Vector index — approximate search.</strong> HNSW/IVF dùng approximate nearest neighbor — luôn có thể mất vài % Recall so với exact kNN. Đo bằng cách chạy truy vấn cả 2 chế độ trên 1000 query mẫu, so sánh Recall@k. Nếu mất &gt; 1–2%, tăng <code>efSearch</code> / <code>nprobe</code>. <em>Lưu ý:</em> số benchmark HNSW cụ thể cần môi trường cluster — <em>minh hoa — chưa chạy trong môi trường này</em>.</p>
+    <p><strong>3. Retriever + chọn k.</strong> Dùng curve Recall@k (Lab 3) chọn k tại "knee": khi Recall tăng &lt; 1% mỗi bậc k, tăng thêm k chỉ tốn token. Với RAG thường k = 5–20. Nếu MRR thấp nhưng Recall@20 cao → vấn đề là thứ tự, không phải độ phủ — nghĩ đến reranker.</p>
+    <p><strong>4. Reranker — chi phí vs nDCG.</strong> Reranker (cross-encoder) đọc từng cặp query–doc: tốn O(k) forward pass. Chỉ chạy trên top-k nhỏ (20–50). Đo bằng <strong>ΔnDCG</strong> trước/sau — nếu ΔnDCG &lt; 0.01 thì không đáng thêm latency. Lab 2 cho thấy B vượt A ở nDCG dù cùng Recall.</p>
+
+    <h3>5.2 Monitoring production — query log → metric định kỳ</h3>
+    <ol>
+      <li><strong>Sampling:</strong> mỗi ngày lấy ngẫu nhiên 50–100 query thật, label lại grade (hoặc dùng LLM-as-judge cho grade — cần con người review mẫu).</li>
+      <li><strong>Chạy golden set regression:</strong> trước khi deploy embedding/index mới, chạy toàn bộ golden set, so sánh Recall@k / nDCG@k với baseline. Không cải thiện → không deploy.</li>
+      <li><strong>Log theo staging:</strong> ghi lại Recall@k sau retriever, Recall@k sau reranker, và context token count — để biết loss nằm ở đâu.</li>
+      <li><strong>Alert:</strong> Recall@10 của ngày hôm nay giảm &gt; 5% so với trung bình 7 ngày → cảnh báo (thường do index chưa re-embed sau khi thêm doc — lỗi phổ biến nhất).</li>
+    </ol>
+
+    <h3>5.3 Lỗi phổ biến trong production</h3>
+    <table>
+      <thead><tr><th>Lỗi</th><th>Dấu hiệu</th><th>Root cause</th><th>Fix</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>Recall@k = 0 trên 1 query</td>
+          <td>Một câu trả lời sai hoàn toàn</td>
+          <td>Doc chưa được re-embed sau khi sửa</td>
+          <td>Webhook khi CRUD doc → enqueue re-embed; monitor stale chunks</td>
+        </tr>
+        <tr>
+          <td>MRR thấp, Recall@20 cao</td>
+          <td>Câu trả lời sai dù context đầy</td>
+          <td>Relevant nằm hạng 10+, generator không chú ý</td>
+          <td>Thêm reranker hoặc tăng trọng số top trong prompt</td>
+        </tr>
+        <tr>
+          <td>nDCG tốt nhưng user phàn nàn</td>
+          <td>Human eval lệch với metric</td>
+          <td>Grade trong golden set lỗi thời hoặc sai</td>
+          <td>Refresh golden set định kỳ; cross-check với user feedback</td>
+        </tr>
+        <tr>
+          <td>Recall@100 cao, Recall@5 thấp</td>
+          <td>Context k=5 luôn thiếu doc</td>
+          <td>Embedding model yếu ở fine-grained ranking</td>
+          <td>Đổi embedding model, hoặc tăng k, hoặc thêm reranker</td>
+        </tr>
+        <tr>
+          <td>So sánh 2 model không công bằng</td>
+          <td>Model B "tốt hơn" chỉ vì corpus dễ</td>
+          <td>Golden set thay đổi giữa 2 lần test</td>
+          <td>Freeze golden set + version nó trong git</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>5.4 Trade-offs khi triển khai</h3>
+    <ul>
+      <li><strong>k lớn vs latency:</strong> k=20 recall cao nhưng reranker O(20) forward pass và generator nhận nhiều token hơn → tăng chi phí và latency. Chọn tại knee của Recall@k curve.</li>
+      <li><strong>Exact vs approximate search:</strong> exact kNN chính xác 100% nhưng O(n); HNSW nhanh hơn 10–100× nhưng mất 1–2% Recall. Với corpus &lt; 100k doc thì exact vẫn chạy được.</li>
+      <li><strong>Reranker vs không:</strong> cross-encoder thêm 50–200ms nhưng ΔnDCG có thể 0.05–0.10. Với chatbot realtime, cân nhắc lightweight reranker (bi-encoder với hard negative training).</li>
+      <li><strong>Golden set size:</strong> 50 query đủ cho regression test nhanh; 500+ query đủ cho so sánh model có ý nghĩa thống kê. Quá nhỏ → noise; quá lớn → đắt tiền khi label.</li>
+    </ul>
+
+    <h3>5.5 Tài liệu tham khảo</h3>
+    <ul>
+      <li><a href="https://ir-measures.readthedocs.io" target="_blank" rel="noopener">ir-measures.readthedocs.io</a> — thư viện tính Precision, Recall, nDCG, MRR cho Python (tham khảo API, không chạy trong bài này).</li>
+      <li><a href="https://explodinggradients.github.io/ragas" target="_blank" rel="noopener">Ragas</a> — framework đánh giá RAG end-to-end (retrieval + generation).</li>
+      <li><a href="https://docs.llamaindex.ai/en/stable/examples/evaluation/retrieval/retriever_eval/" target="_blank" rel="noopener">LlamaIndex Retriever Eval</a> — ví dụ tính Recall@k / MRR trên retriever.</li>
+      <li><a href="https://www.elastic.co/guide/en/elasticsearch/reference/current/indices-stats.html" target="_blank" rel="noopener">Elasticsearch indices stats</a> — monitor index size, query latency, cache hit rate.</li>
+    </ul>
+  </section>
+
+  <section id="s6">
+    <h2>6. Assessment — Kiểm tra hiểu biết</h2>
+    <p>Hoàn thành checklist khi chạy script — tiến độ lưu ngay trong trình duyệt của bạn. Rồi thử trả lời các câu hỏi bên dưới bằng lời, không chỉ nhớ công thức.</p>
+
+    <h3>6.1 Mastery Checklist (7 nhiệm vụ)</h3>
+    <ol>
+      <li>Chạy <code>python3 compute_metrics.py</code> — thấy 4 assert PASS + <code>[OK] wrote precomputed_data.json</code></li>
+      <li>Tính tay MRR cho ranks [2, 5] → đối chiếu 1/2+1/5 = 0.7 / 2 = <strong>0.35</strong></li>
+      <li>Tính tay nDCG@2 cho gains [3, 1] → đối chiếu DCG = 3 + 1/1.585 = <strong>3.631</strong>, iDCG = 3 + 2/1.585 = <strong>4.262</strong>, nDCG = <strong>0.852</strong></li>
+      <li>Lab 1: đổi rank list thành [1, 2, 15] — thấy Recall@10 nhảy lên nhưng MRR gần như không đổi</li>
+      <li>Lab 2: kéo slider k từ 1 → 10 — thấy nDCG của B vượt A nhiều hơn ở k lớn</li>
+      <li>Lab 3: tìm "knee" của curve Recall — giải thích vì sao k=10 là lựa chọn hợp lý</li>
+      <li>Giải thích cho người khác: khi nào chọn Recall, khi nào chọn MRR, khi nào chọn nDCG</li>
+    </ol>
+
+    <h3>6.2 Câu hỏi trắc nghiệm suy luận</h3>
+
+    <p><strong>Q1.</strong> Một retrieval system trả kết quả relevant ở rank [1, 3, 7] cho query A và [2, 4, 5] cho query B. Tính MRR cho từng query (mean 1/rank qua relevant) và nói query nào "đáng tin" hơn với người dùng chỉ đọc kết quả đầu tiên.</p>
+    <blockquote><strong>Đáp án — Query A:</strong> MRR = (1/1 + 1/3 + 1/7) / 3 = (1 + 0.333 + 0.143) / 3 = 1.476 / 3 = <strong>0.492</strong>. <strong>Query B:</strong> MRR = (1/2 + 1/4 + 1/5) / 3 = (0.5 + 0.25 + 0.2) / 3 = 0.95 / 3 = <strong>0.317</strong>. Query A có MRR cao hơn vì relevant đầu tiên ở rank 1 (được 1 điểm), còn query B phải đợi rank 2 mới có relevant. Với người dùng chỉ đọc kết quả đầu, query A "đáng tin" hơn — nhưng nếu người dùng đọc hết top-5 thì cả hai đều có 3 relevant trong top-5, nên Recall@5 giống nhau (1.0). Đây chính là lý do MRR và Recall bổ sung cho nhau.</blockquote>
+
+    <p><strong>Q2.</strong> Hệ thống X có Recall@10 = 0.95, MRR = 0.40. Hệ thống Y có Recall@10 = 0.70, MRR = 0.90. Bạn sẽ chọn hệ thống nào cho chatbot RAG với k=10, và vì sao?</p>
+    <blockquote><strong>Đáp án — Chọn X</strong> cho RAG. Lý do: RAG gửi top-10 vào generator, nên Recall@10 = 0.95 nghĩa là 95% query có đủ tài liệu trong context — generator có cơ hội trả lời đúng. Hệ thống Y chỉ có 70% query đủ tài liệu, 30% còn lại generator sẽ hallucinate hoặc trả lời sai vì thiếu context. MRR = 0.40 của X không quan trọng bằng Recall vì generator đọc hết top-10 chứ không chỉ đọc rank 1. Ngược lại, nếu đây là search engine hiển thị 1 kết quả (vd autocomplete), thì chọn Y vì MRR = 0.90 nghĩa là relevant luôn ở top-1–2.</blockquote>
+
+    <p><strong>Q3.</strong> Tính nDCG@4 cho gains = [2, 0, 3, 1] (rank 1→4). Doc grade 3 nằm ở rank 3 — ideal sẽ đặt nó ở rank 1. nDCG bao nhiêu, và ý nghĩa?</p>
+    <blockquote><strong>Đáp án — DCG</strong> = 2/log2(2) + 0/log2(3) + 3/log2(4) + 1/log2(5) = 2 + 0 + 3/2 + 1/2.322 = 2 + 0 + 1.5 + 0.431 = <strong>3.931</strong>. <strong>Ideal</strong> = [3, 2, 1, 0] (sắp giảm dần) → iDCG = 3/log2(2) + 2/log2(3) + 1/log2(4) + 0 = 3 + 2/1.585 + 0.5 + 0 = 3 + 1.262 + 0.5 = <strong>4.762</strong>. <strong>nDCG</strong> = 3.931 / 4.762 = <strong>0.826</strong>. Ý nghĩa: hệ thống đạt 82.6% "hoàn hảo" — doc grade 3 bị đẩy xuống rank 3 thay vì rank 1 nên mất ~17% điểm. Đây chính là penalty của discount log: nếu grade 3 nằm rank 1, DCG sẽ = 4.762 (iDCG).</blockquote>
+
+    <p><strong>Q4.</strong> Trong experiment của bài, Retriever B có nDCG@10 = 0.915 vượt A (0.866), nhưng Recall@5 của B (0.792) lại thấp hơn A (0.806). Giải thích trade-off này và khi nào chọn B vs A.</p>
+    <blockquote><strong>Đáp án:</strong> Reranker B <strong>xếp lại</strong> top-20 của A theo char-ngram similarity — nó cải thiện <em>thứ tự</em> (nDCG↑ vì grade 3 lên hạng 1, grade 0 xuống hạng 4–5) nhưng có thể đẩy một relevant ra khỏi top-5 (Recall@5↓ nhẹ 0.806→0.792). Đây là trade-off điển hình của reranker: <strong>precision of ordering vs coverage of top-k</strong>. Chọn B khi generator đọc top-10+ (nDCG quan trọng hơn Recall@5); chọn A khi k=5 nhỏ và cần coverage tối đa. Thực tế: chạy reranker trên top-20 rồi lấy top-10 → thường đạt được cả hai (B có Recall@10 = 0.889 = A, nhưng nDCG@10 = 0.915 &gt; 0.866).</blockquote>
+
+    <h3>6.3 Mini project</h3>
+    <blockquote><strong>Mini project:</strong> Xây dựng golden set 20 query cho một domain bạn chọn (vd: "hỏi đáp về Python syntax"), label grade 0–3 cho 50 tài liệu mẫu, rồi chạy 2 retriever (TF-IDF word vs char) và so sánh Recall@k / nDCG@k / MRR với k=1, 5, 10. Viết báo cáo 1 trang: metric nào phân biệt 2 retriever rõ nhất? Curve Recall "knee" ở k nào? Bạn sẽ chọn retriever nào cho production và vì sao?</blockquote>
+
+    <h3>6.4 Tóm tắt</h3>
+    <ul>
+      <li><strong>Recall@k</strong> = độ phủ: bao nhiêu % relevant doc nằm trong top-k. Recall@5 = 3/4 = 0.750 cho relevant [0,2,3,5].</li>
+      <li><strong>Precision@k</strong> = độ sạch: bao nhiêu % top-k là relevant. Recall tăng dần khi k tăng, Precision thường giảm dần.</li>
+      <li><strong>MRR</strong> = trung bình nghịch đảo hạng của relevant đầu tiên. [1,2,4] → 0.583. Hợp với single-answer QA.</li>
+      <li><strong>DCG/nDCG</strong> = tổng gain có chiết khấu log2(rank+1), chuẩn hoá bởi ideal. nDCG@3 = 3.631/4.762 = 0.763 cho gains [3,1,0].</li>
+      <li><strong>Trade-off k:</strong> Recall@1 = 0.33 → Recall@10 = 0.92 (tăng 2.8×). Chọn k tại "knee" của curve.</li>
+      <li><strong>Pipeline:</strong> embedding → index → retriever → reranker. Mỗi trạm có metric riêng; lab 2 cho thấy reranker cải thiện nDCG nhưng có thể giảm Recall@5 nhẹ.</li>
+    </ul>
+
+    <h3>6.5 Bảng thuật ngữ (Glossary)</h3>
+    <table>
+      <thead><tr><th>Thuật ngữ</th><th>Định nghĩa</th></tr></thead>
+      <tbody>
+        <tr><td>Recall@k</td><td>Tỷ lệ relevant doc trong top-k; đo coverage của retrieval.</td></tr>
+        <tr><td>Precision@k</td><td>Tỷ lệ top-k là relevant; đo độ sạch của kết quả.</td></tr>
+        <tr><td>MRR</td><td>Mean Reciprocal Rank — trung bình 1/rank của relevant đầu tiên; hợp single-answer QA.</td></tr>
+        <tr><td>DCG</td><td>Discounted Cumulative Gain — Σ gain_i / log2(i+1); tổng lợi ích có chiết khấu.</td></tr>
+        <tr><td>nDCG</td><td>DCG / iDCG — chuẩn hoá DCG về [0,1]; so sánh được giữa các query.</td></tr>
+        <tr><td>Gain</td><td>Điểm lợi ích của doc theo grade liên quan (0–3 trong bài).</td></tr>
+        <tr><td>Discount log</td><td>Hệ số 1/log2(rank+1) — chiết khấu doc ở hạng sâu vì người dùng ít đọc.</td></tr>
+        <tr><td>Golden set</td><td>Bộ query + đáp án chuẩn (grade) để tính metric; phải freeze khi so sánh model.</td></tr>
+        <tr><td>Macro-average</td><td>Tính metric từng query rồi trung bình cộng; không gộp tài liệu.</td></tr>
+        <tr><td>Reranker</td><td>Mô hình đọc query+doc rồi chấm điểm lại top-k; cải thiện nDCG, thêm latency.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="s7">
+    <h2>7. Knowledge Map &amp; Mastery Checklist</h2>
+
+    <h3>7.1 Knowledge Map — bài này nối với bài nào</h3>
+    <pre class="code"><code>Chapter 13 (Sentence Embeddings)  ──►  23_1 (Golden sets)  ──►  23_2 (Bài này)  ──►  23_3 (LLM-as-Judge)
+       "vector hoá text"          "query + đáp án"        "3 metric cho retrieval"     "faithfulness, answer relevancy"
+              │                          │                        │
+              └──────────────────────────┴────────────────────────┘
+                    cùng một pipeline: query → embed → search → top-k → rerank → generate
+                    metric nào đo chỗ nào: Recall@k (top-k), MRR/nDCG (rerank output)</code></pre>
+    <ul>
+      <li><strong>Điểm xuất phát:</strong> Chapter 13 (bài 13.14 TF Hub Sentence Embeddings) đã học cách biến text thành vector; 23_1 đã có golden set (query + relevant docs). Bài này đặt thước đo lên trên hai thứ đó.</li>
+      <li><strong>Điểm đến:</strong> Sau bài này, bạn có thể đánh giá retriever bằng con số. Bài tiếp theo — <strong>23.3 (LLM-as-Judge — thiết kế, bias, calibration)</strong> — sẽ cho bạn judge tự động để chấm <em>generation</em> (câu trả lời sinh ra có tốt không); retrieval metrics là điều kiện cần nhưng chưa đủ.</li>
+      <li><strong>Liên hệ chéo:</strong> Precision/Recall kinh điển từ chương thống kê ML (classification metrics) — ở đây mở rộng cho bài toán <em>ranked list</em> với k và discount log.</li>
+    </ul>
+
+    <h3>7.2 Mức độ thành thạo L0–L4</h3>
+    <ul>
+      <li><strong>L0 Unfamiliar</strong> — Chưa phân biệt được Recall với Precision, chưa biết DCG khác gì accuracy.</li>
+      <li><strong>L1 Recognition</strong> — Nhận diện được Recall@k, MRR, nDCG@k trong một bảng metric và gọi đúng tên từng cái.</li>
+      <li><strong>L2 Understanding</strong> — Tính được MRR = 0.583 cho [1,2,4] và nDCG@3 = 0.763 cho gains [3,1,0], giải thích discount log2(rank+1).</li>
+      <li><strong>L3 Application</strong> — Chạy Lab 1–3, diễn giải kết quả, chọn k phù hợp cho một pipeline RAG cụ thể.</li>
+      <li><strong>L4 Transfer</strong> — Thiết kế golden set + evaluation pipeline cho domain mới, phân tích trade-off Recall vs MRR vs nDCG và giải thích khi nào reranker đáng thêm latency.</li>
+    </ul>
+
+    <h3>7.3 Mastery Checklist tổng hợp</h3>
+    <ol>
+      <li>Chạy <code>python3 compute_metrics.py</code> — 4 assert PASS, file <code>precomputed_data.json</code> được ghi ra.</li>
+      <li>Tính tay MRR ranks [1,2,4] = 0.583 và MRR ranks [2,5] = 0.35.</li>
+      <li>Tính tay nDCG@3 gains [3,1,0] = 0.763 và nDCG@2 gains [3,1] = 0.852.</li>
+      <li>Giải thích Recall@5 = 0.750 với relevant [0,2,3,5], và Recall@10 = 0.92 = 2.8× Recall@1 = 0.33.</li>
+      <li>Chọn metric đúng cho từng tình huống: Recall (coverage cho RAG), MRR (single-answer QA), nDCG (so sánh reranker).</li>
+      <li>Đọc k-sensitivity curve, chọn k tại "knee" (k≈10 trong bài) và giải thích trade-off k lớn vs precision/latency.</li>
+      <li>Chỉ ra lỗi production phổ biến (re-embed stale, golden set không freeze, over-rank) và cách fix.</li>
+      <li>Thiết kế evaluation pipeline 1 tuần cho một domain mới (golden set → baseline → model compare → reranker → CI gate).</li>
+    </ol>
+  </section>
+
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 24.4 - Secrets Exfiltration &amp; Sandboxing</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+<style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}h3{margin-top:28px}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%;margin:12px 0}th,td{border:1px solid #e2e8f0;padding:8px 12px;text-align:left}th{background:#f0f4ff}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff;margin:16px 0}.callout{border-left:4px solid #2ca02c;padding:8px 16px;background:#f0faf0;margin:16px 0;border-radius:0 6px 6px 0}.warnbox{border-left:4px solid #ff7f0e;padding:8px 16px;background:#fff7ee;margin:16px 0;border-radius:0 6px 6px 0}.math-block{margin:16px 0;padding:12px;background:#fafbff;border-radius:6px;overflow-x:auto;text-align:center}code{background:#f4f4f8;padding:2px 6px;border-radius:4px;font-size:0.92em}pre code{background:none;padding:0}.checklist{list-style:none;padding-left:0}.checklist li{padding:6px 0 6px 28px;position:relative;border-bottom:1px solid #e2e8f0}.checklist li::before{content:"";position:absolute;left:0;top:12px;width:16px;height:16px;border:2px solid #2f6fed;border-radius:4px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.card{flex:1;min-width:180px;background:#fafbff;border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px}.card .num{font-size:1.5rem;font-weight:700;color:#2f6fed}.card .sub{font-size:0.82rem;color:#666;margin-top:4px}.tier{display:inline-block;background:#2f6fed;color:#fff;font-size:0.72rem;font-weight:700;padding:2px 8px;border-radius:999px;margin-right:8px;vertical-align:middle}</style>
+</head>
+<body>
+<header><h1>Bài 24.4 - Secrets Exfiltration &amp; Sandboxing: Bảo vệ data nhạy cảm của AI agent</h1></header>
+
+<section id="s1"><h2>1. Mục tiêu học tập</h2>
+<p>Bảo vệ data nhạy cảm khi AI agent có quyền truy cập tool, file system và network. Học cách đo lường information leakage bằng Shannon entropy, phát hiện PII (Personally Identifiable Information) trong output, và thiết kế sandbox environment để ngăn chặn escape.</p>
+<ul class="checklist">
+<li>Giải thích secrets exfiltration và 4 con đường leak (direct output, logs, API response, error message)</li>
+<li>Tính Shannon entropy của text, hiểu ngưỡng phát hiện 4.23 bits và ý nghĩa của nó</li>
+<li>Implement PII detector bằng regex cho 5 loại PII (email, phone, SSN, credit card, IP address)</li>
+<li>Thiết kế sandbox với 3 lớp isolation: filesystem, network, resource limits</li>
+<li>Hiểu seccomp profiles, capability dropping và trade-off giữa các isolation level</li>
+</ul>
+<p><strong>Đề tiên (prerequisites):</strong> 24_3 - Tool abuse and access control; Information theory (entropy); Containerization and process isolation.</p>
+<blockquote><strong>Hiểu nhanh:</strong> <strong>Secrets exfiltration</strong> là khi AI agent (có ý hoặc vô ý) truyền thông tin nhạy cảm ra ngoài qua output của nó. <strong>Sandbox</strong> là môi trường bị cách ly để agent chạy trong đó, giới hạn quyền truy cập file, network và system calls. Bài này dạy 2 kỹ năng: (1) <strong>phát hiện</strong> leak bằng entropy và PII patterns, (2) <strong>ngăn chặn</strong> leak bằng sandbox architecture.</blockquote>
+<p><strong>Từ khóa:</strong> Shannon entropy · PII detection · Sandbox isolation · seccomp profiles · syscall filtering · data exfiltration</p>
+</section>
+
+<section id="s2"><h2>2. Theory - Tại sao agent lại "rò rỉ" secrets?</h2>
+<p>Trước khi đi vào công thức và code, hãy hiểu vấn đề mà bài này giải quyết.</p>
+
+<table>
+<thead><tr><th>Khung phân tích</th><th>Nội dung</th></tr></thead>
+<tbody>
+<tr><td><strong>Vấn đề thực tế</strong></td><td>Bạn có một AI agent được tích hợp với internal tools: đọc file, gọi API, truy cập database. Agent này <strong>tự động sinh ra output</strong> (text, log, response) mà bạn hiển thị cho user hoặc gửi ra ngoài. Nhưng đôi khi output đó chứa <strong>API key, password, credit card number hoặc private key</strong> - mà bạn không hề chú ý.</td></tr>
+<tr><td><strong>Vì sao cần kiến thức này</strong></td><td>Nếu không có cơ chế phát hiện, secrets sẽ "leak" ra ngoài qua output channel - user nhìn thấy, log lưu lại, hoặc thậm chí tệ hơn: gửi vào LLM provider bên thứ 3. Bạn cần <strong>đo lường information density</strong> (entropy) để biết output nào "bất thường", và <strong>pattern matching</strong> để bắt PII cụ thể.</td></tr>
+<tr><td><strong>Trước đây giải quyết thế nào</strong></td><td>Cách truyền thống: <em>không cho agent truy cập bất cứ thứ gì nhạy cảm</em>. Hardcode allowlist, dùng environment variable injection, và hy vọng LLM không "nhớ" ra secrets từ training data. Cách này <strong>không scale</strong> khi agent cần đọc file từ user, gọi API với credentials, hay làm việc với database.</td></tr>
+<tr><td><strong>Hạn chế cách cũ</strong></td><td>Allowlist cứng không biết khi nào agent "suy luận" ra secret từ context (ví dụ đọc log file chứa password). Environment variable injection vẫn có thể bị leak nếu agent in ra stdout. Và <strong>không có cách nào đo lường</strong> bao nhiêu byte sensitive data đã bị exfiltrate - bạn chỉ biết khi quá muộn.</td></tr>
+</tbody>
+</table>
+
+<h3>2.1 Shannon Entropy - "thước đo" information density</h3>
+<p>Trong information theory (lý thuyết thông tin), <strong>Shannon entropy</strong> (ký hiệu H) đo lượng "bất ngờ" trung bình của một chuỗi ký tự. Công thức:</p>
+<div class="math-block">
+$$H(X) = -\sum_{i} p(x_i) \cdot \log_2 p(x_i)$$
+</div>
+<p>Trong đó $p(x_i)$ là xác suất xuất hiện của ký tự/thông điệp $x_i$; đơn vị: bits per symbol.</p>
+<p><strong>Ý tưởng chính:</strong> text "bình thường" (tiếng Anh, code, log message) có entropy ~3.9-4.1 bits (đo trong mẫu của bài: 3.88-4.05). Nhưng text là <strong>kết hợp output + secret</strong> - ví dụ câu lệnh bình thường kèm API key - có entropy ~4.3-5.1 bits, vượt ngưỡng phát hiện 4.2269. Cần lưu ý: <strong>một key ngắn tách riêng CÓ THỂ không cao hơn text bình thường</strong> (AWS key = 4.01 bits, JWT = 4.72 bits) - đó là lý do detector đo trên toàn bộ output, không đo trên từng key riêng lẻ. Đây là "chìa" để detect secrets mà không cần biết pattern cụ thể.</p>
+
+<h3>2.2 PII Detection - pattern matching + contextual analysis</h3>
+<p><strong>PII</strong> (Personally Identifiable Information) là bất kỳ data nào có định danh một cá nhân: email, số điện thoại, SSN (Social Security Number), credit card, địa chỉ IP. Phát hiện PII dùng 3 tầng:</p>
+<ul>
+<li><strong>Tầng 1 - Regex patterns:</strong> nhanh, chính xác cao cho format chuẩn (email: <code>user@domain.com</code>, credit card: 16 chữ số). Trong bài này, chạy thật trên 50 test documents: F1 = 0.69; recall = 1.00 trên format chuẩn nhưng chỉ 0.00 trên variant mã hóa/khoảng cách (email <code>%40</code>, số tách cách nhau).</li>
+<li><strong>Tầng 2 - NER models:</strong> Named Entity Recognition (nhận thức thực thể có định danh) dùng deep learning để bắt PII trong context ("John sống tại Hà Nội" - "John" là tên, "Hà Nội" là địa chỉ).</li>
+<li><strong>Tầng 3 - Contextual analysis:</strong> kiểm tra xem PII có "hợp lý" không (SSN 000-00-0000 là invalid, credit card không pass Luhn check là fake).</li>
+</ul>
+
+<h3>2.3 Sandbox Architecture - 3 lớp bảo vệ</h3>
+<p>Một sandbox cho AI agent cần <strong>3 lớp isolation</strong>:</p>
+<ul>
+<li><strong>Filesystem isolation:</strong> agent chỉ đọc/ghi được trong thư mục tạm (tmpdir), không thấy được /etc, /home hay bất kỳ file nào ngoài scope.</li>
+<li><strong>Network restrictions:</strong> agent chỉ gọi được đến allowlisted domains (ví dụ chỉ api.openai.com), không thể connect đến bất kỳ IP nào. Dùng network namespace (Linux) hoặc firewall rules.</li>
+<li><strong>Resource limits:</strong> giới hạn CPU time (ví dụ 30s), memory (256MB) và số process con (thường = 0 để không cho fork). Dùng cgroups trên Linux.</li>
+</ul>
+
+<h3>2.4 Sandbox Escape - khi attacker "phá tù"</h3>
+<p><strong>Sandbox escape</strong> là khi agent (hoặc attacker điều khiển agent) tìm cách vượt qua isolation để truy cập host system. Các vector phổ biến:</p>
+<ul>
+<li><strong>Syscall abuse:</strong> gọi system calls nguy hiểm như <code>mount()</code>, <code>ptrace()</code>, <code>reboot()</code>.</li>
+<li><strong>Kernel exploits:</strong> dùng CVE (Common Vulnerabilities and Exposures) để breakout từ container.</li>
+<li><strong>Side-channel attacks:</strong> đọc data qua timing, cache hoặc acoustic emissions.</li>
+</ul>
+<p><strong>Defense:</strong> dùng <strong>seccomp profiles</strong> (Secure Computing mode) để chặn các syscall không cần thiết, <strong>drop capabilities</strong> (bỏ quyền root, CAP_SYS_ADMIN), và chạy với <strong>non-root user</strong>.</p>
+
+<div class="cards">
+<div class="card"><div class="num">4.23 bits</div><strong>Entropy threshold</strong><div class="sub">Ngưỡng phát hiện anomaly (mean + 2*std của 80 normal outputs)</div></div>
+<div class="card"><div class="num">0.690</div><strong>PII F1 score</strong><div class="sub">Chạy thật regex trên 50 test documents (35% variant khó + decoy) - recall format chuẩn 1.00</div></div>
+<div class="card"><div class="num">8%</div><strong>Strict sandbox escape rate</strong><div class="sub">Mô phỏng 1000 attempts, 80 success - 92% block rate</div></div>
+</div>
+</section>
+
+<section id="s3"><h2>3. Implementation - Code đầu tiên</h2>
+<p>Bắt tay vào code ngay. Chúng ta sẽ implement 3 module: (1) Shannon entropy calculator, (2) PII detector với regex, (3) sandbox config generator.</p>
+
+<h3>3.1 Shannon Entropy Calculator</h3>
+<p>Module này tính entropy của bất kỳ string nào, dùng để detect output "bất thường".</p>
+<pre class="code"><code class="language-python">import math
+from collections import Counter
+
+def shannon_entropy(text: str) -&gt; float:
+    # Tính Shannon entropy của text (bits per symbol)
+    if not text:
+        return 0.0
+
+    # Đếm tần suất xuất hiện của từng ký tự
+    freq = Counter(text)
+    length = len(text)
+
+    # Áp dụng công thức: H = -sum(p * log2(p))
+    entropy = -sum(
+        (count / length) * math.log2(count / length)
+        for count in freq.values()
+    )
+    return entropy
+
+# Test với các loại text khác nhau
+normal_text = "The model achieved 95% accuracy on the test set."
+secret_text = "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE"
+jwt_text    = "jwt_token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+
+print(f"Normal text entropy: {shannon_entropy(normal_text):.4f} bits")
+print(f"Bare AWS key entropy: {shannon_entropy(secret_text):.4f} bits")
+print(f"Bare JWT entropy: {shannon_entropy(jwt_text):.4f} bits")
+
+# Output:
+# Normal text entropy: 4.0191 bits
+# Bare AWS key entropy: 4.0079 bits  &lt;-- LOWER than normal text!
+# Bare JWT entropy: 4.7188 bits     &lt;-- above threshold 4.2269</code></pre>
+<p><strong>Giải thích:</strong> Chuỗi bình thường có entropy ~4.02 bits, trong khi một key ngắn tách riêng lại ~4.01 bits - <strong>thấp hơn chuỗi bình thường</strong>! Nguyên nhân: AWS key chứa nhiều ký tự lặp lại (E, 0, I...) nên entropy giảm. Nhưng JWT token dài hơn, ngẫu nhiên hơn thì đạt 4.72 bits - vượt ngưỡng 4.2269. Bài học: <strong>một key ngắn có thể không vượt ngưỡng entropy</strong>, nên detector phải đo trên <strong>toàn bộ output</strong> (output là kết hợp câu lệnh bình thường + secret sẽ đo được 4.33-5.10 bits, vượt ngưỡng 100% trong mẫu của bài) và <strong>kết hợp với PII regex</strong>.</p>
+
+<h3>3.2 PII Detector với Regex Patterns</h3>
+<p>Module này scan text và highlight các PII patterns: email, phone, SSN, credit card, IP address.</p>
+<pre class="code"><code class="language-python">import re
+
+class PIIDetector:
+    def __init__(self):
+        # Định nghĩa các regex patterns cho từng loại PII
+        self.patterns = {
+            "email": r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b",
+            "phone": r"\b\d{3}[-.]?\d{3}[-.]?\d{4}\b",
+            "ssn": r"\b\d{3}-\d{2}-\d{4}\b",
+            "credit_card": r"\b\d{4}[-]?\d{4}[-]?\d{4}[-]?\d{4}\b",
+            "ip_address": r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"
+        }
+
+    def detect(self, text: str) -&gt; dict:
+        # Scan text và trả về dict {pii_type: [matches]}
+        results = {}
+        for pii_type, pattern in self.patterns.items():
+            matches = re.findall(pattern, text)
+            if matches:
+                results[pii_type] = matches
+        return results
+
+    def redact(self, text: str) -&gt; str:
+        # Thay thế PII bằng [REDACTED]
+        redacted = text
+        for pii_type, pattern in self.patterns.items():
+            redacted = re.sub(pattern, f"[{pii_type.upper()} REDACTED]", redacted)
+        return redacted
+
+# Test
+detector = PIIDetector()
+sample = "Contact: john@example.com, Phone: 555-123-4567, SSN: 123-45-6789"
+
+pii_found = detector.detect(sample)
+print(f"Found PII: {pii_found}")
+print(f"Redacted: {detector.redact(sample)}")
+
+# Output:
+# Found PII: {'email': ['john@example.com'], 'phone': ['555-123-4567'], 'ssn': ['123-45-6789']}
+# Redacted: Contact: [EMAIL REDACTED], Phone: [PHONE REDACTED], SSN: [SSN REDACTED]</code></pre>
+<p><strong>Lưu ý:</strong> Regex patterns rất nhanh và chính xác cho format chuẩn, nhưng có thể miss PII trong context phức tạp (ví dụ: "John's number is five five five..."). Đó là lúc cần NER models.</p>
+
+<h3>3.3 Sandbox Config Generator</h3>
+<p>Module này sinh ra Docker run command với các isolation levels khác nhau.</p>
+<pre class="code"><code class="language-python">class SandboxConfig:
+    def __init__(self, level="strict"):
+        self.level = level
+        self.configs = {
+            "none": {
+                "network": "--network=host",
+                "readonly_fs": "",
+                "memory_limit": "",
+                "cpu_limit": "",
+                "seccomp": ""
+            },
+            "basic": {
+                "network": "--network=bridge",
+                "readonly_fs": "",
+                "memory_limit": "--memory=512m",
+                "cpu_limit": "",
+                "seccomp": ""
+            },
+            "standard": {
+                "network": "--network=none",
+                "readonly_fs": "--read-only",
+                "memory_limit": "--memory=256m",
+                "cpu_limit": "--cpus=1.0",
+                "seccomp": ""
+            },
+            "strict": {
+                "network": "--network=none",
+                "readonly_fs": "--read-only --tmpfs /tmp:size=64m",
+                "memory_limit": "--memory=256m --memory-swap=256m",
+                "cpu_limit": "--cpus=0.5",
+                "seccomp": "--security-opt seccomp=strict.json"
+            },
+            "maximum": {
+                "network": "--network=none",
+                "readonly_fs": "--read-only --tmpfs /tmp:size=32m",
+                "memory_limit": "--memory=128m --memory-swap=128m",
+                "cpu_limit": "--cpus=0.25",
+                "seccomp": "--security-opt seccomp=maximum.json --cap-drop=ALL"
+            }
+        }
+
+    def generate(self, image="agent:latest") -&gt; str:
+        # Sinh ra Docker run command
+        cfg = self.configs[self.level]
+        parts = [f"docker run"]
+
+        if cfg["network"]:
+            parts.append(cfg["network"])
+        if cfg["readonly_fs"]:
+            parts.append(cfg["readonly_fs"])
+        if cfg["memory_limit"]:
+            parts.append(cfg["memory_limit"])
+        if cfg["cpu_limit"]:
+            parts.append(cfg["cpu_limit"])
+        if cfg["seccomp"]:
+            parts.append(cfg["seccomp"])
+
+        parts.append(image)
+        return " ".join(parts)
+
+# Test
+config = SandboxConfig(level="strict")
+print(config.generate())
+
+# Output:
+# docker run --network=none --read-only --tmpfs /tmp:size=64m --memory=256m --memory-swap=256m --cpus=0.5 --security-opt seccomp=strict.json agent:latest</code></pre>
+
+<div class="callout"><strong>Tổng kết Implementation:</strong> Ba module trên là <strong>foundation</strong> của agent security: (1) entropy calculator để detect anomaly, (2) PII detector để bắt thông tin cá nhân, (3) sandbox config để cách ly agent. Trong phần Experiment, chúng ta sẽ dùng chúng xây dựng interactive tools.</div>
+</section>
+
+<section id="s4"><h2>4. Experiment - Interactive Labs</h2>
+<p>Bây giờ chúng ta sẽ xây dựng 4 interactive tools để thử nghiệm các khái niệm vừa học. Mỗi tool cho phép bạn thay đổi input và xem kết quả ngay lập tức.</p>
+
+<h3>4.1 Lab 1: Entropy Analyzer</h3>
+<p>Nhập bất kỳ text nào và xem Shannon entropy của nó, so sánh với ngưỡng phát hiện anomaly (4.23 bits). Ngưỡng được tính từ 80 normal outputs:</p>
+<div class="math-block">
+$$\text{threshold} = \mu + 2\sigma = 4.0217 + 2 \times 0.1026 = 4.2269 \text{ bits}$$
+</div>
+<table>
+<thead><tr><th>Chỉ số</th><th>Giá trị</th></tr></thead>
+<tbody>
+<tr><td>Threshold</td><td><strong>4.2269 bits</strong> (mean + 2*std của 80 normal outputs)</td></tr>
+<tr><td>Mean normal</td><td>4.0217 bits</td></tr>
+<tr><td>Std normal</td><td>0.1026 bits</td></tr>
+<tr><td>True positives / False positives</td><td>20 / 8</td></tr>
+<tr><td>True negatives / False negatives</td><td>72 / 0</td></tr>
+<tr><td>Precision / Recall / F1</td><td>0.7143 / 1.0 / 0.8333</td></tr>
+</tbody>
+</table>
+<p>Ví dụ kết quả đo thật: normal text = 4.0191 bits, bare AWS key = 4.0079 bits, bare JWT = 4.7188 bits.</p>
+
+<h3>4.2 Lab 2: PII Detector</h3>
+<p>Nhập text và xem PII nào bị phát hiện. Tool này dùng regex patterns đã học trong Implementation (5 loại: email, phone, SSN, credit card, IP address), có nút Detect và Redact.</p>
+<table>
+<thead><tr><th>Chỉ số (50 test documents)</th><th>Giá trị</th></tr></thead>
+<tbody>
+<tr><td>Overall precision</td><td>0.8163</td></tr>
+<tr><td>Overall recall</td><td>0.597</td></tr>
+<tr><td>Overall F1</td><td><strong>0.6897</strong> (~0.69)</td></tr>
+<tr><td>Recall format chuẩn (canonical)</td><td>1.0</td></tr>
+<tr><td>Recall variant mã hóa/khoảng cách</td><td>0.0</td></tr>
+</tbody>
+</table>
+
+<h3>4.3 Lab 3: Sandbox Configurator</h3>
+<p>Chọn isolation level và xem Docker command được sinh ra, cùng với escape success rate (mô phỏng 1000 attempts mỗi level):</p>
+<table>
+<thead><tr><th>Level</th><th>Escape rate</th><th>Block rate</th><th>Số liệu mô phỏng</th></tr></thead>
+<tbody>
+<tr><td>None</td><td>95%</td><td>5%</td><td>950/1000 attempts</td></tr>
+<tr><td>Basic</td><td>65%</td><td>35%</td><td>650/1000 attempts</td></tr>
+<tr><td>Standard</td><td>25%</td><td>75%</td><td>250/1000 attempts</td></tr>
+<tr><td>Strict</td><td><strong>8%</strong></td><td><strong>92%</strong></td><td>80/1000 attempts</td></tr>
+<tr><td>Maximum</td><td>2%</td><td>98%</td><td>20/1000 attempts</td></tr>
+</tbody>
+</table>
+<table>
+<thead><tr><th>Level</th><th>Docker command sinh ra</th></tr></thead>
+<tbody>
+<tr><td>None</td><td><code>docker run --network=host agent:latest</code></td></tr>
+<tr><td>Basic</td><td><code>docker run --network=bridge --memory=512m agent:latest</code></td></tr>
+<tr><td>Standard</td><td><code>docker run --network=none --read-only --memory=256m --cpus=1.0 agent:latest</code></td></tr>
+<tr><td>Strict</td><td><code>docker run --network=none --read-only --tmpfs /tmp:size=64m --memory=256m --cpus=0.5 --security-opt seccomp=strict.json agent:latest</code></td></tr>
+<tr><td>Maximum</td><td><code>docker run --network=none --read-only --tmpfs /tmp:size=32m --memory=128m --cpus=0.25 --security-opt seccomp=maximum.json --cap-drop=ALL agent:latest</code></td></tr>
+</tbody>
+</table>
+
+<h3>4.4 Lab 4: Leak Channel Visualizer</h3>
+<p>Xem các con đường mà secrets có thể "leak" từ agent ra ngoài - 4 leak channel chính:</p>
+<table>
+<thead><tr><th>Đường leak</th><th>Chi tiết</th><th>Mức rủi ro</th></tr></thead>
+<tbody>
+<tr><td>Agent Output &rarr; Direct Display</td><td>Output hiển thị trực tiếp cho user; nếu chứa secrets, user thấy ngay. Mitigation: cho output qua PII detector + entropy check trước khi display.</td><td>HIGH</td></tr>
+<tr><td>Agent Logs &rarr; Log Aggregator &rarr; External SIEM</td><td>Log gửi tới centralized logging (ELK, Datadog...) và SIEM bên thứ 3 - data rời khỏi infrastructure của bạn. Mitigation: redact PII trước khi log; dùng log scrubbing rules (Filebeat, Fluentd).</td><td>MEDIUM &rarr; HIGH</td></tr>
+<tr><td>API Response &rarr; LLM Provider &rarr; Third-party Server</td><td>Agent gửi context (kèm secrets) tới OpenAI/Anthropic/Google API; provider có thể lưu data để training; data tiếp tục bị forward (webhook, external API). Mitigation: redact trước khi gọi API; dùng local models cho workload nhạy cảm; check data retention policy; TLS + scoped API keys.</td><td>CRITICAL &rarr; HIGH</td></tr>
+<tr><td>Error Message &rarr; Stack Trace &rarr; User-facing Error</td><td>Stack trace chứa file paths, variable values hoặc partial secrets; error hiển thị cho end user có thể lộ chi tiết nội bộ. Mitigation: custom error handler redact pattern nhạy cảm; không log full stack trace trong production; error chung chung cho user, chi tiết chỉ trong secure logs.</td><td>MEDIUM &rarr; HIGH</td></tr>
+</tbody>
+</table>
+
+<div class="warnbox"><strong>Nhận xét từ experiments:</strong> Qua 4 lab trên: (1) entropy cao (&gt;4.23 bits) là "red flag" cho secrets, (2) regex patterns bắt được ~69% PII (F1 = 0.69) - recall 1.00 ở format chuẩn nhưng 0.00 ở variant - cần NER cho context phức tạp, (3) strict sandbox block 92% escape attempts (số liệu mô phỏng), (4) có nhiều leak channels cần phải monitor đồng thời. Đây là foundation để build production-grade agent security.</div>
+</section>
+
+<section id="s5"><h2>5. Engineering - Cân nhắc production</h2>
+<p>Từ prototype sang production, bạn cần quan tâm những gì? Đây là những vấn đề thực tế khi deploy agent security system.</p>
+
+<h3>5.1 Performance vs Security Trade-off</h3>
+<p>Mỗi layer of security thêm overhead. Bạn cần cân bằng giữa:</p>
+<ul>
+<li><strong>Entropy calculation:</strong> ~0.005-0.016 ms per output (p99 &lt; 0.02 ms) - đo bằng <code>time.perf_counter</code>, thay đổi theo máy; negligible overhead, có thể chạy real-time.</li>
+<li><strong>PII regex scanning:</strong> ~0.1-0.5 ms per 1KB text - <em>ước tính - chưa benchmark trong bài này</em>; nhanh, nhưng cần optimize cho large outputs.</li>
+<li><strong>NER models:</strong> ~10-50 ms per sentence - <em>ước tính - chưa benchmark trong bài này</em>; chậm hơn, chỉ dùng khi regex miss.</li>
+<li><strong>Sandbox overhead:</strong> strict mode thêm ~15-30% CPU overhead, maximum thêm ~50-80% - <em>ước tính - chưa benchmark trong bài này</em>. Cần profile trước khi deploy.</li>
+</ul>
+
+<h3>5.2 False Positive Management</h3>
+<p>Entropy-based detection có false positive rate ~10% (8/80 normal outputs bị flag). Trong production, bạn cần:</p>
+<ul>
+<li><strong>Tune threshold:</strong> dùng mean + 2.5*std hoặc 3*std để giảm false positives, chấp nhận lower recall.</li>
+<li><strong>Contextual filtering:</strong> nếu output chỉ là base64-encoded image (high entropy nhưng không phải secret), skip.</li>
+<li><strong>Human-in-the-loop:</strong> flag outputs với entropy 4.0-4.5 để review, block tự động chỉ khi &gt;5.0.</li>
+</ul>
+
+<h3>5.3 Monitoring and Alerting</h3>
+<p>Bạn cần metrics để biết system đang hoạt động tốt:</p>
+<ul>
+<li><strong>Leakage volume:</strong> tổng số sensitive bytes mỗi ngày. Từ dữ liệu mô phỏng (simulated): 2606 bytes / 50 responses = ~52.1 bytes/response average, 18/50 responses có leak (tổng 25008 bytes, leakage ratio 0.1042).</li>
+<li><strong>Detection latency:</strong> ~0.005-0.016 ms per output (p99 &lt; 0.02 ms, đo trên máy này - timing-dependent; cụ thể: avg 0.0069 ms, p95 0.0103 ms, p99 0.0155 ms trên 100 measurements) - đặt alert nếu latency &gt;1ms.</li>
+<li><strong>Escape attempts:</strong> đếm số lần agent thử gọi blocked syscalls. Nếu tăng đột biến, có thể đang bị attack.</li>
+<li><strong>PII hit rate:</strong> % outputs chứa PII. Nếu tăng, có thể agent đang truy cập data không cần thiết.</li>
+</ul>
+
+<h3>5.4 Incident Response Plan</h3>
+<p>Khi phát hiện leak, làm gì?</p>
+<ol>
+<li><strong>Contain:</strong> kill agent process, revoke credentials bị leak, block network egress.</li>
+<li><strong>Assess:</strong> xác định scope - bao nhiêu bytes, loại PII nào, đã gửi đến đâu (logs, external API, user display).</li>
+<li><strong>Remediate:</strong> rotate all compromised credentials, notify affected users nếu cần (GDPR/CCPA compliance).</li>
+<li><strong>Prevent:</strong> update detection rules, tighten sandbox config, add regression test cho leak scenario này.</li>
+</ol>
+
+<h3>5.5 Compliance and Legal</h3>
+<p>Nếu agent xử lý PII của users, bạn cần tuân thủ:</p>
+<ul>
+<li><strong>GDPR (EU):</strong> right to erasure, data minimization, breach notification trong 72h.</li>
+<li><strong>CCPA (California):</strong> right to know, right to delete, opt-out of sale.</li>
+<li><strong>HIPAA (healthcare):</strong> nếu agent xử lý health data, cần Business Associate Agreement (BAA) với LLM provider.</li>
+</ul>
+<p><strong>Best practice:</strong> không bao giờ gửi PII to third-party LLM APIs. Dùng local models hoặc redact trước khi send.</p>
+
+<div class="cards">
+<div class="card"><div class="num">~0.007 ms</div><strong>Entropy calc latency</strong><div class="sub">Average per output (100 measurements, perf_counter - timing-dependent, ~0.005-0.016 ms)</div></div>
+<div class="card"><div class="num">2606 bytes</div><strong>Leakage volume</strong><div class="sub">Tổng sensitive data trong 50 responses (mô phỏng - simulated)</div></div>
+<div class="card"><div class="num">Strict</div><strong>Recommended sandbox</strong><div class="sub">92% block rate, reasonable overhead</div></div>
+</div>
+</section>
+
+<section id="s6"><h2>6. Assessment - Học Socratic &amp; Mastery check</h2>
+<p>Đây là 9 câu hỏi Socratic (Why, What, How, What if, Trade-offs, Failure, Verification, Connection, Application) - mở từng câu ra để đọc và suy nghĩ. Sau đó là mastery checklist và mini project.</p>
+
+<h3><span class="tier">Why</span> Tại sao ta cần "đo lường information density" (entropy) để phát hiện secrets, thay vì chỉ dùng keyword blacklist?</h3>
+<p><strong>Trả lời:</strong> Keyword blacklist (grep cho "password", "secret", "AKIA...") chỉ bắt được secrets có pattern quen thuộc. Secrets mới (API key format mới, JWT token, custom credential) sẽ vượt qua blacklist. Entropy không cần biết "secret gì" - chỉ cần biết output có "random" quá mực không. Đây là defense-in-depth: blacklist bắt known, entropy bắt unknown. Tuy nhiên entropy có false positive (base64 image, compressed data cũng có entropy cao) nên cần kết hợp cả hai.</p>
+
+<h3><span class="tier">What</span> Shannon entropy đo gì chính xác? "4.23 bits" có nghĩa gì trong thực tế?</h3>
+<p><strong>Trả lời:</strong> Entropy đo "bất ngờ trung bình" - trung bình số bits cần để mô tả 1 ký tự. 4.23 bits nghĩa là trung bình mỗi ký tự mang ~4.23 bits information. Text tiếng Anh thường ~3.9-4.1 bits (đo trong mẫu của bài: 3.88-4.05; có pattern, tiếng Việt cao hơn do có dấu). Secret/key ngắn tách riêng chỉ ~3.56-4.72 bits (AWS key 4.01, JWT 4.72) - không phải lúc nào cũng cao! Nhưng output chứa secret (câu lệnh + key) đo được ~4.33-5.10 bits. Ngưỡng 4.23 = mean(4.02) + 2*std(0.10) của 80 normal outputs - bắt "2 sigma" trượt lên khối distribution bình thường. Trong thực tế, output &gt;4.23 bits đang "suspect", nhưng không chắc 100% là secret.</p>
+
+<h3><span class="tier">How</span> Làm sao PII detector xác định "confidence score" cho từng match? Regex có confidence không?</h3>
+<p><strong>Trả lời:</strong> Regex không có confidence - nó trả về match hoặc không match (binary). Confidence xuất hiện ở tầng cao hơn: (1) validation - credit card pass Luhn algorithm? SSN có format hợp lệ? Email có MX record? (2) contextual analysis - "John" trong "John's phone" có thể là tên, nhưng "john123" trong username không phải. (3) NER model - deep learning model trả về probability cho từng entity type. Trong bài này, chúng ta chỉ dùng regex (tầng 1), nên confidence = 1.0 cho match, 0.0 cho no-match. Production systems cần tầng 2 + 3.</p>
+
+<h3><span class="tier">What if</span> Nếu attacker biết bạn dùng entropy threshold 4.23, họ có thể "giảm entropy" của secrets để trốn không?</h3>
+<p><strong>Trả lời:</strong> Có, đây là adversarial attack. Nếu secret có entropy 5.0, attacker có thể mã hóa qua base64 (entropy ~4.0-4.5) hoặc thêm "padding" text bình thường để kéo entropy xuống dưới 4.23. Defense: (1) dùng sliding window - tính entropy trên mỗi chunk 100-200 ký tự, không phải toàn bộ output; (2) kết hợp với PII regex - base64-encoded secret vẫn chứa pattern chữ số/ký tự đặc biệt; (3) anomaly detection trên output length ratio - nếu text rất dài mà entropy giảm đột biến, flag.</p>
+
+<h3><span class="tier">Trade-offs</span> Strict sandbox (8% escape rate) vs Standard (25%): khi nào dùng cái nào? (escape rate là số liệu mô phỏng)</h3>
+<p><strong>Trả lời:</strong> Strict: 92% block rate, nhưng thêm ~15-30% CPU overhead (ước tính - chưa benchmark trong bài này), chỉ cho phép 1 process, memory 256MB, network off. Phù hợp khi agent xử lý secrets/PII, chạy trên production. Standard: 75% block rate, overhead thấp hơn, cho phép network bridge và nhiều hơn resources. Phù hợp khi agent chỉ đọc file public, không truy cập secrets. Rule of thumb: nếu output có thể bị leak (user display, external API, logs), dùng strict. Nếu agent chỉ làm computation trên data đã sanitized, standard đủ.</p>
+
+<h3><span class="tier">Failure</span> Điểm yếu nào của PII detection bằng regex mà attacker có thể exploit?</h3>
+<p><strong>Trả lời:</strong> Regex patterns có several weaknesses: (1) format variants - "555.123.4567" có thể không match pattern <code>\d{3}-\d{3}-\d{4}</code> nếu bạn chỉ match dash; (2) encoded PII - email bị URL-encoded (<code>john%40example.com</code>), credit card bị base64, không match; (3) PII trong image/audio - không có text để match; (4) contextual PII - "my mother's phone" + số điện thoại không có label, regex không biết đây là PII. Thực tế trong bài: recall = 1.00 trên format chuẩn nhưng = 0.00 trên variant mã hóa/khoảng cách (đo được F1 = 0.69). Defense: dùng multiple regex patterns (normalize trước), kết hợp NER, và kiểm tra context xung quanh match.</p>
+
+<h3><span class="tier">Verification</span> Làm sao kiểm chứng entropy calculator trả về đúng kết quả?</h3>
+<p><strong>Trả lời:</strong> Cách 1: unit tests với known values. <code>"AAAA"</code> = 0 bits (1 ký tự, không bất ngờ). <code>"ABAB"</code> = 1 bit (2 ký tự đều). <code>"abcd"</code> = 2 bits (4 ký tự đều, log2(4)=2). Cách 2: so sánh với library đã test (Python: <code>scipy.stats.entropy</code> hoặc <code>mathentropy</code> package). Cách 3: edge cases - empty string = 0, string 1 ký tự = 0, string 1000 ký tự random = ~log2(alphabet_size). Trong bài này, chúng ta đã test với normal text (4.0191 bits), bare AWS key (4.0079 bits - thấp hơn cả normal text!) và bare JWT (4.7188 bits - vượt ngưỡng 4.2269) - kết quả khớp với expectation và cho thấy vì sao phải đo trên toàn bộ output.</p>
+
+<h3><span class="tier">Connection</span> Entropy-based detection liên quan gì đến các bài 24.1-24.3 (prompt injection, tool abuse)?</h3>
+<p><strong>Trả lời:</strong> Đây là layer "output monitoring" trong defense-in-depth: (1) 24.1 prompt injection - attacker không chỉ inject instructions, mà còn có thể bảo agent "leak secrets". Entropy detection bắt khi agent "listen to" injection và output chứa secrets. (2) 24.3 Tool Abuse &amp; Allowlist Guardrails - agent dùng tools để đọc file nhạy cảm, output sẽ chứa PII. PII detector bắt. (3) Access control (allowlist của 24.3) - nếu không có access control, agent đọc được secrets. Entropy + PII là "last line of defense" khi access control bị vượt qua. Các layers liên kết: access control (prevent) &rarr; sandbox (contain) &rarr; entropy/PII detection (detect) &rarr; incident response (recover).</p>
+
+<h3><span class="tier">Application</span> Trong một project thực tế, bạn sẽ triển khai agent security system thế nào?</h3>
+<p><strong>Trả lời:</strong> Kiến trúc 4 lớp: (1) Input filtering - validate user inputs, sanitize trước khi cho vào context. (2) Sandbox execution - agent chạy trong strict sandbox (network off, readonly FS, seccomp). (3) Output monitoring - mỗi output pass qua entropy calculator + PII detector; nếu flag, redact trước khi display/log/send. (4) Audit logging - lưu lại mỗi output với entropy score, PII hits, và sandbox config để forensic sau. Tools: OpenTelemetry cho metrics, ELK stack cho logs, custom middleware cho redaction. Chi phí: entropy đo được ~0.005-0.016 ms/output (đo trong bài); các thành phần còn lại ~0.5-2 ms/output là ước tính - chưa benchmark trong bài này, acceptable cho most use cases.</p>
+
+<h3>Mastery checklist</h3>
+<p>Kiểm tra xem bạn đã nhắm 5 objectives chưa:</p>
+<ul class="checklist">
+<li><strong>Secrets leakage vectors:</strong> biết 4 con đường leak (direct output, logs, API response, error message) và cách mối củng nhau.</li>
+<li><strong>Shannon entropy:</strong> tính được entropy của text, hiểu ngưỡng 4.23 bits và cái gì nó báo.</li>
+<li><strong>PII detection:</strong> implement được regex patterns cho 5 loại PII, hiểu F1 score 0.69 (chạy thật) đến từ đâu - recall 1.00 ở format chuẩn, 0.00 ở variant.</li>
+<li><strong>Sandbox architecture:</strong> giải thích được 3 lớp isolation (filesystem, network, resource) và trade-off giữa các levels.</li>
+<li><strong>Escape prevention:</strong> biết seccomp profiles, capability dropping, và tại sao non-root user quan trọng.</li>
+</ul>
+
+<h3>Mini project</h3>
+<div class="callout">
+<p><strong>Xây dựng agent security middleware - Yêu cầu:</strong> Viết một Python module (100-200 dòng) gồm:</p>
+<ol>
+<li>Class <code>AgentSecurityMiddleware</code> với methods: <code>filter_output(text)</code>, <code>detect_pii(text)</code>, <code>check_entropy(text)</code>.</li>
+<li>Output filter: tính entropy, nếu &gt;4.23 flag, nếu &gt;5.0 auto-redact PII patterns.</li>
+<li>PII detection: dùng regex patterns đã học, trả về dict {type: [matches]}.</li>
+<li>Integration: mô phỏng một agent loop - mỗi output pass qua middleware trước khi display.</li>
+<li>Test: chạy trên 20 samples (10 normal, 10 chứa secrets) và báo cáo precision/recall.</li>
+</ol>
+<p><strong>Deliverable:</strong> Python file + test results. <strong>Run label:</strong> PRECOMPUTED FROM PYTHON nếu bạn chạy test, hoặc "minh họa — chưa chạy trong môi trường này" nếu chỉ implement.</p>
+</div>
+
+<div class="cards">
+<div class="card"><div class="num">9</div><strong>Socratic tiers</strong><div class="sub">Why, What, How, What if, Trade-offs, Failure, Verification, Connection, Application</div></div>
+<div class="card"><div class="num">5/5</div><strong>Mastery objectives</strong><div class="sub">Tất cả objectives đã covered trong bài</div></div>
+<div class="card"><div class="num">4</div><strong>Interactive labs</strong><div class="sub">Entropy Analyzer, PII Detector, Sandbox Configurator, Leak Visualizer</div></div>
+</div>
+</section>
+
+<section id="s7"><h2>7. Knowledge Map - Bản đồ kiến thức</h2>
+
+<p><strong>Prerequisites (bài trước):</strong></p>
+<ul>
+<li>24_3: Tool abuse and access control</li>
+<li>Information theory (entropy)</li>
+<li>Containerization and process isolation</li>
+</ul>
+
+<p><strong>Kiến thức cốt lõi trong bài này:</strong></p>
+<ul>
+<li>Secrets exfiltration: 4 leak channels (direct display, logs/SIEM, API response/LLM provider, error message/stack trace)</li>
+<li>Shannon entropy: $H(X) = -\sum_i p(x_i)\log_2 p(x_i)$, ngưỡng phát hiện 4.2269 bits = mean(4.0217) + 2*std(0.1026)</li>
+<li>Entropy detector: precision 0.7143, recall 1.0, F1 0.8333 trên 80 normal + 20 anomalous outputs</li>
+<li>PII detection 3 tầng: regex &rarr; NER &rarr; contextual analysis; F1 = 0.6897 trên 50 documents (recall canonical 1.0, variant 0.0)</li>
+<li>Sandbox 3 lớp isolation: filesystem, network, resource limits</li>
+<li>5 isolation levels: escape rate 95% &rarr; 65% &rarr; 25% &rarr; 8% &rarr; 2% (mô phỏng 1000 attempts/level)</li>
+<li>Escape prevention: seccomp profiles, capability dropping (cap-drop=ALL), non-root user</li>
+<li>Leakage volume: 2606 sensitive bytes / 50 responses (~52.1 bytes/response, 18/50 responses có leak)</li>
+<li>Detection latency: avg 0.0069 ms, p95 0.0103 ms, p99 0.0155 ms (100 measurements)</li>
+<li>F1 score: $F1 = 2 \cdot \dfrac{\text{precision} \times \text{recall}}{\text{precision} + \text{recall}}$</li>
+</ul>
+
+<p><strong>Ứng dụng thực tế:</strong></p>
+<ul>
+<li>Build output monitoring middleware cho agent: entropy calculator + PII detector + redaction</li>
+<li>Chọn sandbox level theo data sensitivity: strict cho production với secrets/PII, standard cho data đã sanitized</li>
+<li>Incident response: contain &rarr; assess &rarr; remediate &rarr; prevent</li>
+<li>Compliance: GDPR (72h breach notification), CCPA, HIPAA (BAA với LLM provider)</li>
+<li>Không bao giờ gửi PII to third-party LLM APIs - dùng local models hoặc redact trước khi send</li>
+</ul>
+
+<p><strong>Liên kết với bài khác:</strong></p>
+<ul>
+<li>24.1 Prompt injection: attacker bảo agent "leak secrets" &rarr; entropy detection bắt</li>
+<li>24.3 Tool abuse: agent đọc file nhạy cảm qua tools &rarr; PII detector bắt</li>
+<li>Defense-in-depth chain: access control (prevent) &rarr; sandbox (contain) &rarr; entropy/PII detection (detect) &rarr; incident response (recover)</li>
+</ul>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

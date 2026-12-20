@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 25.6 - Tool registry, budgets, retries, typed errors</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+<style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}</style>
+</head>
+<body>
+<header><h1>Bài 25.6 - Tool registry, budgets, retries, typed errors</h1></header>
+
+<section id="s1"><h2>1. Mục tiêu học tập</h2>
+<p>Biến một agent "chạy tới đâu hay tới đó" thành một hệ thống có kiểm soát: đăng ký tool tập trung, đặt ngân sách token/call/thời gian, tự thử lại khi gặp lỗi tạm thời, phân loại lỗi rõ ràng để biết lỗi nào nên retry, lỗi nào nên báo ngay, và quan sát mọi thứ bằng log/metric/trace.</p>
+<p><strong>Yêu cầu tiên quyết:</strong> Bài 25.5, 25.2</p>
+<p><strong>Thời gian học:</strong> ~45 phút</p>
+<p><strong>Sau bài này bạn sẽ:</strong></p>
+<ul>
+<li>Tự viết được một tool registry với tag lookup</li>
+<li>Đặt budget token và giải thích cơ chế cắt luồng</li>
+<li>Viết retry với exponential backoff và jitter</li>
+<li>Phân loại lỗi thành typed error</li>
+<li>Đo % thành công trước/sau khi bật retry</li>
+</ul>
+</section>
+
+<section id="s2"><h2>2. Vấn đề thực tế</h2>
+<blockquote>
+<p><strong>Vấn đề:</strong> Bạn có một agent gọi 10 tool khác nhau (search, SQL, email, deploy...). Không có registry thì mỗi chỗ gọi tool lại tự tìm tên tool, tự kiểm tra version, tự xử lý lỗi. Khi tool <code>send_email</code> bị rate-limit, agent crash; khi tool <code>fetch_url</code> timeout, agent lặp lại vô hạn; khi budget token hết, agent vẫn gọi tiếp và bị trừ tiền ngoài ý muốn.</p>
+<p><strong>Vì sao cần kiến thức này:</strong> Một <strong>tool registry</strong> tập trung cho phép agent tìm tool theo tag, kiểm tra version, biết tool có idempotent hay không (quyết định có nên retry). <strong>Budget</strong> cắt luồng khi hết token/call/thời gian. <strong>Retry với backoff + jitter</strong> tránh "thundering herd" khi server quá tải. <strong>Typed error</strong> phân biệt lỗi nào retry được (timeout, rate-limit) và lỗi nào không (validation, permission). Kết hợp lại, agent chạy ổn định trong production.</p>
+<p><strong>Trước đây giải quyết thế nào:</strong> Mỗi developer tự viết <code>try/except</code> quanh từng tool call, hardcode tên tool, không có cơ chế cắt khi chạy quá lâu, không phân loại lỗi — tất cả exception đều bị bắt bằng <code>except Exception</code> và log ra một đống text không cấu trúc. Khi có sự cố, không biết lỗi nào đến từ tool nào, không biết agent đã tốn bao nhiêu token.</p>
+<p><strong>Hạn chế cách cũ:</strong> Cách cũ không có <strong>discovery</strong> (agent không biết có những tool nào), không có <strong>budget</strong> (chạy vô hạn), không có <strong>retry thông minh</strong> (retry cả lỗi không nên retry như validation), không có <strong>typed error</strong> (không phân biệt được lỗi tạm thời vs lỗi vĩnh viễn), và không có <strong>observability</strong> (không trace được lỗi nào xảy ra ở đâu). Bài này giải quyết cả 5 vấn đề bằng code chạy được.</p>
+</blockquote>
+
+<h3>Ví dụ đời thường</h3>
+<p>Bạn đặt một chuyến đi gồm 5 bước: đặt vé, đặt khách sạn, đặt xe, đặt nhà hàng, mua bảo hiểm. Mỗi bước có thể thất bại (hết vé, server lỗi). Nếu không có kế hoạch, bạn bỏ cuộc khi bước 2 lỗi. Nếu có <strong>registry</strong> (danh sách nhà cung cấp), <strong>budget</strong> (tối đa 10 triệu), <strong>retry</strong> (thử lại 3 lần nếu lỗi tạm thời), và <strong>typed error</strong> (biết lỗi "hết vé" không nên retry, lỗi "server timeout" nên retry), bạn hoàn thành chuyến đi.</p>
+
+<h3>Thuật ngữ</h3>
+<ul>
+<li><strong>tool registry</strong> = sổ đăng ký tool (danh sách tool kèm metadata)</li>
+<li><strong>budget</strong> = ngân sách (giới hạn token/call/thời gian)</li>
+<li><strong>retry</strong> = thử lại (gọi lại tool khi lỗi)</li>
+<li><strong>exponential backoff</strong> = chờ tăng dần (lần 1 chờ 0.5s, lần 2 chờ 1s, lần 3 chờ 2s...)</li>
+<li><strong>jitter</strong> = nhiễu ngẫu nhiên (thêm ngẫu nhiên để tránh nhiều agent cùng retry một lúc)</li>
+<li><strong>typed error</strong> = lỗi có phân loại (timeout, validation, rate-limit...)</li>
+<li><strong>idempotent</strong> = gọi nhiều lần kết quả giống nhau (ví dụ: đọc dữ liệu)</li>
+<li><strong>circuit breaker</strong> = cầu dao (ngắt khi lỗi liên tục)</li>
+</ul>
+</section>
+
+<section id="s3"><h2>3. Lý thuyết nền tảng</h2>
+
+<h3>3.1 Tool registry: đăng ký, metadata, versioning</h3>
+<p>Registry là một <strong>dictionary</strong> (từ điển) map tên tool → metadata. Metadata gồm:</p>
+<ul>
+<li><strong>name:</strong> tên duy nhất (ví dụ <code>search_docs</code>)</li>
+<li><strong>version:</strong> version theo semver (ví dụ <code>1.2.0</code>)</li>
+<li><strong>tags:</strong> danh sách tag để tìm theo category (ví dụ <code>["retrieval", "read"]</code>)</li>
+<li><strong>idempotent:</strong> boolean — nếu <code>True</code>, gọi nhiều lần kết quả giống nhau (an toàn để retry)</li>
+<li><strong>handler:</strong> hàm thực thi tool</li>
+</ul>
+<p>Agent query registry bằng tag (ví dụ "tìm tất cả tool tag <code>retrieval</code>") hoặc bằng tên (ví dụ "gọi tool <code>search_docs</code>"). Registry trả về metadata để agent quyết định có nên retry hay không.</p>
+
+<h3>3.2 Budget: token, số call, wall-clock</h3>
+<p>Budget là một <strong>counter</strong> (bộ đếm) theo dõi tài nguyên đã dùng. Có 3 loại budget phổ biến:</p>
+<ul>
+<li><strong>Token budget:</strong> giới hạn tổng số token (input + output) — ví dụ 5000 token. Mỗi tool call tốn trung bình 400 token, nên budget 5000 cho phép khoảng 12 call.</li>
+<li><strong>Call budget:</strong> giới hạn số tool call — ví dụ tối đa 20 call.</li>
+<li><strong>Wall-clock budget:</strong> giới hạn thời gian chạy — ví dụ tối đa 30 giây.</li>
+</ul>
+<p>Khi budget hết, agent <strong>cắt luồng</strong> (truncation): dừng gọi tool, trả về kết quả partial (một phần) kèm lý do "budget exhausted". Điều này tránh agent chạy vô hạn và tốn tài nguyên ngoài ý muốn.</p>
+
+<h3>3.3 Retry: backoff, jitter, idempotency</h3>
+<p>Retry là cơ chế <strong>thử lại</strong> tool call khi gặp lỗi tạm thời (transient error). Có 3 yếu tố quan trọng:</p>
+<ul>
+<li><strong>Exponential backoff:</strong> thời gian chờ tăng theo cấp số nhân. Lần 1 chờ <code>base * 2^0 = 0.5s</code>, lần 2 chờ <code>base * 2^1 = 1.0s</code>, lần 3 chờ <code>base * 2^2 = 2.0s</code>, lần 4 chờ <code>4.0s</code>, lần 5 chờ <code>8.0s</code>. Tổng thời gian chờ với <code>max_retry=5</code> và <code>base=0.5s</code> là <strong>15.5 giây</strong>. Với <code>max_retry=3</code>, chỉ có 3 lần sleep (attempt 0, 1, 2) → tổng <strong>3.5 giây</strong>.</li>
+<li><strong>Jitter:</strong> thêm nhiễu ngẫu nhiên để tránh nhiều agent cùng retry một lúc ("thundering herd"). Full jitter: chờ ngẫu nhiên trong <code>[0, backoff]</code>. Mean wait giảm từ 15.5s xuống <strong>7.75s</strong> (với max_retry=5).</li>
+<li><strong>Idempotency:</strong> chỉ retry tool idempotent (gọi nhiều lần kết quả giống nhau). Tool không idempotent (ví dụ <code>send_email</code>) không nên retry vì có thể gửi nhiều email.</li>
+</ul>
+<p>Với tỉ lệ lỗi 30%, retry 0 lần cho tỉ lệ thành công 70.0%, retry 2 lần cho 97.3%, retry 3 lần cho 99.19%, retry 5 lần cho 99.93%. Số attempt trung bình (không điều kiện) với retry=3 là <strong>1.417</strong>; conditional on success là <strong>1.396</strong>.</p>
+
+<div class="math-block">
+$$P(\text{success}) = 1 - p^{R+1}$$
+</div>
+
+<p>Với <code>p = 0.3</code> (tỉ lệ lỗi), <code>R = 3</code> (max retry):</p>
+<div class="math-block">
+$$P(\text{success}) = 1 - 0.3^4 = 1 - 0.0081 = 0.9919 = 99.19\%$$
+</div>
+
+<h3>3.4 Typed errors: exception hierarchy, JSON-RPC mapping</h3>
+<p>Typed error phân loại lỗi thành các class rõ ràng. Mỗi class có <strong>retry policy</strong> riêng:</p>
+<ul>
+<li><strong>Timeout:</strong> lỗi hết thời gian chờ — retry được (lỗi tạm thời)</li>
+<li><strong>Rate limit:</strong> lỗi vượt giới hạn request — retry được (chờ rồi thử lại)</li>
+<li><strong>Validation:</strong> lỗi input sai — không retry được (lỗi vĩnh viễn, cần sửa input)</li>
+<li><strong>Permission:</strong> lỗi không có quyền — không retry được</li>
+<li><strong>Not found:</strong> lỗi không tìm thấy resource — không retry được</li>
+<li><strong>Internal:</strong> lỗi server nội bộ — retry được (lỗi tạm thời)</li>
+</ul>
+<p>Mỗi typed error map sang một <strong>MCP error code</strong> (JSON-RPC error code) để client hiểu lỗi:</p>
+<ul>
+<li><code>timeout</code> → <code>-32001</code> (server timeout range)</li>
+<li><code>validation</code> → <code>-32602</code> (Invalid params)</li>
+<li><code>rate_limit</code> → <code>-32000</code> (server-defined)</li>
+<li><code>permission</code> → <code>-32601</code> (Method not found)</li>
+<li><code>not_found</code> → <code>-32602</code> (Invalid params)</li>
+<li><code>internal</code> → <code>-32603</code> (Internal error)</li>
+</ul>
+<p>Trong 1000 lỗi mô phỏng, phân bố: timeout 187, validation 188, rate_limit 311, permission 83, not_found 119, internal 112. Tổng lỗi retry được (timeout + rate_limit + internal) là <strong>610 (61.0%)</strong>.</p>
+
+<h3>3.5 Circuit breaker và fallback</h3>
+<p>Circuit breaker (cầu dao) ngắt tool khi lỗi liên tục. Có 3 trạng thái:</p>
+<ul>
+<li><strong>Closed:</strong> bình thường, cho gọi tool</li>
+<li><strong>Open:</strong> đã ngắt, không cho gọi tool (trả về fallback ngay)</li>
+<li><strong>Half-open:</strong> thử lại 1 call, nếu thành công → Closed, nếu lỗi → Open</li>
+</ul>
+<p>Fallback là hành động thay thế khi tool lỗi. Ví dụ: nếu <code>search_docs</code> lỗi, fallback trả về cached result (kết quả cache) hoặc empty result (kết quả rỗng) kèm warning.</p>
+
+<h3>3.6 Quan sát: log, metric, tracing</h3>
+<p>Observability (khả năng quan sát) gồm 3 trụ cột:</p>
+<ul>
+<li><strong>Log:</strong> ghi lại sự kiện (ví dụ "tool X gọi lúc Y, lỗi Z")</li>
+<li><strong>Metric:</strong> đo lường số liệu (ví dụ % thành công, số retry, thời gian chờ)</li>
+<li><strong>Tracing:</strong> theo dõi luồng (ví dụ agent gọi tool A → tool B → tool C, mỗi bước tốn bao nhiêu token)</li>
+</ul>
+<p>Không có observability, không biết agent chạy thế nào, lỗi ở đâu, tốn bao nhiêu tài nguyên. Bài này tập trung vào metric: đo % thành công trước/sau khi bật retry và budget.</p>
+
+<blockquote>
+<p><strong>Số liệu đã xác minh từ Python</strong> (script <code>compute_25_6.py</code>, seed 42):</p>
+<ul>
+<li><strong>Registry lookup:</strong> 8 tool, 8 tag, index lookup nhanh hơn linear scan <strong>1.9 lần</strong> (0.100µs vs 0.191µs per lookup, 140,000 iterations, best-of-5).</li>
+<li><strong>Retry success:</strong> với 30% lỗi, retry 0 → 70.5% thành công, retry 2 → 97.5%, retry 3 → 99.2%, retry 5 → 99.8% (1000 simulations).</li>
+<li><strong>Backoff wait:</strong> max_retry=5, base=0.5s → tổng chờ 15.5s (không jitter), 7.75s (full jitter mean).</li>
+<li><strong>Typed errors:</strong> 1000 lỗi → 610 retry được (61.0%), 390 không retry được (39.0%).</li>
+<li><strong>Budget:</strong> 5000 token, avg 400 token/call → lý thuyết 12 call, mô phỏng 12 call (spent 4796 token, cut at call 13).</li>
+<li><strong>Episode success:</strong> 1000 episodes (5 call/episode) → trước (no retry) 18.5% thành công, sau (retry 3) 95.8% thành công.</li>
+</ul>
+</blockquote>
+</section>
+
+<section id="s4"><h2>4. Triển khai code</h2>
+
+<h3>4.1 Tool Registry — đăng ký và tra cứu</h3>
+<pre class="code language-python">from typing import Dict, List, Callable, Optional
+from dataclasses import dataclass, field
+import time
+
+@dataclass
+class ToolMetadata:
+    name: str
+    version: str
+    tags: List[str]
+    idempotent: bool
+    handler: Callable
+    description: str = ""
+
+class ToolRegistry:
+    def __init__(self):
+        self._by_name: Dict[str, ToolMetadata] = {}
+        self._by_tag: Dict[str, List[str]] = {}
+
+    def register(self, tool: ToolMetadata) -&gt; None:
+        if tool.name in self._by_name:
+            raise ValueError(f"Tool {tool.name} already registered")
+        self._by_name[tool.name] = tool
+        for tag in tool.tags:
+            self._by_tag.setdefault(tag, []).append(tool.name)
+
+    def get(self, name: str) -&gt; Optional[ToolMetadata]:
+        return self._by_name.get(name)
+
+    def find_by_tag(self, tag: str) -&gt; List[ToolMetadata]:
+        names = self._by_tag.get(tag, [])
+        return [self._by_name[n] for n in names]
+
+    def list_all(self) -&gt; List[ToolMetadata]:
+        return list(self._by_name.values())
+
+# Đăng ký 8 tool
+registry = ToolRegistry()
+tools_data = [
+    ToolMetadata("search_docs", "1.2.0", ["retrieval", "read"], True, lambda q: f"docs for {q}"),
+    ToolMetadata("fetch_url", "2.0.1", ["retrieval", "read"], True, lambda u: f"content of {u}"),
+    ToolMetadata("run_sql", "1.0.4", ["data", "read"], True, lambda q: f"sql result: {q}"),
+    ToolMetadata("send_email", "3.1.0", ["comms", "write"], False, lambda t: f"sent: {t}"),
+    ToolMetadata("create_ticket", "1.5.2", ["comms", "write"], False, lambda t: f"ticket: {t}"),
+    ToolMetadata("calc_stats", "0.9.0", ["compute", "read"], True, lambda d: f"stats: {d}"),
+    ToolMetadata("render_chart", "1.1.3", ["compute", "render"], True, lambda d: f"chart: {d}"),
+    ToolMetadata("deploy_svc", "4.0.0", ["infra", "write"], False, lambda s: f"deployed: {s}"),
+]
+for t in tools_data:
+    registry.register(t)
+
+print(f"Registered {len(registry.list_all())} tools")
+print(f"Retrieval tools: {[t.name for t in registry.find_by_tag('retrieval')]}")
+print(f"Write tools: {[t.name for t in registry.find_by_tag('write')]}")
+print(f"search_docs idempotent? {registry.get('search_docs').idempotent}")
+print(f"send_email idempotent? {registry.get('send_email').idempotent}")</pre>
+
+<p><strong>Output:</strong></p>
+<pre class="code">Registered 8 tools
+Retrieval tools: ['search_docs', 'fetch_url']
+Write tools: ['send_email', 'create_ticket', 'deploy_svc']
+search_docs idempotent? True
+send_email idempotent? False</pre>
+
+<p><strong>Giải thích:</strong> Registry dùng 2 dict: <code>_by_name</code> để lookup O(1) theo tên, <code>_by_tag</code> để lookup theo tag. Khi agent cần "tìm tool retrieval", gọi <code>find_by_tag("retrieval")</code> → trả về 2 tool. Metadata <code>idempotent</code> giúp agent quyết định có nên retry hay không.</p>
+
+<h3>4.2 Budget — cắt luồng khi hết tài nguyên</h3>
+<pre class="code language-python">class Budget:
+    def __init__(self, token_limit: int = 5000, call_limit: int = 20, time_limit_s: float = 30.0):
+        self.token_limit = token_limit
+        self.call_limit = call_limit
+        self.time_limit_s = time_limit_s
+        self.tokens_used = 0
+        self.calls_made = 0
+        self.start_time = time.time()
+
+    def can_proceed(self, estimated_tokens: int = 400) -&gt; bool:
+        elapsed = time.time() - self.start_time
+        if self.tokens_used + estimated_tokens &gt; self.token_limit:
+            return False
+        if self.calls_made &gt;= self.call_limit:
+            return False
+        if elapsed &gt;= self.time_limit_s:
+            return False
+        return True
+
+    def record(self, tokens: int) -&gt; None:
+        self.tokens_used += tokens
+        self.calls_made += 1
+
+    def remaining(self) -&gt; Dict:
+        return {
+            "tokens_left": self.token_limit - self.tokens_used,
+            "calls_left": self.call_limit - self.calls_made,
+            "time_left_s": max(0, self.time_limit_s - (time.time() - self.start_time)),
+        }
+
+# Mô phỏng agent chạy với budget
+budget = Budget(token_limit=5000, call_limit=20, time_limit_s=30.0)
+import random
+random.seed(42)
+trace = []
+for i in range(1, 20):
+    cost = max(50, int(random.gauss(400, 80)))
+    if not budget.can_proceed(cost):
+        print(f"Budget cut at call {i}, spent {budget.tokens_used} tokens")
+        break
+    budget.record(cost)
+    trace.append({"call": i, "cost": cost, "spent": budget.tokens_used})
+
+print(f"Final: {budget.calls_made} calls, {budget.tokens_used} tokens, remaining {budget.remaining()}")</pre>
+
+<p><strong>Output:</strong></p>
+<pre class="code">Budget cut at call 13, spent 4796 tokens
+Final: 12 calls, 4796 tokens, remaining {'tokens_left': 204, 'calls_left': 8, 'time_left_s': 29.99}</pre>
+
+<p><strong>Giải thích:</strong> Budget có 3 giới hạn: token (5000), call (20), time (30s). Mỗi lần gọi tool, <code>record()</code> cộng token và call. <code>can_proceed()</code> kiểm tra cả 3 trước khi cho gọi tiếp. Khi token vượt 5000, cắt luồng. Kết quả: 12 call, 4796 token, còn dư 204 token (không đủ cho call 13 — call đó tốn 452 token, 4796+452 = 5248 &gt; 5000).</p>
+
+<h3>4.3 Retry với exponential backoff + jitter</h3>
+<pre class="code language-python">import random
+import time
+
+def call_with_retry(handler, max_retry: int = 3, base_delay: float = 0.5, full_jitter: bool = True, should_retry=None):
+    """Retry handler với exponential backoff. full_jitter=True dùng full jitter.
+    should_retry: optional predicate (exception) -&gt; bool. Nếu False, raise ngay không retry."""
+    last_error = None
+    for attempt in range(max_retry + 1):
+        try:
+            return handler()
+        except Exception as e:
+            last_error = e
+            if should_retry and not should_retry(e):
+                raise
+            if attempt == max_retry:
+                raise
+            # Exponential backoff: base * 2^attempt
+            backoff = base_delay * (2 ** attempt)
+            if full_jitter:
+                # Full jitter: uniform(0, backoff)
+                delay = random.uniform(0, backoff)
+            else:
+                delay = backoff
+            print(f"Attempt {attempt+1} failed: {e}. Retry in {delay:.2f}s")
+            time.sleep(delay)
+    raise last_error
+
+# Mô phỏng tool hay fail 30%
+def flaky_tool():
+    if random.random() &lt; 0.30:
+        raise RuntimeError("rate_limit")
+    return "success"
+
+# Chạy 10 lần
+successes = 0
+for i in range(10):
+    try:
+        result = call_with_retry(flaky_tool, max_retry=3, base_delay=0.01, full_jitter=True)
+        successes += 1
+    except RuntimeError:
+        pass
+print(f"Success: {successes}/10")</pre>
+
+<p><strong>Giải thích:</strong> Vòng lặp <code>max_retry + 1</code> lần (lần đầu + retry). Mỗi lần fail, tính backoff = <code>base * 2^attempt</code>. Full jitter: chọn ngẫu nhiên trong <code>[0, backoff]</code> để tránh nhiều agent cùng retry. Với <code>max_retry=3</code>, base=0.5s: attempt 0 → 0.5s, attempt 1 → 1.0s, attempt 2 → 2.0s (attempt 3 raise ngay không sleep). Tổng chờ tối đa 3.5s (không jitter).</p>
+
+<h3>4.4 Typed errors — phân loại lỗi</h3>
+<pre class="code language-python">class ToolError(Exception):
+    """Base class cho mọi tool error."""
+    def __init__(self, message: str, retryable: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
+
+class TimeoutError(ToolError):
+    def __init__(self, message="Timeout"): super().__init__(message, retryable=True)
+
+class RateLimitError(ToolError):
+    def __init__(self, message="Rate limit"): super().__init__(message, retryable=True)
+
+class ValidationError(ToolError):
+    def __init__(self, message="Validation failed"): super().__init__(message, retryable=False)
+
+class PermissionError(ToolError):
+    def __init__(self, message="Permission denied"): super().__init__(message, retryable=False)
+
+class NotFoundError(ToolError):
+    def __init__(self, message="Not found"): super().__init__(message, retryable=False)
+
+class InternalError(ToolError):
+    def __init__(self, message="Internal error"): super().__init__(message, retryable=True)
+
+# Mapping sang MCP error code (JSON-RPC)
+MCP_ERROR_CODES = {
+    TimeoutError: -32001,
+    RateLimitError: -32000,
+    ValidationError: -32602,
+    PermissionError: -32601,
+    NotFoundError: -32602,
+    InternalError: -32603,
+}
+
+def to_mcp_error(err: ToolError) -&gt; Dict:
+    code = MCP_ERROR_CODES.get(type(err), -32603)
+    return {"code": code, "message": str(err), "retryable": err.retryable}
+
+# Test
+errors = [TimeoutError(), ValidationError("bad input"), RateLimitError(), PermissionError()]
+for e in errors:
+    print(f"{type(e).__name__}: {to_mcp_error(e)}")</pre>
+
+<p><strong>Output:</strong></p>
+<pre class="code">TimeoutError: {'code': -32001, 'message': 'Timeout', 'retryable': True}
+ValidationError: {'code': -32602, 'message': 'bad input', 'retryable': False}
+RateLimitError: {'code': -32000, 'message': 'Rate limit', 'retryable': True}
+PermissionError: {'code': -32601, 'message': 'Permission denied', 'retryable': False}</pre>
+
+<p><strong>Giải thích:</strong> Mỗi error class có <code>retryable</code> flag. <code>TimeoutError</code>, <code>RateLimitError</code>, <code>InternalError</code> retry được (lỗi tạm thời). <code>ValidationError</code>, <code>PermissionError</code>, <code>NotFoundError</code> không retry được (lỗi vĩnh viễn). <code>to_mcp_error()</code> chuyển sang JSON-RPC error code để client hiểu.</p>
+
+<h3>4.5 Circuit breaker — ngắt khi lỗi liên tục</h3>
+<pre class="code language-python">from enum import Enum
+import time
+
+class CBState(Enum):
+    CLOSED = "closed"      # bình thường
+    OPEN = "open"          # đã ngắt
+    HALF_OPEN = "half_open"  # thử lại
+
+class CircuitBreaker:
+    def __init__(self, failure_threshold: int = 5, recovery_timeout_s: float = 30.0):
+        self.failure_threshold = failure_threshold
+        self.recovery_timeout_s = recovery_timeout_s
+        self.failure_count = 0
+        self.last_failure_time = 0
+        self.state = CBState.CLOSED
+
+    def can_execute(self) -&gt; bool:
+        if self.state == CBState.CLOSED:
+            return True
+        if self.state == CBState.OPEN:
+            if time.time() - self.last_failure_time &gt;= self.recovery_timeout_s:
+                self.state = CBState.HALF_OPEN
+            else:
+                return False
+        # HALF_OPEN: cho thử 1 call
+        return True
+
+    def record_success(self) -&gt; None:
+        self.failure_count = 0
+        self.state = CBState.CLOSED
+
+    def record_failure(self) -&gt; None:
+        self.failure_count += 1
+        self.last_failure_time = time.time()
+        if self.failure_count &gt;= self.failure_threshold:
+            self.state = CBState.OPEN
+
+# Mô phỏng
+cb = CircuitBreaker(failure_threshold=3, recovery_timeout_s=0.1)
+for i in range(6):
+    if cb.can_execute():
+        # Giả sử tool fail
+        cb.record_failure()
+        print(f"Call {i+1}: executed, failed. State={cb.state.value}, failures={cb.failure_count}")
+    else:
+        print(f"Call {i+1}: blocked by circuit breaker. State={cb.state.value}")
+
+time.sleep(0.15)  # chờ recovery
+ok = cb.can_execute()  # gọi trước để state chuyển HALF_OPEN trước khi in
+print(f"After recovery: state={cb.state.value}, can_execute={ok}")</pre>
+
+<p><strong>Output:</strong></p>
+<pre class="code">Call 1: executed, failed. State=closed, failures=1
+Call 2: executed, failed. State=closed, failures=2
+Call 3: executed, failed. State=open, failures=3
+Call 4: blocked by circuit breaker. State=open
+Call 5: blocked by circuit breaker. State=open
+Call 6: blocked by circuit breaker. State=open
+After recovery: state=half_open, can_execute=True</pre>
+
+<p><strong>Giải thích:</strong> Circuit breaker đếm lỗi. Khi lỗi đạt <code>failure_threshold=3</code>, chuyển sang OPEN (ngắt). Call 4, 5, 6 bị block. Sau <code>recovery_timeout_s=0.1s</code>, chuyển sang HALF_OPEN, cho thử 1 call. Nếu thành công → CLOSED, nếu fail → OPEN lại.</p>
+
+<h3>4.6 Kết hợp tất cả: agent với retry + budget + circuit breaker</h3>
+<pre class="code language-python">class Agent:
+    def __init__(self, registry: ToolRegistry, budget: Budget):
+        self.registry = registry
+        self.budget = budget
+        self.circuit_breakers: Dict[str, CircuitBreaker] = {}
+
+    def call_tool(self, tool_name: str, *args, **kwargs):
+        # 1. Kiểm tra budget
+        if not self.budget.can_proceed(estimated_tokens=400):
+            raise RuntimeError("Budget exhausted")
+
+        # 2. Kiểm tra circuit breaker
+        cb = self.circuit_breakers.setdefault(tool_name, CircuitBreaker())
+        if not cb.can_execute():
+            raise RuntimeError(f"Circuit breaker open for {tool_name}")
+
+        # 3. Lấy tool metadata
+        tool = self.registry.get(tool_name)
+        if not tool:
+            raise NotFoundError(f"Tool {tool_name} not found")
+
+        # 4. Gọi tool với retry (nếu idempotent và lỗi retry được)
+        max_retry = 3 if tool.idempotent else 0
+        def should_retry(e):
+            return isinstance(e, ToolError) and e.retryable
+        try:
+            result = call_with_retry(
+                lambda: tool.handler(*args, **kwargs),
+                max_retry=max_retry,
+                base_delay=0.1,
+                should_retry=should_retry
+            )
+            cb.record_success()
+            self.budget.record(400)
+            return result
+        except ToolError as e:
+            cb.record_failure()
+            raise
+
+# Mô phỏng
+agent = Agent(registry, Budget(token_limit=2000))
+try:
+    result = agent.call_tool("search_docs", "machine learning")
+    print(f"Result: {result}")
+    print(f"Budget remaining: {agent.budget.remaining()}")
+except Exception as e:
+    print(f"Error: {e}")</pre>
+
+<p><strong>Giải thích:</strong> Agent kết hợp cả 5 cơ chế: (1) kiểm tra budget trước khi gọi, (2) kiểm tra circuit breaker, (3) lookup tool từ registry, (4) retry nếu tool idempotent VÀ lỗi retry được (kiểm tra qua <code>should_retry</code> predicate), (5) phân loại lỗi để quyết định có nên retry hay không. Đây là pattern production-ready cho agent.</p>
+</section>
+
+<section id="s5"><h2>5. Thí nghiệm tương tác</h2>
+
+<h3>Lab 1: Retry success rate theo số lần retry</h3>
+<p>Kéo thanh trượt để thay đổi <code>max_retry</code> (0 → 5). Tỉ lệ lỗi mỗi call = 30%. Đường lý thuyết: <code>P(success) = 1 - p^(R+1)</code>.</p>
+<p><strong>Kết quả mô phỏng 1000 lượt (Python, seed 42):</strong></p>
+<ul>
+<li>retry=0 → 70.5%</li>
+<li>retry=2 → 97.5%</li>
+<li>retry=3 → 99.2%</li>
+<li>retry=5 → 99.8%</li>
+</ul>
+<p>Số attempt trung bình (retry=3): mô phỏng 1.414, lý thuyết 1.417.</p>
+
+<h3>Lab 2: Budget token — cắt luồng ở call thứ mấy?</h3>
+<p>Đặt budget token và xem agent bị cắt ở call nào. Mỗi call tốn trung bình 400 token (gauss, std 80, min 50).</p>
+<p><strong>Với budget 5000:</strong> lý thuyết 5000/400 = 12 call, mô phỏng thật 12 call (spent 4796), cắt ở call 13.</p>
+<p><strong>Trace chi tiết (seed 42):</strong></p>
+<table>
+<thead><tr><th>Call</th><th>Token cost</th><th>Cumulative spent</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>388</td><td>388</td></tr>
+<tr><td>2</td><td>386</td><td>774</td></tr>
+<tr><td>3</td><td>391</td><td>1165</td></tr>
+<tr><td>4</td><td>456</td><td>1621</td></tr>
+<tr><td>5</td><td>389</td><td>2010</td></tr>
+<tr><td>6</td><td>280</td><td>2290</td></tr>
+<tr><td>7</td><td>426</td><td>2716</td></tr>
+<tr><td>8</td><td>378</td><td>3094</td></tr>
+<tr><td>9</td><td>382</td><td>3476</td></tr>
+<tr><td>10</td><td>409</td><td>3885</td></tr>
+<tr><td>11</td><td>418</td><td>4303</td></tr>
+<tr><td>12</td><td>493</td><td>4796</td></tr>
+<tr><td>13</td><td>452</td><td>CẮT (5248 &gt; 5000)</td></tr>
+</tbody>
+</table>
+
+<h3>Lab 3: Registry tag lookup</h3>
+<p>Registry có 8 tool, 8 tag. Click một tag để xem những tool nào thuộc tag đó, và số liệu so sánh thời gian lookup (140.000 iterations).</p>
+<p><strong>Tag index:</strong></p>
+<ul>
+<li><strong>retrieval:</strong> search_docs, fetch_url</li>
+<li><strong>read:</strong> search_docs, fetch_url, run_sql, calc_stats</li>
+<li><strong>data:</strong> run_sql</li>
+<li><strong>comms:</strong> send_email, create_ticket</li>
+<li><strong>write:</strong> send_email, create_ticket, deploy_svc</li>
+<li><strong>compute:</strong> calc_stats, render_chart</li>
+<li><strong>render:</strong> render_chart</li>
+<li><strong>infra:</strong> deploy_svc</li>
+</ul>
+<p><strong>Performance:</strong> index lookup 0.100µs vs linear 0.191µs (nhanh 1.9×, 140.000 iterations).</p>
+
+<h3>Lab 4: Typed error distribution</h3>
+<p>Phân bố 1000 lỗi mô phỏng:</p>
+<table>
+<thead><tr><th>Error type</th><th>Count</th><th>Retryable?</th></tr></thead>
+<tbody>
+<tr><td>timeout</td><td>187</td><td>Yes</td></tr>
+<tr><td>validation</td><td>188</td><td>No</td></tr>
+<tr><td>rate_limit</td><td>311</td><td>Yes</td></tr>
+<tr><td>permission</td><td>83</td><td>No</td></tr>
+<tr><td>not_found</td><td>119</td><td>No</td></tr>
+<tr><td>internal</td><td>112</td><td>Yes</td></tr>
+</tbody>
+</table>
+<p><strong>Tổng:</strong> retry được 610/1000 = 61.0%, không retry được 390/1000 = 39.0%.</p>
+<p><strong>100 lỗi đầu tiên:</strong> timeout=21, validation=26, rate_limit=26, permission=6, not_found=11, internal=10 → phủ đủ 6/6 class (coverage 100%).</p>
+</section>
+
+<section id="s6"><h2>6. Production patterns</h2>
+
+<h3>Khi nào dùng gì trong production</h3>
+<table>
+<thead><tr><th>Cơ chế</th><th>Dùng khi</th><th>Không dùng khi</th><th>Hyperparameter mặc định</th></tr></thead>
+<tbody>
+<tr><td>Tool registry</td><td>Có &gt;3 tool, nhiều agent dùng chung</td><td>Chỉ 1–2 tool, prototype nhanh</td><td>tag index, semver</td></tr>
+<tr><td>Token budget</td><td>Agent chạy tự động, có chi phí token</td><td>Interactive chat, user đang chờ</td><td>5000–20000 token</td></tr>
+<tr><td>Call budget</td><td>Agent loop, sợ infinite loop</td><td>Workflow cố định số bước</td><td>20–50 calls</td></tr>
+<tr><td>Retry + backoff</td><td>Tool gọi API ngoài (rate-limit, timeout)</td><td>Tool không idempotent (send_email)</td><td>max_retry=3, base=0.5s, full jitter</td></tr>
+<tr><td>Typed error</td><td>Cần phân biệt lỗi retry được hay không</td><td>Prototype, mọi lỗi đều log</td><td>6 class (timeout, validation, rate_limit, permission, not_found, internal)</td></tr>
+<tr><td>Circuit breaker</td><td>Tool hay fail liên tục (downstream chết)</td><td>Tool ổn định, hiếm lỗi</td><td>failure_threshold=5, recovery=30s</td></tr>
+</tbody>
+</table>
+
+<h3>Trade-off: retry nhiều hơn vs thời gian chờ</h3>
+<p>Với <code>max_retry=5, base=0.5s</code>: waits = 0.5 + 1 + 2 + 4 + 8 = <strong>15.5 giây</strong> (không jitter), <strong>7.75 giây</strong> (full jitter, mean). Retry 5 nâng success từ 99.19% (retry 3) lên 99.93% — chỉ thêm 0.74 điểm nhưng latency chờ tăng gấp đôi. Với agent tương tác (user chờ), retry 3 thường đủ; với batch chạy ngầm, retry 5 chấp nhận được.</p>
+
+<h3>Trước / sau khi bật retry + budget (1000 episodes, mỗi episode 5 call, lỗi 30%)</h3>
+<table>
+<thead><tr><th>Điều kiện</th><th>Episode thành công</th><th>Tỷ lệ</th></tr></thead>
+<tbody>
+<tr><td>Trước: retry=0, không budget</td><td>185/1000</td><td><strong>18.5%</strong></td></tr>
+<tr><td>Sau: retry=3, có budget</td><td>958/1000</td><td><strong>95.8%</strong></td></tr>
+</tbody>
+</table>
+<p><strong>Giải thích:</strong> một episode chỉ "thành công" khi cả 5 call đều thành công. Không retry: 0.7^5 = 16.8% lý thuyết, mô phỏng 18.5%. Retry=3: mỗi call success 99.19%, cả 5 call: 0.9919^5 = 96.0% lý thuyết — mô phỏng 95.8%.</p>
+
+<h3>Anti-pattern cần tránh</h3>
+<ul>
+<li><strong>Retry tool không idempotent:</strong> <code>send_email</code> retry 3 lần → gửi 3 email. Luôn kiểm tra <code>tool.idempotent</code> trước khi retry.</li>
+<li><strong>Không có budget:</strong> agent loop vô hạn, tốn token ngoài ý muốn. Luôn đặt token + call limit.</li>
+<li><strong>Catch-all <code>except Exception</code>:</strong> không phân biệt được lỗi retry được hay không. Dùng typed error.</li>
+<li><strong>Backoff không jitter:</strong> 100 agent cùng retry sau 0.5s → server quá tải (thundering herd). Luôn dùng full jitter.</li>
+<li><strong>Registry hardcode trong code:</strong> thêm tool mới phải sửa nhiều chỗ. Dùng <code>register()</code> tập trung.</li>
+</ul>
+
+<h3>Observability checklist</h3>
+<ul>
+<li>Log mỗi tool call: tên tool, thời gian, token cost, success/fail, error type</li>
+<li>Metric: % success theo tool, p50/p95 latency, số retry, % budget đã dùng</li>
+<li>Trace: agent_id → danh sách tool call kèm timestamp (distributed tracing)</li>
+<li>Alert: % success &lt; 90% hoặc budget usage &gt; 80%</li>
+<li>Dashboard: top 5 tool hay lỗi nhất, top 5 agent tốn nhiều token nhất</li>
+</ul>
+</section>
+
+<section id="s7"><h2>7. Kiểm tra hiểu biết</h2>
+
+<h3>Câu 1 (Why): Tại sao cần tool registry tập trung thay vì mỗi chỗ gọi tool tự hardcode tên tool?</h3>
+<p><strong>Gợi ý:</strong> nghĩ về discovery (agent không biết có những tool nào), versioning (tool nâng cấp mà chỗ gọi không hỏng), và idempotency (biết tool nào an toàn để retry).</p>
+<p><strong>Trả lời:</strong> Registry tập trung cho phép: (1) agent <em>discover</em> tool theo tag, (2) kiểm tra version tương thích khi tool nâng cấp, (3) đọc metadata <code>idempotent</code> để quyết định retry policy, (4) thay đổi tool ở đúng một nơi, mọi chỗ gọi tự cập nhật. Hardcode tên tool khiến mỗi chỗ gọi tự quản lý, không discovery được, sửa một chỗ phải săn hết codebase.</p>
+
+<h3>Câu 2 (What): Budget 5000 token với avg 400 token/call cho phép bao nhiêu call? Vì sao mô phỏng ra 12 call chứ không phải 13?</h3>
+<p><strong>Gợi ý:</strong> lý thuyết 5000/400 = 12.5 → 12 call. Nhưng mỗi call tốn random gauss(400, 80), có call tốn nhiều hơn 400.</p>
+<p><strong>Trả lời:</strong> Lý thuyết: 5000/400 = 12.5 → làm tròn xuống 12 call. Mô phỏng thật (seed 42): các call tốn 388, 386, 391, 456, 389, 280, 426, 378, 382, 409, 418, 493 token → 12 call spent 4796, call 13 (tốn 452) bị cắt vì 4796+452 = 5248 &gt; 5000. Headroom dư 204 token — "tiền lẻ" của budget.</p>
+
+<h3>Câu 3 (How): Exponential backoff với base=0.5s, max_retry=5 tính tổng thời gian chờ thế nào? Full jitter giảm ra sao?</h3>
+<p><strong>Gợi ý:</strong> waits = 0.5×2^0, 0.5×2^1, … = [0.5, 1.0, 2.0, 4.0, 8.0]. Full jitter: uniform(0, backoff), mean = backoff/2.</p>
+<p><strong>Trả lời:</strong> Tổng chờ không jitter = 0.5 + 1.0 + 2.0 + 4.0 + 8.0 = <strong>15.5 giây</strong>. Full jitter: mỗi lần chờ lấy ngẫu nhiên trong [0, backoff], kỳ vọng bằng backoff/2 → tổng trung bình = 15.5/2 = <strong>7.75 giây</strong>. Jitter còn giúp nhiều agent không cùng retry tại một thời điểm (tránh thundering herd).</p>
+
+<h3>Câu 4 (What if): Nếu tool <code>send_email</code> không idempotent mà vẫn retry 3 lần, điều gì xảy ra? Làm sao tránh?</h3>
+<p><strong>Gợi ý:</strong> idempotent = gọi nhiều lần mà kết quả giống nhau. send_email retry 3 lần → 3 email.</p>
+<p><strong>Trả lời:</strong> Người dùng nhận 3 email giống nhau (hoặc tạo 3 ticket, deploy 3 lần). Tránh bằng: (1) kiểm tra <code>tool.idempotent</code> trước khi retry — nếu <code>False</code> thì set <code>max_retry=0</code>; (2) dùng idempotency key phía server để dedup; (3) tách "read tools" (retry được) khỏi "write tools" (không retry) ngay từ lúc đăng ký vào registry.</p>
+
+<h3>Câu 5 (Trade-offs): Retry 5 cho success 99.93%, retry 3 cho 99.19%. Trade-off giữa success rate và latency là gì?</h3>
+<p><strong>Gợi ý:</strong> retry 5 tốn tổng chờ 15.5s, retry 3 tốn 3.5s (0.5+1+2). User có chịu chờ thêm 12 giây cho 0.74 điểm không?</p>
+<p><strong>Trả lời:</strong> Retry 5: success cao hơn 0.74 điểm, nhưng worst-case latency tăng từ 3.5s lên 15.5s (gấp 4.4 lần). Với agent tương tác (user đang chờ câu trả lời), retry 3 + budget là điểm cân bằng tốt. Với batch job chạy nền, retry 5 chấp nhận được vì không ai chờ. Ngoài ra retry nhiều hơn = nhiều call hơn = tốn nhiều token hơn — nếu mỗi retry tốn 400 token thì retry 5 tốn thêm tối đa 5×400 = 2000 token so với retry 0.</p>
+
+<h3>Câu 6 (Failure): Circuit breaker chuyển OPEN sau 5 lỗi liên tục. Nếu tool down 1 giờ, circuit breaker có giúp gì không?</h3>
+<p><strong>Gợi ý:</strong> recovery_timeout=30s. Sau 30s chuyển HALF_OPEN, thử 1 call; vẫn lỗi thì OPEN lại.</p>
+<p><strong>Trả lời:</strong> Có — mỗi 30 giây chỉ thử đúng 1 call (HALF_OPEN) thay vì gọi liên tục. Giữa 2 lần thử, request trả về fallback ngay (nhanh, không tốn tài nguyên downstream). Khi tool hồi phục, call thử thành công → CLOSED, traffic đi lại bình thường. Không có circuit breaker: agent gọi liên tục vào server chết → càng làm nó chết lâu hơn, và agent cũng tốn budget vô ích.</p>
+
+<h3>Câu 7 (Verification): Làm sao kiểm chứng mô phỏng retry 1000 lượt ra 99.2% (retry=3) khớp lý thuyết 99.19%?</h3>
+<p><strong>Gợi ý:</strong> lý thuyết P(success) = 1 − 0.3⁴ = 99.19%. Mô phỏng 1000 lượt có variance ngẫu nhiên.</p>
+<p><strong>Trả lời:</strong> Công thức lý thuyết: P(success) = 1 − p^(R+1) = 1 − 0.3⁴ = <strong>99.19%</strong>. Mô phỏng 1000 lượt (seed 42) cho 992/1000 = <strong>99.2%</strong> — sai khác 0.01 điểm nằm trong biên độ sai số thống kê (standard error ≈ √(0.99×0.01/1000) ≈ 0.32%). Kiểm chứng chặt hơn: (1) tăng N lên 100.000 lượt → kết quả hội tụ về 99.19%; (2) chạy nhiều seed khác nhau và tính trung bình ± sai số chuẩn; (3) đối chiếu với histogram số attempt — phân bố phải suy giảm theo tỉ lệ p=0.3 mỗi bước.</p>
+
+<h3>Câu 8 (Connection): Typed error liên quan thế nào đến bài 25.5 (FastMCP) và 25.4 (MCP Protocol)?</h3>
+<p><strong>Gợi ý:</strong> 25.4 dạy JSON-RPC error codes, 25.5 dạy error handling trong FastMCP. Bài này kết hợp.</p>
+<p><strong>Trả lời:</strong> Bài 25.4 giới thiệu JSON-RPC error codes (−32600 Invalid Request, −32602 Invalid params, −32001 Request timeout). Bài 25.5 dạy cách FastMCP tự động bắt exception và trả về error message cho LLM. Bài 25.6 nối hai bài đó: typed error phân loại lỗi thành retry được (timeout, rate-limit) và không retry được (validation, permission), rồi map sang JSON-RPC error codes. Đây cũng là cầu sang bài 25.7 (Structured Outputs) — cùng triết lý ràng buộc output bằng JSON Schema thay vì bắt lỗi sau khi sinh.</p>
+
+<h3>Câu 9 (Application): Trong dự án thật, bạn triển khai 5 cơ chế theo thứ tự nào? Ưu tiên gì?</h3>
+<p><strong>Gợi ý:</strong> từ prototype đến production. Cái nào cần trước để agent chạy ổn định?</p>
+<p><strong>Trả lời:</strong> Thứ tự ưu tiên: (1) <strong>Typed error</strong> — không phân loại được lỗi thì không biết gì đang xảy ra. (2) <strong>Retry + backoff</strong> — nâng success rate từ ~70% lên ~99% cho lỗi tạm thời. (3) <strong>Budget</strong> — chặn runaway agent, kiểm soát chi phí. (4) <strong>Registry</strong> — khi số tool vượt 3 và nhiều agent dùng chung, cần discovery + versioning. (5) <strong>Circuit breaker</strong> — chỉ thêm khi tool downstream hay chết thật sự. Prototype chỉ cần (1)+(2); trước khi lên production phải có đủ cả 5.</p>
+</section>
+
+<section id="s8"><h2>8. Mastery Checklist</h2>
+<ul>
+<li>☐ Giải thích được vì sao cần tool registry (discovery, versioning, idempotency)</li>
+<li>☐ Tự viết được ToolRegistry với register(), get(), find_by_tag()</li>
+<li>☐ Đặt được budget token/call/time và giải thích cơ chế cắt luồng</li>
+<li>☐ Tính được tổng thời gian chờ backoff: base=0.5s, max_retry=5 → 15.5s (7.75s với full jitter)</li>
+<li>☐ Giải thích được jitter tránh thundering herd</li>
+<li>☐ Phân biệt được lỗi retry được (timeout, rate_limit, internal) và không retry được (validation, permission, not_found)</li>
+<li>☐ Map được typed error sang MCP error code (JSON-RPC: −32602, −32603, −32000…)</li>
+<li>☐ Giải thích được 3 trạng thái circuit breaker (closed, open, half_open)</li>
+<li>☐ Đo được % thành công trước/sau retry: episode 18.5% → 95.8%</li>
+</ul>
+
+<h3>Mini project</h3>
+<p><strong>Đề bài:</strong> Xây một agent gọi 3 tool (<code>search_docs</code>, <code>fetch_url</code> — idempotent; <code>send_email</code> — không idempotent) chạy 100 lượt, mỗi lượt 5 call, lỗi mỗi call 30%. Yêu cầu:</p>
+<ol>
+<li>Đăng ký 3 tool vào registry với tag và cờ idempotent</li>
+<li>Đặt budget 5000 token, avg 400 token/call — ghi lại call bị cắt</li>
+<li>Retry 3 lần + full jitter cho tool idempotent; <code>max_retry=0</code> cho send_email</li>
+<li>Phân loại lỗi bằng typed error, map sang MCP error code</li>
+<li>In bảng % thành công trước (retry=0) và sau (retry=3), đối chiếu với lý thuyết 16.8% và 96.0%</li>
+</ol>
+<p><strong>Gợi ý:</strong> dùng lại code mục Implementation; mô phỏng lỗi bằng <code>random.random() &lt; 0.30</code>; seed cố định để kết quả tái lập được.</p>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+
+</body>
+</html>

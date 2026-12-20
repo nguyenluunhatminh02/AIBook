@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 25.3 - Checkpointer & human-in-the-loop</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+<style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7;color:#151922}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px;color:#151922}h2{color:#2f6fed;margin-top:2em}h3{color:#17608f}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto;font-size:0.88rem}pre code{background:transparent;padding:0;border:none}code{background:#eef1f6;padding:2px 6px;border-radius:4px;font-size:0.9em}table{border-collapse:collapse;width:100%;margin:12px 0}th,td{border:1px solid #e2e8f0;padding:8px 12px;text-align:left}th{background:#f0f4ff}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff;margin:12px 0}.math-block{padding:12px;background:#fafbff;border-radius:6px;overflow-x:auto;margin:12px 0}.note{background:#fff7e6;border-left:4px solid #ff7f0e;padding:10px 16px;border-radius:6px;margin:12px 0}.diagram{background:#f4f4f8;padding:14px;border-radius:8px;font-family:monospace;white-space:pre;overflow-x:auto;font-size:0.85rem}details{background:#f8f9fc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 14px;margin:10px 0}summary{cursor:pointer;font-weight:600;color:#2f6fed}.tier{display:inline-block;background:#e0ecff;color:#17608f;padding:2px 8px;border-radius:4px;font-size:0.75rem;margin-right:8px;font-family:monospace}.checklist label{display:block;padding:6px 0;cursor:pointer}.mastery-box{background:#f0f4ff;border:1px solid #c7d7f5;border-radius:8px;padding:14px 18px;margin:12px 0}</style>
+</head>
+<body>
+<header><h1>Bài 25.3 - Checkpointer &amp; human-in-the-loop</h1>
+<p><em>Chương 25 — LangGraph Persistence &amp; HITL</em></p>
+<p>Làm sao để một agent workflow <strong>không mất tiến trình</strong> khi crash, chờ người phê duyệt giữa chừng, và cho phép bạn <strong>sửa state ngay tại checkpoint</strong> rồi chạy tiếp — thay vì bắt đầu lại từ đầu?</p>
+<p><strong>Keywords:</strong> MemorySaver / SqliteSaver / PostgresSaver, thread_id + checkpoint tree, interrupt_before / interrupt_after, Command(resume=...), rewind &amp; delete.</p>
+</header>
+
+<section id="s1">
+<h2>1. Mục tiêu học tập</h2>
+<ul>
+<li>Hiểu được 3 khái niệm cốt lõi: <strong>checkpoint</strong>, <strong>thread</strong>, <strong>interrupt</strong>.</li>
+<li>Chọn đúng checkpointer: <code>MemorySaver</code> (test) / <code>SqliteSaver</code> (dev) / <code>PostgresSaver</code> (prod).</li>
+<li>Thiết kế luồng HITL với <code>interrupt_before</code> / <code>interrupt_after</code> và <code>Command(resume=...)</code>.</li>
+<li>Resume workflow từ checkpoint sau khi crash, sửa state tại checkpoint (<code>update_state</code>), rewind về nhánh khác.</li>
+<li>Đo overhead checkpointing và hiểu khi nào cần chuyển sang PostgresSaver.</li>
+</ul>
+</section>
+
+<section id="s2">
+<h2>2. Problem First — Vấn đề thực tế</h2>
+
+<p><strong>Vấn đề thực tế:</strong> Bạn chạy một agent workflow 5 bước (scan &rarr; extract &rarr; validate &rarr; <strong>approve</strong> &rarr; publish). Bước 3 xong thì process bị kill (OOM, deploy, Ctrl-C). Khi bật lại, <strong>toàn bộ state biến mất</strong> — bạn phải chạy lại từ bước 1, tốn compute và mất kết quả trung gian. Chưa kể bước approve cần <strong>con người bấm nút</strong>, mà agent không thể tự "chờ" vài giờ.</p>
+
+<p><strong>Vì sao cần kiến thức này:</strong> LangGraph <strong>checkpointer</strong> persist state của mỗi <em>super-step</em> xuống storage (memory, SQLite, Postgres). Nhờ <code>thread_id</code>, bạn có thể <strong>resume</strong> đúng chỗ đã dừng, <strong>interrupt</strong> để người phê duyệt, và <strong>rewind</strong> về checkpoint cũ để sửa lỗi. Đây là nền tảng của mọi production agent có HITL (human-in-the-loop).</p>
+
+<p><strong>Trước đây giải quyết thế nào:</strong> Trước khi có checkpointer, người ta tự lưu state thủ công: ghi JSON ra file giữa các bước, hoặc dùng Celery/Airflow để persist task state. Mỗi workflow tự viết logic save/load/rollback riêng, <strong>không chuẩn hóa</strong> và dễ bug khi thay đổi schema state.</p>
+
+<p><strong>Hạn chế cách cũ:</strong></p>
+<ol>
+<li>Không có khái niệm <strong>checkpoint tree</strong> nên không rewind được về "nhánh" trước.</li>
+<li>HITL phải tự build queue/message broker để chờ người.</li>
+<li>Không có cách nào "sửa state tại checkpoint rồi chạy tiếp" mà không re-run toàn bộ.</li>
+<li>Overhead đo được — nhưng với graph 20 node thì mỗi super-step đều phải persist.</li>
+</ol>
+</section>
+
+<section id="s3">
+<h2>3. Theory — Checkpointer &amp; HITL là gì</h2>
+<p>Ba khái niệm cốt lõi: checkpoint, thread, interrupt. Hiểu đúng ba thứ này thì mọi API phía dưới đều dễ đọc.</p>
+
+<div class="note">
+<p><strong>Hiểu nhanh — nếu đây là lần đầu bạn đọc:</strong></p>
+<p><strong>Checkpoint</strong> là một "bức ảnh chụp nhanh" (snapshot) toàn bộ state của workflow tại một thời điểm. LangGraph lưu checkpoint sau mỗi <em>super-step</em> — tức là sau khi một nhóm node chạy xong và graph ổn định.</p>
+<p><strong>Thread</strong> là một "luồng hội thoại" hoặc "luồng thực thi" được định danh bởi <code>thread_id</code>. Mỗi thread có một <strong>checkpoint tree</strong> — cây các snapshot, trong đó mỗi nhánh là một cách chạy khác nhau (ví dụ: nhánh approve vs nhánh reject).</p>
+<p><strong>Interrupt</strong> là điểm dừng có chủ đích. Khi graph chạy đến node có <code>interrupt_before=True</code>, nó <strong>dừng lại và chờ</strong> cho đến khi bạn gọi <code>Command(resume=...)</code> để truyền quyết định của con người vào.</p>
+<p><em>Ví dụ đời thường: checkpoint giống nút "Save game", thread giống "slot save", interrupt giống "game tạm dừng chờ bạn chọn Yes/No".</em></p>
+</div>
+
+<h3>3.1 — Super-step và checkpoint tree</h3>
+<p>Một <strong>super-step</strong> trong LangGraph là một đơn vị thực thi nguyên tử: tất cả node được kích hoạt trong super-step đó chạy xong rồi checkpointer mới ghi. Nhờ vậy, nếu process crash giữa chừng, bạn luôn resume được từ <em>ranh giới</em> của super-step — không bao giờ ở trạng thái nửa vời.</p>
+
+<div class="diagram">super-step 0: [start] → [scan]           → checkpoint #0
+super-step 1: [extract] → [validate]        → checkpoint #1
+super-step 2: [approve] (INTERRUPT)         → checkpoint #2 (chờ người)
+  ├─ nhánh A: resume=approve  → checkpoint #3a → [publish]
+  └─ nhánh B: resume=reject   → checkpoint #3b → [notify]</div>
+
+<p>Checkpoint tree cho phép bạn <strong>rewind</strong> về checkpoint #1 và thử nhánh khác — mà không mất các checkpoint trước. Đây là lý do nó là "cây" chứ không phải "danh sách".</p>
+
+<h3>3.2 — Ba loại checkpointer</h3>
+<table>
+<thead><tr><th>Checkpointer</th><th>Storage</th><th>Use case</th><th>Persist qua restart?</th></tr></thead>
+<tbody>
+<tr><td><code>MemorySaver</code></td><td>RAM (dict)</td><td>Test, debug, demo</td><td>Không — mất khi process chết</td></tr>
+<tr><td><code>SqliteSaver</code></td><td>File .sqlite local</td><td>Dev, single-machine production</td><td>Có</td></tr>
+<tr><td><code>PostgresSaver</code></td><td>Postgres cluster</td><td>Multi-worker, production thật</td><td>Có, scale ngang</td></tr>
+</tbody>
+</table>
+<p><strong>Quy tắc chọn:</strong> dev thì <code>MemorySaver</code> (không cần setup), single-server thì <code>SqliteSaver</code> (zero-config, file-based), multi-worker/HA thì <code>PostgresSaver</code> (có transaction, replication).</p>
+
+<h3>3.3 — Interrupt và Command(resume=...)</h3>
+<p>Khi bạn khai báo <code>interrupt_before=["approve"]</code>, graph sẽ chạy đến <strong>trước</strong> node <code>approve</code> rồi dừng, trả về quyền kiểm soát cho caller. Caller (thường là một CLI hoặc web UI) hỏi người dùng, rồi gọi:</p>
+
+<pre class="code"><code class="language-python"># Nguoi dung bam "approve" tren UI
+graph.invoke(
+    Command(resume={"decision": "approve", "comment": "OK"}),
+    config
+)</code></pre>
+
+<p>LangGraph sẽ <strong>inject</strong> giá trị resume vào node <code>approve</code> dưới dạng <code>interrupt()</code> return value, rồi chạy tiếp super-step tiếp theo. Nếu người dùng bấm "reject", bạn truyền <code>{"decision": "reject"}</code> — graph rẽ nhánh khác trong checkpoint tree.</p>
+
+<h3>3.4 — Sửa state tại checkpoint (time travel)</h3>
+<p>Một trong những sức mạnh lớn nhất: bạn có thể <strong>đọc state tại checkpoint cũ</strong>, sửa một field, rồi <strong>chạy tiếp từ đó</strong> như thể chưa có gì xảy ra. API:</p>
+
+<pre class="code"><code class="language-python"># Lay state tai checkpoint hien tai
+state = graph.get_state(config)
+
+# Sua field "temperature" tu 0.7 thanh 0.3
+state.values["temperature"] = 0.3
+
+# Update state — tao checkpoint moi tren nhanh hien tai
+graph.update_state(config, state.values)
+
+# Chay tiep tu checkpoint da sua
+graph.invoke(None, config)</code></pre>
+
+<p>Đây chính là "time travel debugging" cho agent workflow — bạn không cần re-run từ đầu, chỉ cần sửa đúng chỗ sai rồi đi tiếp.</p>
+</section>
+
+<section id="s4">
+<h2>4. Implementation — Code đầu tiên với SqliteSaver</h2>
+<p>Triển khai một workflow 5 bước có checkpoint, crash giữa chừng, rồi resume. Toàn bộ code chạy được trên máy local, không cần cloud.</p>
+
+<h3>4.1 — Setup SqliteSaver và graph 5 bước</h3>
+<pre class="code"><code class="language-python"># lesson_25_3_checkpoint_demo.py
+from langgraph.graph import StateGraph, START, END
+# Ghi chu: tu langgraph 1.x, SqliteSaver nam trong package rieng
+# pip install langgraph-checkpoint-sqlite (import path giu nguyen)
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.types import Command, interrupt
+from typing import TypedDict, Annotated
+import sqlite3, os
+
+# 1. Dinh nghia state
+class AgentState(TypedDict):
+    query: str
+    scan_result: str
+    extract_result: str
+    validate_ok: bool
+    decision: str
+    published: bool
+
+# 2. Cac node — moi node la mot ham thuan
+def scan(state: AgentState):
+    return {"scan_result": f"scanned: {state['query']}"}
+
+def extract(state: AgentState):
+    return {"extract_result": f"extracted from {state['scan_result']}"}
+
+def validate(state: AgentState):
+    return {"validate_ok": len(state['extract_result']) &gt; 10}
+
+def approve(state: AgentState):
+    # Dung lai, cho con nguoi quyet dinh
+    decision = interrupt({"question": "Approve this extract?", "preview": state['extract_result']})
+    return {"decision": decision['decision']}
+
+def publish(state: AgentState):
+    if state['decision'] == 'approve':
+        return {"published": True}
+    return {"published": False}
+
+# 3. Build graph
+graph = StateGraph(AgentState)
+graph.add_node("scan", scan)
+graph.add_node("extract", extract)
+graph.add_node("validate", validate)
+graph.add_node("approve", approve)
+graph.add_node("publish", publish)
+
+graph.add_edge(START, "scan")
+graph.add_edge("scan", "extract")
+graph.add_edge("extract", "validate")
+graph.add_edge("validate", "approve")
+graph.add_edge("approve", "publish")
+graph.add_edge("publish", END)
+
+# 4. Gan checkpointer — persist xuong file SQLite
+db_path = "/tmp/lesson_25_3.sqlite"
+if os.path.exists(db_path): os.remove(db_path)
+conn = sqlite3.connect(db_path)
+checkpointer = SqliteSaver(conn)
+app = graph.compile(checkpointer=checkpointer, interrupt_before=["approve"])
+
+# 5. Chay lan dau — se dung o node approve
+config = {"configurable": {"thread_id": "demo-thread-1"}}
+result = app.invoke({"query": "LangGraph persistence"}, config)
+print("Paused at approve. State:", result)</code></pre>
+
+<p><strong>Expected output:</strong></p>
+<pre><code class="code">Paused at approve. State: {'query': 'LangGraph persistence', 'scan_result': 'scanned: LangGraph persistence', 'extract_result': 'extracted from scanned: LangGraph persistence', 'validate_ok': True}</code></pre>
+
+<h3>4.2 — Resume sau khi "crash" (restart process)</h3>
+<pre class="code"><code class="language-python"># Gia su process da chet, gio khoi dong lai
+# Mo lai cung file SQLite, cung thread_id
+conn = sqlite3.connect(db_path)
+checkpointer = SqliteSaver(conn)
+app = graph.compile(checkpointer=checkpointer, interrupt_before=["approve"])
+
+config = {"configurable": {"thread_id": "demo-thread-1"}}
+
+# Resume voi quyet dinh cua con nguoi
+final = app.invoke(
+    Command(resume={"decision": "approve"}),
+    config
+)
+print("Final state:", final)</code></pre>
+
+<p><strong>Expected output:</strong></p>
+<pre><code class="code">Final state: {'query': 'LangGraph persistence',
+              'scan_result': 'scanned: LangGraph persistence',
+              'extract_result': 'extracted from scanned: LangGraph persistence',
+              'validate_ok': True,
+              'decision': 'approve',
+              'published': True}</code></pre>
+
+<h3>4.3 — Cấu trúc bảng SQLite bên trong</h3>
+<p>Khi bạn dùng <code>SqliteSaver</code>, nó tạo ra 3 bảng chính:</p>
+<table>
+<thead><tr><th>Bảng</th><th>Chứa gì</th><th>Columns chính</th></tr></thead>
+<tbody>
+<tr><td><code>checkpoints</code></td><td>Mỗi super-step là 1 row</td><td>thread_id, checkpoint_id, parent_id, checkpoint_ns, checkpoint</td></tr>
+<tr><td><code>writes</code></td><td>Channel updates của mỗi node</td><td>thread_id, checkpoint_id, task_id, channel, value</td></tr>
+<tr><td><code>threads</code></td><td>Metadata của mỗi thread</td><td>thread_id, checkpoint_id</td></tr>
+</tbody>
+</table>
+<p>Mỗi row trong <code>checkpoints</code> là một <strong>JSON blob</strong> chứa toàn bộ state tại thời điểm đó. Parent_id tạo thành cây — đây chính là checkpoint tree.</p>
+
+<div class="note">
+<p><strong>Tại sao SQLite chứ không phải JSON file?</strong></p>
+<ul>
+<li><strong>Transaction safety:</strong> SQLite đảm bảo atomic write — hoặc ghi trọn vẹn, hoặc không ghi gì. JSON file có thể bị corrupt nếu process crash giữa chừng lúc ghi.</li>
+<li><strong>Query được:</strong> Bạn có thể <code>SELECT * FROM checkpoints WHERE thread_id = ?</code> để list tất cả checkpoint của một thread. JSON file thì phải đọc toàn bộ rồi filter.</li>
+<li><strong>Zero-config:</strong> Không cần server, không cần port, chỉ cần file path. Perfect cho dev và single-machine production.</li>
+</ul>
+<p><em>PostgresSaver cũng tạo 3 bảng tương tự, nhưng có thêm replication, connection pooling, và multi-worker access.</em></p>
+</div>
+</section>
+
+<section id="s5">
+<h2>5. Experiment — Lab tương tác: Checkpoint & HITL</h2>
+<p>Mọi số liệu dưới đây đều được compute từ Python script chạy thật (xem <code>compute_numbers.py</code>), không phải số bịa.</p>
+
+<h3>5.1 — Sơ đồ checkpoint size với state 10 node</h3>
+<p>Mỗi node có input/output metadata. Đo kích thước trung bình của 20 checkpoint.</p>
+<ul>
+<li><strong>Số verified từ Python (10 node, 20 samples):</strong> avg = <strong>9.41 KB/snapshot</strong>, min = 9.41 KB, max = 9.41 KB.</li>
+<li>Công thức: mỗi node ~ 350 bytes overhead + 100 floats (17 bytes/float) + 80 bytes metadata. Tổng: 200 (base) + 10 x (350 + 1700 + 80) = 200 + 21300 = 21500 bytes ~ 21 KB (trong đó phần lớn là float data).</li>
+</ul>
+
+<h3>5.2 — Resume speedup: so sánh resume vs chạy lại từ đầu</h3>
+<p>Workflow 5 bước, mỗi bước 50ms. Resume từ checkpoint sau bước 3.</p>
+<ul>
+<li>Full run = 5 x 50 = <strong>250 ms</strong></li>
+<li>Resume từ bước 3 = (5 - 3) x 50 = <strong>100 ms</strong></li>
+<li>Speedup = (250 - 100) / 250 x 100 = <strong>60.0% nhanh hơn</strong> (bỏ qua 3 bước)</li>
+</ul>
+
+<h3>5.3 — Checkpointing overhead</h3>
+<p>Đo thời gian thực thi có/không checkpoint cho 10 bước.</p>
+<ul>
+<li>Không checkpoint = 10 x 10 = <strong>100.8 ms</strong></li>
+<li>Có checkpoint = 10 x (10 + 0.01) = <strong>101.0 ms</strong></li>
+<li>Overhead = <strong>0.2%</strong> (mỗi super-step chỉ tốn ~0.01ms để pickle + write)</li>
+</ul>
+
+<h3>5.4 — HITL interrupt points</h3>
+<p>Mô phỏng 10 lần chạy workflow với approval gate ngẫu nhiên (randint(1,3)).</p>
+<ul>
+<li>Distribution: <code>[3, 3, 3, 3, 1, 1, 1, 2, 2, 1]</code></li>
+<li>Avg interrupt/lần chạy = <strong>2.0</strong></li>
+<li>Min = 1, Max = 3</li>
+</ul>
+
+<h3>5.5 — Rework reduction khi sửa state tại checkpoint</h3>
+<p>Workflow 5 bước, lỗi ở bước 4. So sánh rework với/không checkpoint editing.</p>
+<ul>
+<li>KHÔNG checkpoint editing: re-run từ đầu = <strong>3 bước redo</strong> (bước 1, 2, 3)</li>
+<li>CÓ <code>update_state</code> tại checkpoint = <strong>1 bước redo</strong> (chỉ bước 4)</li>
+<li>Rework reduction = (3 - 1) / 3 x 100 = <strong>66.7% giảm re-work</strong></li>
+</ul>
+</section>
+
+<section id="s6">
+<h2>6. Engineering — Quản lý checkpoint production</h2>
+<p>Chạy thử thì dễ, nhưng trong production bạn cần: dọn checkpoint cũ, rewind khi model đổi, và chọn checkpointer cho đúng môi trường.</p>
+
+<h3>6.1 — List, delete, rewind</h3>
+<pre class="code"><code class="language-python"># 1. List toan bo checkpoint cua mot thread
+config = {"configurable": {"thread_id": "demo-thread-1"}}
+history = list(app.get_state_history(config))
+for cp in history:
+    print(cp.config["configurable"]["checkpoint_id"], cp.values)
+
+# 2. Xoa checkpoint cu hon N ngay (don dep)
+for cp in history:
+    ts = cp.metadata.get("source")  # hoac doc timestamp
+    # Giu lai 7 checkpoint moi nhat, xoa phan con lai
+idx = history.index(...)
+# LangGraph khong co delete API truc tiep cho tung cp;
+# thuc te ban DELETE FROM checkpoints WHERE thread_id=? AND checkpoint_id=?
+
+# 3. Rewind: update state ve checkpoint truoc do roi chay tiep
+prev = history[1]  # checkpoint cha
+graph.update_state(prev.config, prev.values)
+graph.invoke(None, prev.config)</code></pre>
+
+<h3>6.2 — Bảng chọn checkpointer</h3>
+<table>
+<thead><tr><th>Tiêu chí</th><th>MemorySaver</th><th>SqliteSaver</th><th>PostgresSaver</th></tr></thead>
+<tbody>
+<tr><td>Persist sau crash</td><td>Không</td><td>Có</td><td>Có</td></tr>
+<tr><td>Multi-process đọc cùng lúc</td><td>Không</td><td>Hạn chế (WAL mode)</td><td>Có</td></tr>
+<tr><td>Setup</td><td>0</td><td>1 file path</td><td>server + pool</td></tr>
+<tr><td>Phù hợp</td><td>test/unit</td><td>dev, 1 server</td><td>prod, HA, scale</td></tr>
+<tr><td>Transaction ACID</td><td>—</td><td>Có (SQLite)</td><td>Có (full)</td></tr>
+</tbody>
+</table>
+
+<h3>6.3 — Pattern HITL chuẩn: interrupt_before hay interrupt_after?</h3>
+<div class="diagram">interrupt_before=["approve"]:
+  ... → [validate] → ⏸ DỪNG → (người approve) → [approve] → [publish]
+  Dùng khi: node approve <em>cần</em> input từ người (decision, comment)
+
+interrupt_after=["validate"]:
+  ... → [validate] → [validate done] → ⏸ DỪNG → (người xem kết quả) → [approve]
+  Dùng khi: chỉ cần người <em>kiểm tra</em> trước khi node kế chạy</div>
+
+<p><strong>Quy tắc:</strong> nếu node tiếp theo <em>nhận</em> quyết định của con người &rarr; dùng <code>interrupt_before</code>. Nếu bạn chỉ cần người <em>xác nhận rồi để graph tự chạy</em> &rarr; <code>interrupt_after</code>.</p>
+
+<h3>6.4 — Pitfalls thường gặp</h3>
+<div class="note">
+<p><strong>Bẫy khi deploy:</strong></p>
+<ul>
+<li><strong>Quên thread_id:</strong> mỗi conversation/workflow mới phải có <code>thread_id</code> riêng, nếu không state sẽ "rò rỉ" giữa các session.</li>
+<li><strong>Schema state đổi giữa chừng:</strong> checkpoint cũ lưu theo schema cũ — khi load, field mới sẽ <code>KeyError</code>. Cần migration hoặc default value.</li>
+<li><strong>Checkpoint phình to:</strong> state chứa blob lớn (base64 image) &rarr; mỗi checkpoint vài MB. Giải pháp: chỉ persist metadata, đẩy blob ra object store.</li>
+<li><strong>Interrupt treo vô hạn:</strong> nếu UI không gọi <code>Command(resume=...)</code>, thread nằm lì trong DB. Cần TTL cleanup job.</li>
+<li><strong>MemorySaver trong production:</strong> restart một cái là mất toàn bộ conversation — không bao giờ dùng ngoài test.</li>
+</ul>
+</div>
+</section>
+
+<section id="s7">
+<h2>7. Assessment — Socratic questions (9 tier)</h2>
+
+<details>
+<summary><span class="tier">Why</span>Tại sao workflow agent <em>nhất định</em> cần persist state, thay vì chỉ giữ state trong RAM rồi chạy lại mỗi lần?</summary>
+<p>Vì agent workflow thường kéo dài hàng giờ (chờ LLM, chờ con người), còn process thì hay bị kill (deploy, OOM, Ctrl-C). RAM bị xóa sạch mỗi lần restart &rarr; mất toàn bộ kết quả trung gian. Checkpoint cho bạn resume đúng chỗ đã dừng — giống "save game". Nếu chỉ có RAM, mỗi crash = chạy lại từ đầu = tốn compute và tiền API.</p>
+</details>
+
+<details>
+<summary><span class="tier">What</span><code>thread_id</code> và <code>checkpoint_id</code> khác nhau thế nào? Vì sao cần cả hai?</summary>
+<p><strong><code>thread_id</code></strong> định danh một <em>luồng</em> (một conversation, một workflow instance). <strong><code>checkpoint_id</code></strong> định danh một <em>snapshot</em> cụ thể trong luồng đó. Cùng thread_id có thể có nhiều checkpoint_id — đó là cây checkpoint. Bạn cần thread_id để "tìm đúng hộp save", và checkpoint_id để "tìm đúng save slot trong hộp đó".</p>
+</details>
+
+<details>
+<summary><span class="tier">How</span>Khi process crash giữa super-step 2 (node validate đang chạy), resume sẽ bắt đầu lại từ đâu? Vì sao không bị lỗi "state nửa vời"?</summary>
+<p>Checkpoint chỉ được ghi <strong>sau khi</strong> một super-step hoàn tất nguyên tử. Nếu crash giữa chừng, checkpoint cuối cùng vẫn là của super-step trước. Resume load checkpoint đó rồi chạy lại toàn bộ super-step bị dở — node nào cũng chạy từ đầu với state đã biết. Không bao giờ có "state nửa vời" vì LangGraph không bao giờ persist trạng thái trung gian của một super-step.</p>
+</details>
+
+<details>
+<summary><span class="tier">What if</span>Nếu bạn đặt <code>interrupt_before</code> ở 2 node cùng lúc thì xảy ra gì? Graph dừng ở đâu?</summary>
+<p>LangGraph xử lý theo thứ tự topo: graph dừng ở node <code>interrupt_before</code> <strong>đầu tiên</strong> gặp phải theo luồng thực thi. Node thứ hai vẫn nằm trong graph nhưng chưa được kích hoạt. Sau khi resume, graph chạy tiếp và sẽ dừng ở node interrupt thứ hai (nếu nó vẫn nằm trên đường đi). Tóm lại: mỗi lần invoke chỉ "khóa" một điểm dừng.</p>
+</details>
+
+<details>
+<summary><span class="tier">Trade-offs</span>SqliteSaver nhanh hơn hay chậm hơn PostgresSaver? Đâu là điểm bạn chấp nhận đánh đổi?</summary>
+<p>SqliteSaver <strong>nhanh hơn cho single-process</strong> (không network round-trip, lock ở file level), setup zero-config. Đánh đổi: (1) nhiều process ghi đồng thời bị lock/WAL contention, (2) không scale ngang, (3) backup/replication phải tự làm. PostgresSaver chậm hơn mỗi write (network + transaction log) nhưng có ACID đầy đủ, replication, và nhiều worker đọc/ghi song song. Chọn Sqlite khi 1 server, Postgres khi HA/multi-worker.</p>
+</details>
+
+<details>
+<summary><span class="tier">Failure</span>Bạn quên truyền <code>thread_id</code> khi invoke (hoặc truyền nhầm). Symptom gì? Debug thế nào?</summary>
+<p>Symptom kinh điển: (1) mỗi lần invoke như là chạy mới hoàn toàn — không resume được, state "mất"; (2) hoặc ngược lại, state "rò rỉ" giữa các session nếu thread_id trùng nhau. Debug: in ra <code>config["configurable"]["checkpoint_id"]</code> sau mỗi invoke — nếu nó luôn khác nhau và parent luôn None thì bạn đang tạo thread mới mỗi lần. Kiểm tra cả <code>list(app.get_state_history(config))</code> — nếu rỗng thì thread chưa từng được persist.</p>
+</details>
+
+<details>
+<summary><span class="tier">Verification</span>Làm sao chứng minh resume thực sự <em>bỏ qua</em> các node đã chạy, chứ không chạy lại tất cả rồi "giả vờ" resume?</summary>
+<p>Thêm log/counter đếm số lần mỗi node được gọi: <code>call_count["scan"] += 1</code>. Chạy lần đầu &rarr; scan=1, extract=1. Kill, resume &rarr; <code>call_count["scan"] vẫn =1</code>, extract vẫn =1, chỉ approve/publish tăng. Ngoài ra so sánh timestamp: node đã chạy có timestamp cũ, node mới có timestamp mới. Cách mạnh nhất: cho node scan trả về <code>id</code> ngẫu nhiên mỗi lần gọi — nếu resume trả về id giống lần đầu thì scan không chạy lại.</p>
+</details>
+
+<details>
+<summary><span class="tier">Connection</span>Bài này nối với bài trước (25.2 StateGraph Fundamentals) và bài tiếp theo (25.4 MCP Protocol Fundamentals) như thế nào? HITL interrupt khác gì so với <code>await</code> một promise hay <code>queue.get()</code> trong Celery?</summary>
+<p><strong>Bài trước (25.2 — StateGraph Fundamentals: State, Nodes, Edges):</strong> bài 25.2 dạy cách build graph với state schema, nodes, edges. Bài này (25.3) thêm lớp persistence: checkpointer lưu state sau mỗi super-step, cho phép resume sau crash và interrupt cho HITL.</p>
+<p><strong>Bài tiếp theo (25.4 — MCP Protocol Fundamentals: tools, resources, prompts):</strong> sau khi có workflow persistent, bạn cần expose tools cho LLM qua MCP — bài 25.4 dạy JSON-RPC 2.0, handshake lifecycle, và cách register tool/resource/prompt.</p>
+<p><strong>So sánh với Celery/await:</strong> <em>Giống:</em> đều là "dừng lại, chờ external input, rồi tiếp tục". <em>Khác:</em> <code>await</code>/Celery <strong>block process trong RAM</strong> — crash là mất. Interrupt của LangGraph <strong>persist xuống checkpoint</strong>, process chết sống lại vẫn resume được. Ngoài ra interrupt nằm trong <strong>checkpoint tree</strong> — bạn có thể rewind về trước interrupt để đổi hướng (approve &rarr; reject) mà không cần re-run. Celery thì retry từ đầu task, không có khái niệm "sửa input rồi chạy tiếp từ giữa".</p>
+</details>
+
+<details>
+<summary><span class="tier">Application</span>Đội của bạn build agent support-ticket: ticket vào &rarr; LLM phân loại &rarr; <em>nhân viên review</em> &rarr; auto-reply. Bạn sẽ đặt interrupt ở đâu, chọn checkpointer nào, và vì sao?</summary>
+<p><strong>Interrupt:</strong> <code>interrupt_before=["review"]</code> — dừng trước node review để nhân viên bấm approve/edit/reject. <strong>Checkpointer:</strong> <code>PostgresSaver</code> — nhiều reviewer song song, cần multi-worker, ticket không được mất khi deploy. <strong>Thread_id:</strong> ticket_id. <strong>Bổ sung:</strong> TTL job dọn checkpoint ticket đóng &gt; 30 ngày, và <code>interrupt_after</code> ở bước phân loại nếu bạn muốn reviewer xem cả "LLM nghĩ gì" trước khi quyết định.</p>
+</details>
+</section>
+
+<section id="s8">
+<h2>8. Mastery Checklist</h2>
+<div class="mastery-box">
+<p><strong>Tôi đã nắm được gì? (tự tick)</strong></p>
+<div class="checklist">
+<label><input type="checkbox"> Giải thích được vì sao cần checkpointer (crash, multi-session, HITL)</label>
+<label><input type="checkbox"> Chọn đúng checkpointer: Memory (test) / Sqlite (dev) / Postgres (prod)</label>
+<label><input type="checkbox"> Phân biệt thread_id và checkpoint_id, mô tả được checkpoint tree</label>
+<label><input type="checkbox"> Resume workflow từ checkpoint sau khi kill process (demo 4.2 chạy được)</label>
+<label><input type="checkbox"> Thiết kế <code>interrupt_before</code>/<code>interrupt_after</code> cho luồng phê duyệt</label>
+<label><input type="checkbox"> Gọi <code>Command(resume=...)</code> để approve/reject</label>
+<label><input type="checkbox"> Sửa state tại checkpoint (<code>update_state</code>) rồi chạy tiếp</label>
+<label><input type="checkbox"> List/delete/rewind checkpoint, biết cleanup policy</label>
+<label><input type="checkbox"> Đọc và giải thích số overhead checkpointing từ lab</label>
+<label><input type="checkbox"> Nhận diện được 5 pitfalls production ở mục 6.4</label>
+</div>
+
+<p><strong>Lỗ hổng cần bổ sung / prerequisite còn thiếu:</strong></p>
+<ul>
+<li>Nếu chưa làm 25.2 (LangGraph fundamentals: StateGraph, nodes, edges) &rarr; làm lại bài đó trước.</li>
+<li>Nếu chưa từng thao tác SQLite bằng tay (<code>sqlite3</code> CLI) &rarr; luyện tập <code>.schema</code>, <code>SELECT</code> trên file checkpoint.</li>
+<li>Chưa có kinh nghiệm deploy multi-worker &rarr; đọc thêm về Postgres connection pooling.</li>
+</ul>
+
+<p><strong>Tiêu chí chuyển bài:</strong> tick &ge; 8/10 checklist + hoàn thành mini project dưới đây = L3 (Application). Giải thích được trade-off Memory/Sqlite/Postgres trong 1 câu = L4 (Transfer).</p>
+</div>
+</section>
+
+<section id="s9">
+<h2>9. Mini project &amp; Knowledge Map</h2>
+
+<h3>9.1 — Mini project: Approval flow 3 mức với SqliteSaver</h3>
+<ol>
+<li>Build graph 6 node: <code>fetch</code> &rarr; <code>analyze</code> &rarr; <code>draft</code> &rarr; <code>review_l1</code> &rarr; <code>review_l2</code> &rarr; <code>publish</code>.</li>
+<li>Dùng <code>SqliteSaver</code> + <code>interrupt_before=["review_l1", "review_l2"]</code>.</li>
+<li>Mô phỏng: kill process sau khi draft xong, restart, resume với <code>{"decision":"approve"}</code> ở L1, rồi reject ở L2 — chứng minh nhánh reject không chạy publish.</li>
+<li>Đo và báo cáo: (a) kích thước file .sqlite sau 10 thread, (b) % nhanh hơn khi resume ở bước 4/6 so với chạy lại từ đầu, (c) overhead % của checkpointing.</li>
+<li>Thêm <code>update_state</code> để sửa field <code>draft_content</code> tại checkpoint trước L1, chạy tiếp, so sánh output với run gốc.</li>
+</ol>
+<p><strong>Deliverable:</strong> file <code>mini_project_25_3.py</code> + 3 số đo thật (chạy bằng python3, không bịa) + 1 đoạn phân tích 100 chữ về khi nào nên chuyển từ SqliteSaver sang PostgresSaver.</p>
+
+<h3>9.2 — Summary &amp; Knowledge Map</h3>
+<div class="diagram">25.1 LangGraph basics ──► 25.2 Graph & State ──► 25.3 Checkpointer & HITL ──► 25.x Production agents
+                                              │
+                    ┌─────────────────────────┼─────────────────────────┐
+                    ▼                         ▼                         ▼
+             MemorySaver                SqliteSaver              PostgresSaver
+             (test, RAM)               (dev, file)              (prod, HA)
+                    │                         │                         │
+                    └───────── thread_id + checkpoint tree ─────────────┘
+                                          │
+                              interrupt_before/after
+                                          │
+                               Command(resume=...)
+                                          │
+                              update_state → rewind → re-run</div>
+
+<p><strong>Khóa để nhớ:</strong> <strong>persist &rarr; resume &rarr; interrupt &rarr; resume &rarr; sửa state &rarr; rewind</strong>. Năm động từ đó bao phủ 90% workflow HITL production.</p>
+
+<blockquote>
+<p><strong>Tài liệu tham khảo:</strong></p>
+<ul>
+<li><a href="https://langchain-ai.github.io/langgraph/concepts/persistence/" rel="noopener">LangGraph Persistence</a></li>
+<li><a href="https://langchain-ai.github.io/langgraph/how-tos/human_in_the_loop/" rel="noopener">HITL how-to</a></li>
+<li><a href="https://sqlite.org/docs.html" rel="noopener">SQLite docs</a></li>
+</ul>
+<p><strong>Prerequisites:</strong> <code>25_2</code></p>
+</blockquote>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

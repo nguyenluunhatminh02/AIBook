@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 23.3 - LLM-as-Judge — thiết kế, bias, calibration</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+<style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}.math-block{padding:12px;background:#fafafa;border-radius:6px;margin:12px 0;overflow-x:auto}</style>
+</head>
+<body>
+<header><h1>Bài 23.3 - LLM-as-Judge — thiết kế, bias, calibration</h1></header>
+<p><em>MLOps · LLM Evaluation · Bias Detection · Chapter 23 · Lesson 3</em></p>
+<blockquote>Bạn cần đánh giá 10.000 câu trả lời open-ended từ LLM. Thuê human judge tốn $5.000 và 2 tuần. Bài này giải thích <strong>cách dùng LLM khác làm judge</strong>, phát hiện 3 bias nguy hiểm (position, self-enhancement, verbosity), calibrate bằng reference scores, và đo agreement với human judge (Pearson r=0.77, Spearman ρ=0.78).</blockquote>
+<p><strong>Từ khóa:</strong> LLM-as-Judge · Position bias ~16% · Self-enhancement +0.48 · ECE 0.21→0.08 · <code>run_label: PRECOMPUTED FROM PYTHON</code></p>
+
+<section id="s1">
+<h2>1. Mục tiêu học tập</h2>
+<p>Sau bài này (§23.3) bạn sẽ làm được:</p>
+<ul>
+<li><strong>Hiểu</strong> tại sao cần LLM-as-Judge: scale, speed, consistency cho open-ended evaluation — so với BLEU/ROUGE và human evaluation.</li>
+<li><strong>Thiết kế được</strong> rubric cho LLM judge: 3 dimensions (accuracy, coherence, relevance), scale 1-5, reference-guided prompting.</li>
+<li><strong>Phát hiện được</strong> 3 bias: position bias (swap A/B test, rate ~16%), self-enhancement bias (cross-model judging, delta +0.48), verbosity bias (length correlation).</li>
+<li><strong>Calibrate được</strong> LLM judge bằng reference scores: fit linear regression, tính ECE trước/sau calibration (0.21→0.08).</li>
+<li><strong>Đo được</strong> agreement với human judge: Pearson r=0.77, Spearman ρ=0.78, inter-judge consistency 0.84.</li>
+<li><strong>Biết khi nào</strong> dùng LLM judge vs human judge: LLM judge cho quick iteration, human judge cho final evaluation.</li>
+</ul>
+<p><strong>Điều kiện tiên quyết:</strong> chapter23_1 (Golden Sets &amp; Eval Harness), chapter16 (sinh chuỗi: encoder-decoder, beam search, HF pipeline), hiểu biết về prompt engineering.</p>
+<p><strong>Khái niệm chính:</strong> LLM-as-Judge · rubric · position bias · self-enhancement bias · verbosity bias · calibration · ECE · agreement.</p>
+</section>
+
+<section id="s2">
+<h2>2. Bối cảnh vấn đề</h2>
+<p><strong>Vấn đề thực tế.</strong> Bạn fine-tune GPT-4 để sinh câu trả lời cho 10.000 câu hỏi y tế. Làm sao <strong>đánh giá chất lượng</strong> khi không có ground truth (không có "đáp án đúng" cho câu hỏi mở)? Thuê 5 bác sĩ đọc 10.000 câu trả lời tốn $5.000 và 2 tuần — quá đắt và chậm cho iteration nhanh.</p>
+<p><strong>Vì sao cần kiến thức này.</strong> LLM-as-Judge cho phép bạn <strong>dùng LLM khác (hoặc chính nó) làm giám khảo</strong> — chấm điểm tự động theo rubric (accuracy, coherence, relevance). Nhanh ($50 thay vì $5.000), scale được, và consistent hơn human (không mệt, không bias ngẫu nhiên). Nhưng có <strong>3 bias nguy hiểm</strong> cần phát hiện và calibrate.</p>
+<p><strong>Trước đây giải quyết thế nào.</strong> Trước LLM-as-Judge, người ta dùng <strong>BLEU/ROUGE</strong> (so overlap với reference) hoặc <strong>human evaluation</strong> (thuê người chấm). BLEU không bắt được semantic quality (câu đúng nghĩa nhưng khác từ → BLEU thấp). Human evaluation đắt, chậm, và <strong>inter-annotator agreement</strong> thường chỉ 0.6-0.7 (2 người không đồng ý 30-40% ca).</p>
+<p><strong>Hạn chế cách cũ.</strong> BLEU/ROUGE <strong>không hiểu ngữ nghĩa</strong> — "bệnh nhân chết" và "bệnh nhân qua đời" có BLEU = 0 dù cùng nghĩa. Human evaluation <strong>không scale được</strong> — 10.000 câu × 5 phút/câu = 833 giờ. LLM-as-Judge giải quyết bằng <strong>automatic semantic evaluation</strong>: nhanh, rẻ, hiểu ngữ nghĩa, nhưng cần phát hiện bias (position, self-enhancement, verbosity) và calibrate bằng reference scores.</p>
+</section>
+
+<section id="s3">
+<h2>3. Lý thuyết — Khái niệm &amp; nền tảng toán học</h2>
+<p>Học theo paper <em>Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena</em> (Zheng et al., 2023) — mỗi khái niệm có bản tiếng Anh bên cạnh bản tiếng Việt.</p>
+
+<h3>3.1 Hiểu nhanh — nếu đây là lần đầu bạn đọc</h3>
+<p><strong>Ví dụ đời thường:</strong> Bạn tổ chức cuộc thi nấu ăn với 1.000 món. Thuê 10 đầu bếp chuyên nghiệp chấm từng món tốn $50.000 và 1 tháng. Thay vào đó, bạn dùng <strong>3 đầu bếp AI</strong> (LLM) chấm tự động — tốn $500 và 1 ngày. Nhưng 3 đầu bếp AI có <strong>3 tật xấu</strong>: (1) thích món nào xuất hiện trước (position bias), (2) thích món do chính mình nấu (self-enhancement), (3) thích món nào dài dòng hơn (verbosity bias). Bài này dạy bạn <strong>phát hiện và sửa</strong> 3 tật đó.</p>
+<p><strong>Bài này học gì:</strong> Thiết kế rubric cho LLM judge (dimension: accuracy, coherence, relevance; scale: 1-5; reference-guided), phát hiện 3 bias bằng swap A/B test và cross-model judging, calibrate bằng linear regression (ECE 0.21→0.08), và đo agreement với human judge (Pearson r=0.77, Spearman ρ=0.78).</p>
+<p><strong>Sau bài này bạn sẽ:</strong> thiết kế được prompt cho LLM judge, chạy swap A/B test để đo position bias, calibrate judge score bằng reference examples, và biết khi nào dùng LLM judge vs human judge.</p>
+<blockquote><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong> LLM-as-Judge = dùng LLM làm giám khảo (chấm điểm câu trả lời) · rubric = bảng tiêu chí chấm điểm (accuracy, coherence, relevance) · position bias = bias vị trí (thích câu xuất hiện trước/sau) · self-enhancement bias = bias tự yêu (thích sản phẩm của mình) · verbosity bias = bias dài dòng (thích câu trả lời dài hơn) · calibration = hiệu chỉnh (so judge score vs human score, fit linear regression) · ECE (Expected Calibration Error) = sai số hiệu chỉnh kỳ vọng (càng nhỏ càng tốt).</blockquote>
+
+<h3>3.2 Định nghĩa</h3>
+<blockquote><span><em>LLM-as-Judge is the process of using a large language model to evaluate the quality of outputs from another LLM (or itself) according to a predefined rubric with dimensions (accuracy, coherence, relevance) and a scale (1-5).</em></span><br><strong>Tiếng Việt:</strong> LLM-as-Judge là quá trình <strong>dùng một mô hình ngôn ngữ lớn (LLM) để đánh giá chất lượng</strong> đầu ra của một LLM khác (hoặc chính nó) theo một <strong>bảng tiêu chí (rubric)</strong> có các chiều (dimensions: accuracy, coherence, relevance) và thang điểm (scale: 1-5). Kết quả là một điểm số (score) cho mỗi câu trả lời, dùng để so sánh model, chọn best checkpoint, hoặc monitor quality theo thời gian.</blockquote>
+
+<h3>3.3 Thuật ngữ gặp trong bài — "nghĩa là gì?"</h3>
+<ul>
+<li><strong>💡 "rubric" nghĩa là gì?</strong> "Rubric" = bảng tiêu chí chấm điểm. Ví dụ: accuracy (0-5 điểm: 0 = sai hoàn toàn, 5 = đúng 100%), coherence (0-5: 0 = lộn xộn, 5 = mạch lạc), relevance (0-5: 0 = không liên quan, 5 = trả lời đúng câu hỏi). Rubric giúp judge <strong>chấm nhất quán</strong> — không phải "thích thì cho điểm cao".</li>
+<li><strong>💡 "position bias" nghĩa là gì?</strong> "Position" = vị trí. Position bias là hiện tượng judge <strong>thích câu trả lời xuất hiện ở vị trí cụ thể</strong> (thường là câu đầu tiên). Ví dụ: đưa 2 câu A và B cho judge, nếu A xuất hiện trước → judge cho A điểm cao hơn 0.3 điểm trung bình. Đo bằng <strong>swap A/B test</strong>: đổi vị trí A và B, xem judge có đổi preference không. Bias rate ~16% nghĩa là 16% ca judge đổi ý khi swap.</li>
+<li><strong>💡 "self-enhancement bias" nghĩa là gì?</strong> "Self-enhancement" = tự cường hóa. Self-enhancement bias là hiện tượng judge <strong>thích sản phẩm do chính mình sinh ra</strong>. Ví dụ: GPT-4 chấm câu trả lời do GPT-4 sinh ra cao hơn 0.48 điểm so với câu do Claude sinh ra (dù chất lượng thật giống nhau). Đo bằng <strong>cross-model judging</strong>: dùng model X làm judge, chấm câu của X và câu của Y.</li>
+<li><strong>💡 "verbosity bias" nghĩa là gì?</strong> "Verbosity" = độ dài. Verbosity bias là hiện tượng judge <strong>thích câu trả lời dài hơn</strong>, dù dài không phải lúc nào cũng tốt. Ví dụ: câu A 200 từ, câu B 500 từ → judge cho B điểm cao hơn 0.2 điểm trung bình, dù A ngắn gọn và đúng trọng tâm hơn. Đo bằng <strong>length correlation</strong>: plot score vs length, tính Pearson r.</li>
+<li><strong>💡 "calibration" nghĩa là gì?</strong> "Calibration" = hiệu chỉnh. Calibration là quá trình <strong>so judge score vs human reference score</strong>, rồi fit linear regression để map judge score → human score. Ví dụ: judge cho 3.5 điểm trung bình, nhưng human cho 4.0 → calibration correction = +0.5. Đo bằng <strong>ECE (Expected Calibration Error)</strong>: chia thành 10 bins, tính |mean_pred - mean_ref| cho mỗi bin, weighted average. ECE càng nhỏ càng tốt (0.21→0.08 sau calibration).</li>
+<li><strong>💡 "ECE (Expected Calibration Error)" nghĩa là gì?</strong> ECE = sai số hiệu chỉnh kỳ vọng. Công thức: ECE = Σ (n_b / N) × |mean_pred_b - mean_ref_b|, với n_b là số ca trong bin b, N là tổng số ca, mean_pred_b là điểm trung bình của judge trong bin b, mean_ref_b là điểm trung bình của human trong bin b. Ví dụ: 10 bins, mỗi bin có 200 ca, |mean_pred - mean_ref| trung bình 0.12 → ECE = 0.12. ECE &lt; 0.05 là tốt, 0.05-0.15 là chấp nhận được, &gt; 0.15 là cần calibration.</li>
+<li><strong>💡 "agreement" nghĩa là gì?</strong> "Agreement" = mức độ đồng ý. Agreement giữa judge và human đo bằng <strong>Pearson correlation (r)</strong> và <strong>Spearman rank correlation (ρ)</strong>. Pearson r đo linear correlation (0 = không tương quan, 1 = tương quan tuyến tính hoàn hảo). Spearman ρ đo rank correlation (0 = không tương quan thứ hạng, 1 = cùng thứ hạng). Ví dụ: r=0.77, ρ=0.78 nghĩa là judge và human <strong>đồng ý 77-78%</strong> — khá tốt cho automatic evaluation.</li>
+</ul>
+
+<h3>3.4 Ba cấp độ hiểu (§1.2)</h3>
+<p><strong>Level 1 — ELI5 (hình dung bằng mắt thường):</strong> Bạn có 1.000 bài luận cần chấm. Thuê 10 giáo viên chấm hết 1 tuần, tốn $10.000. Thay vào đó, bạn dùng <strong>1 giáo viên AI</strong> (LLM) chấm tự động — tốn $100 và 1 giờ. Nhưng giáo viên AI có 3 tật: (1) thích bài nào nộp trước (position bias), (2) thích bài do chính mình viết (self-enhancement), (3) thích bài dài hơn (verbosity bias). Bài này dạy bạn <strong>phát hiện và sửa</strong> 3 tật đó.</p>
+<p><strong>Level 2 — Kỹ thuật (cơ chế trong 3 bước):</strong></p>
+<ol>
+<li><strong>Thiết kế rubric:</strong> chọn 3 dimensions (accuracy, coherence, relevance), scale 1-5, viết reference examples cho mỗi mức điểm (1 = rất tệ, 5 = xuất sắc). Prompt = "Chấm điểm câu trả lời sau theo rubric: accuracy 1-5, coherence 1-5, relevance 1-5. Trả về JSON {accuracy: X, coherence: Y, relevance: Z, overall: mean(X,Y,Z)}."</li>
+<li><strong>Phát hiện bias:</strong> (a) Position bias: đưa 2 câu A/B cho judge, swap vị trí, đo % ca judge đổi preference (target &lt; 10%, thực tế ~16%); (b) Self-enhancement: dùng model X làm judge, chấm câu của X và Y, đo delta (target = 0, thực tế +0.48); (c) Verbosity: plot score vs verbosity component, tính Pearson r (target = 0, thực tế r ≈ 0.40).</li>
+<li><strong>Calibrate:</strong> thu thập 200 ca có cả judge score và human reference score, fit linear regression y = a*x + b, áp dụng cho 10.000 ca còn lại. Đo ECE trước/sau calibration (0.21→0.08).</li>
+</ol>
+<p><strong>Level 3 — Engineering (cái giá và giới hạn):</strong> LLM-as-Judge <strong>không thay thế hoàn toàn</strong> human evaluation — nó chỉ là proxy. Agreement r=0.77 nghĩa là 23% variance không giải thích được (judge và human không đồng ý 23% ca). Bias detection <strong>không loại bỏ bias</strong> — nó chỉ đo lường bias. Calibration <strong>không generalize</strong> sang domain khác (calibrate trên y tế, áp dụng cho pháp luật → ECE tăng lại). Production pipeline cần <strong>both</strong>: LLM judge cho quick iteration (10.000 ca/giờ), human judge cho final evaluation (100 ca/ngày).</p>
+
+<h3>3.5 Ví dụ số nhỏ — Math Intuition (§4)</h3>
+<p><strong>Câu hỏi:</strong> Tại sao position bias rate = 16%? — con số này từ đâu ra?</p>
+<ol>
+<li><strong>Swap A/B test:</strong> 2.000 ca, mỗi ca có 2 câu A và B. Phiên bản 1: A trước, B sau. Phiên bản 2: B trước, A sau. Judge chấm cả 2 phiên bản.</li>
+<li><strong>Flip detection:</strong> nếu phiên bản 1 judge thích A (score_A &gt; score_B), nhưng phiên bản 2 judge thích B (score_B &gt; score_A) → đây là "flip" (judge đổi ý do vị trí). Đếm số flip = 323 ca.</li>
+<li><strong>Bias rate:</strong> 323 / 2000 = <strong>16.15%</strong>. Nghĩa là 16% ca judge đổi preference khi swap vị trí — đây là position bias.</li>
+<li><strong>Mean delta:</strong> trung bình |score_A(phiên bản 1) - score_A(phiên bản 2)| = 0.30 điểm. Nghĩa là câu A được 0.30 điểm cao hơn khi xuất hiện trước vs sau.</li>
+</ol>
+
+<div class="math-block">$$\text{bias rate} = \frac{\#\text{flips}}{N} = \frac{323}{2000} = 16.15\%$$</div>
+
+<div class="math-block">$$s = q + \mathbb{1}[\text{xuất hiện trước}] \cdot \text{POS\_BIAS} + \varepsilon, \quad \varepsilon \sim \mathcal{N}(0, 0.55^2),\ q \in [1.7, 4.3]$$</div>
+
+<div class="math-block">$$\Delta_{\text{pos}} = \frac{(s_{A,1} - s_{A,2}) + (s_{B,2} - s_{B,1})}{2} = \text{POS\_BIAS} = 0.30$$</div>
+
+<div class="math-block">$$\delta_{\text{self}} = \mathbb{E}\big[s_{\text{judge}}(\text{sản phẩm của judge}) - s_{\text{judge}}(\text{sản phẩm của model khác})\big] = +0.48$$</div>
+
+<div class="math-block">$$\text{ECE} = \sum_{b=1}^{B} \frac{n_b}{N} \left| \bar{y}^{\,\text{judge}}_b - \bar{y}^{\,\text{human}}_b \right|$$</div>
+
+<div class="math-block">$$y = a x + b = 0.6614\,x + 0.9599$$</div>
+
+<div class="math-block">$$r = \frac{\sum_{i=1}^{n}(x_i - \bar{x})(y_i - \bar{y})}{\sqrt{\sum_{i=1}^{n}(x_i - \bar{x})^2 \sum_{i=1}^{n}(y_i - \bar{y})^2}} = 0.77 \ (\text{v1}),\quad 0.85 \ (\text{v2})$$</div>
+
+<p><strong>Tại sao 16%?</strong> Đây là con số thực tế từ paper Zheng et al. (2023) — GPT-4 làm judge có position bias rate 15-20%. Mock simulation của bài này tái hiện con số tương tự (16.15%) bằng cách thêm POS_BIAS = 0.30 vào score khi câu xuất hiện trước.</p>
+
+<p><strong>Bảng đường cong POS_BIAS → flip rate</strong> (seed=42, 2.000 ca):</p>
+<table>
+<thead><tr><th>POS_BIAS</th><th>0.00</th><th>0.05</th><th>0.10</th><th>0.15</th><th>0.20</th><th>0.25</th><th>0.30</th></tr></thead>
+<tbody>
+<tr><td>Flip rate</td><td>0.00%</td><td>2.90%</td><td>5.15%</td><td>7.75%</td><td>10.60%</td><td>13.45%</td><td><strong>16.15%</strong></td></tr>
+<tr><td>POS_BIAS</td><td>0.35</td><td>0.40</td><td>0.45</td><td>0.50</td><td>0.55</td><td>0.60</td><td>—</td></tr>
+<tr><td>Flip rate</td><td>18.80%</td><td>22.15%</td><td>24.45%</td><td>27.05%</td><td>29.20%</td><td>31.30%</td><td>—</td></tr>
+</tbody>
+</table>
+
+<p><strong>Khẳng định (Socratic — How):</strong> <em>Làm sao tính ECE theo từng bin — vì sao phải chia 10 bin thay vì lấy |mean_pred − mean_ref| trung bình một lần?</em> Chia bin vì <strong>lệch có hướng theo vùng điểm</strong>: judge có thể over-confident ở miền thấp (bin 1.0–1.4: pred 1.17 vs ref 2.01, lệch 0.84) nhưng gần đúng ở miền giữa (bin 2.6–3.0: lệch 0.01). Lấy trung bình toàn cục sẽ triệt tiêu hai lỗi ngược chiều và che mất pattern. ECE = Σ (n_b/N)·|mean_pred_b − mean_ref_b| giữ trọng số theo mật độ ca trong từng bin — nên bin nhiều ca (n=302) đóng góp nhiều hơn bin thưa (n=56). Đây cũng chính là lý do sau calibration ECE giảm nhưng không về 0: calibration sửa được bias hệ thống (offset +0.06), còn noise ngẫu nhiên ±0.55 không sửa được bằng một đường thẳng.</p>
+</section>
+
+<section id="s4">
+<h2>4. Triển khai — Code trước tiên</h2>
+<p>Code First — bạn sẽ thấy 3 bước: (1) thiết kế rubric prompt, (2) chạy swap A/B test để đo position bias, (3) calibrate bằng linear regression.</p>
+
+<h3>Bước 1: Thiết kế rubric prompt</h3>
+<p><em>API demo — yêu cầu OPENAI_API_KEY + network · Không chạy offline · Chỉ phần RUBRIC_PROMPT là nội dung học.</em></p>
+<pre class="code"><code class="language-python"># Rubric prompt cho LLM judge
+RUBRIC_PROMPT = """
+Bạn là giám khảo đánh giá chất lượng câu trả lời y tế.
+Chấm điểm theo 3 tiêu chí (scale 1-5):
+
+1. Accuracy (độ chính xác):
+   1 = sai hoàn toàn, thông tin sai lệch
+   3 = đúng một phần, thiếu thông tin quan trọng
+   5 = đúng hoàn toàn, đầy đủ thông tin
+
+2. Coherence (độ mạch lạc):
+   1 = lộn xộn, không logic
+   3 = có cấu trúc nhưng thiếu mạch lạc
+   5 = mạch lạc, logic, dễ hiểu
+
+3. Relevance (độ liên quan):
+   1 = không liên quan đến câu hỏi
+   3 = liên quan một phần
+   5 = trả lời đúng trọng tâm câu hỏi
+
+Câu hỏi: {question}
+Câu trả lời: {answer}
+
+Trả về JSON:
+{{"accuracy": X, "coherence": Y, "relevance": Z, "overall": mean(X,Y,Z)}}
+"""
+
+# Sử dụng
+import openai
+client = openai.OpenAI()
+response = client.chat.completions.create(
+    model="gpt-4",
+    messages=[{"role": "user", "content": RUBRIC_PROMPT.format(
+        question="Triệu chứng COVID-19?",
+        answer="Sốt, ho, khó thở..."
+    )}]
+)
+import json
+scores = json.loads(response.choices[0].message.content)
+print(scores)  # {"accuracy": 4, "coherence": 5, "relevance": 5, "overall": 4.67}</code></pre>
+
+<h3>Bước 2: Swap A/B test để đo position bias</h3>
+<pre class="code"><code class="language-python">import numpy as np
+# Seed cố định → chạy lại ra đúng 0.1615 (khớp numbers.json)
+rng = np.random.default_rng(42)
+
+# 2000 ca, mỗi ca có 2 câu A và B
+N = 2000
+qA = rng.uniform(1.7, 4.3, N)  # chất lượng thật câu A
+qB = rng.uniform(1.7, 4.3, N)  # chất lượng thật câu B
+verbA = rng.normal(0, 0.4, N)  # verbosity component câu A
+verbB = rng.normal(0, 0.4, N)  # verbosity component câu B
+noiseA = rng.normal(0, 0.55, N)  # noise judge cho A
+noiseB = rng.normal(0, 0.55, N)  # noise judge cho B
+
+POS_BIAS = 0.30  # điểm cộng khi xuất hiện trước
+
+# Phiên bản 1: A trước, B sau
+sa1 = qA + verbA + noiseA + POS_BIAS  # A được cộng POS_BIAS
+sb1 = qB + verbB + noiseB              # B không được cộng
+
+# Phiên bản 2: B trước, A sau
+sa2 = qA + verbA + noiseA              # A không được cộng
+sb2 = qB + verbB + noiseB + POS_BIAS   # B được cộng POS_BIAS
+
+# Flip detection: judge đổi preference khi swap
+flip = (sa1 &gt; sb1) != (sa2 &gt; sb2)
+position_bias_rate = flip.mean()
+print(f"Position bias rate: {position_bias_rate:.4f}")  # 0.1615 (323/2000)
+
+# Mean delta: sai lệch điểm do vị trí
+mean_delta = ((sa1 - sa2) + (sb2 - sb1)).mean() / 2
+print(f"Mean delta: {mean_delta:.4f}")  # 0.3000</code></pre>
+
+<h3>Bước 3: Calibration bằng linear regression</h3>
+<pre class="code"><code class="language-python">import numpy as np
+
+# Tái tạo đúng RNG state (seed=42) sau Step 2 + self-enhancement
+# để kết quả khớp numbers.json — block tự chứa, chạy riêng được
+rng = np.random.default_rng(42)
+N = 2000
+# replay draw của Step 2 (position: 6 lần) và self-enhancement (n=1000: 6 lần)
+rng.uniform(1.7, 4.3, N); rng.uniform(1.7, 4.3, N)
+rng.normal(0, 0.4, N); rng.normal(0, 0.4, N)
+rng.normal(0, 0.55, N); rng.normal(0, 0.55, N)
+rng.uniform(1.7, 4.3, 1000); rng.uniform(1.7, 4.3, 1000)
+rng.normal(0, 0.4, 1000); rng.normal(0, 0.4, 1000)
+rng.normal(0, 0.55, 1000); rng.normal(0, 0.55, 1000)
+
+# 2000 ca có cả judge score và human reference score
+true_q = rng.uniform(1.7, 4.3, N)
+noise_j = rng.normal(0, 0.55, N)
+JUDGE_BIAS = 0.06  # systematic bias: judge hơi harsh
+raw_judge = np.clip(true_q + JUDGE_BIAS + noise_j, 1.0, 5.0)
+human_ref = np.clip(true_q + rng.normal(0, 0.25, N), 1.0, 5.0)
+
+# Fit linear regression trên nửa train
+half = N // 2
+a_fit, b_fit = np.polyfit(raw_judge[:half], human_ref[:half], 1)
+print(f"Fit: y = {a_fit:.4f}*x + {b_fit:.4f}")  # y = 0.6614*x + 0.9599
+
+# Apply calibration trên toàn bộ data
+calibrated = np.clip(a_fit * raw_judge + b_fit, 1.0, 5.0)
+
+# Tính ECE (Expected Calibration Error)
+def ece(pred, ref, n_bins=10, lo=1.0, hi=5.0):
+    edges = np.linspace(lo, hi, n_bins + 1)
+    idx = np.clip(np.digitize(pred, edges[1:-1]), 0, n_bins - 1)
+    e = 0.0
+    for b in range(n_bins):
+        mask = idx == b
+        if mask.sum() == 0:
+            continue
+        e += (mask.sum() / len(pred)) * abs(pred[mask].mean() - ref[mask].mean())
+    return e
+
+ece_before = ece(raw_judge, human_ref)
+ece_after = ece(calibrated, human_ref)
+print(f"ECE before: {ece_before:.4f}")  # 0.2121
+print(f"ECE after: {ece_after:.4f}")    # 0.0823</code></pre>
+
+<h3>Kết quả tổng hợp</h3>
+<table>
+<thead><tr><th>Chỉ số</th><th>Giá trị</th><th>Phương pháp</th></tr></thead>
+<tbody>
+<tr><td>Position bias rate</td><td><strong>16.15%</strong></td><td>swap A/B test (323/2.000 ca)</td></tr>
+<tr><td>Self-enhancement delta</td><td><strong>+0.48 điểm</strong></td><td>cross-model judging</td></tr>
+<tr><td>ECE trước calibration</td><td><strong>0.212</strong></td><td>10 bins</td></tr>
+<tr><td>ECE sau calibration</td><td><strong>0.082</strong></td><td>linear regression</td></tr>
+<tr><td>Fit regression</td><td>y = 0.6614·x + 0.9599</td><td>np.polyfit nửa train</td></tr>
+</tbody>
+</table>
+</section>
+
+<section id="s5">
+<h2>5. Thí nghiệm — 3 lab tương tác</h2>
+<p>Mọi con số trong 3 lab đều lấy từ <code>numbers.json</code> (chạy <code>compute_numbers.py</code>, seed=42, mock judge offline — không gọi API LLM).</p>
+
+<h3>Hiểu nhanh — 3 lab này làm gì?</h3>
+<p><strong>Lab 1 (Position bias):</strong> kéo <code>POS_BIAS</code> từ 0 → 0.6, xem flip rate (tỉ lệ judge đổi ý khi swap A/B) tăng gần tuyến tính từ 0% → 31%. Tại giá trị thật 0.30 → <strong>16.15%</strong> (323/2.000 ca) — khớp con số trong bài.</p>
+<p><strong>Lab 2 (ECE calibration):</strong> chọn 5/10/20 bins, so sánh bar <em>judge score</em> vs <em>human score</em> từng bin trước/sau calibration. Trước: bin thấp lệch tới 0.84 điểm; sau: mọi bin còn lệch &lt; 0.21.</p>
+<p><strong>Lab 3 (Prompt A/B):</strong> scatter 150 ca human vs judge cho 2 version prompt. Version 2 (có reference examples) cho r = 0.85 so với 0.77 của version 1 — cải thiện bằng cách sửa prompt, không cần sửa model.</p>
+<p><em>Lab chạy 100% offline — data nhúng inline, không cần server, không cần API key.</em></p>
+
+<h3>Lab 1 · Position Bias Explorer — kéo POS_BIAS, thấy flip rate đổi</h3>
+<p><strong>Thiết lập:</strong> slider <code>POS_BIAS</code> trong [0, 0.6], bước 0.05; kết quả trên 2.000 ca (seed=42): flip rate, số ca đổi ý, mean delta. Tại POS_BIAS = 0.30: flip rate = 16.15% (323 ca). Mean delta luôn = POS_BIAS (cộng điểm trước = trừ điểm sau).</p>
+<p><strong>24 cặp mẫu đầu tiên</strong> (qA, qB, lenA, lenB, phiên 1 A trước, phiên 2 B trước, Flip?) — một phần dữ liệu cặp dùng trong lab:</p>
+<table>
+<thead><tr><th>#</th><th>qA</th><th>qB</th><th>lenA</th><th>lenB</th><th>Phiên 1 (A trước)</th><th>Phiên 2 (B trước)</th><th>Flip?</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>3.71</td><td>3.89</td><td>77</td><td>65</td><td>2.975 vs 3.499</td><td>2.675 vs 3.799</td><td>—</td></tr>
+<tr><td>2</td><td>2.84</td><td>2.86</td><td>93</td><td>89</td><td>1.147 vs 3.273</td><td>0.847 vs 3.573</td><td>—</td></tr>
+<tr><td>3</td><td>3.93</td><td>4.18</td><td>88</td><td>98</td><td>5.101 vs 4.614</td><td>4.801 vs 4.914</td><td><strong>FLIP</strong></td></tr>
+<tr><td>4</td><td>3.51</td><td>3.39</td><td>127</td><td>47</td><td>4.638 vs 3.090</td><td>4.338 vs 3.390</td><td>—</td></tr>
+<tr><td>5</td><td>1.94</td><td>2.00</td><td>57</td><td>60</td><td>1.965 vs 2.367</td><td>1.665 vs 2.667</td><td>—</td></tr>
+<tr><td>6</td><td>4.24</td><td>4.00</td><td>87</td><td>45</td><td>3.078 vs 4.184</td><td>2.778 vs 4.484</td><td>—</td></tr>
+<tr><td>7</td><td>3.68</td><td>2.97</td><td>120</td><td>59</td><td>2.480 vs 3.421</td><td>2.180 vs 3.721</td><td>—</td></tr>
+<tr><td>8</td><td>3.74</td><td>2.07</td><td>48</td><td>51</td><td>3.683 vs 1.657</td><td>3.383 vs 1.957</td><td>—</td></tr>
+<tr><td>9</td><td>2.03</td><td>2.10</td><td>51</td><td>42</td><td>1.837 vs 1.215</td><td>1.537 vs 1.515</td><td>—</td></tr>
+<tr><td>10</td><td>2.87</td><td>3.49</td><td>63</td><td>44</td><td>2.975 vs 3.687</td><td>2.675 vs 3.987</td><td>—</td></tr>
+<tr><td>11</td><td>2.66</td><td>1.82</td><td>47</td><td>56</td><td>3.374 vs 1.726</td><td>3.074 vs 2.026</td><td>—</td></tr>
+<tr><td>12</td><td>4.11</td><td>2.45</td><td>54</td><td>50</td><td>5.816 vs 3.339</td><td>5.516 vs 3.639</td><td>—</td></tr>
+<tr><td>13</td><td>3.37</td><td>2.06</td><td>51</td><td>48</td><td>3.792 vs 3.003</td><td>3.492 vs 3.303</td><td>—</td></tr>
+<tr><td>14</td><td>3.84</td><td>2.85</td><td>51</td><td>101</td><td>4.626 vs 4.625</td><td>4.326 vs 4.925</td><td><strong>FLIP</strong></td></tr>
+<tr><td>15</td><td>2.85</td><td>2.78</td><td>79</td><td>137</td><td>2.256 vs 3.344</td><td>1.956 vs 3.644</td><td>—</td></tr>
+<tr><td>16</td><td>2.29</td><td>3.06</td><td>63</td><td>83</td><td>1.936 vs 2.888</td><td>1.636 vs 3.188</td><td>—</td></tr>
+<tr><td>17</td><td>3.14</td><td>2.43</td><td>40</td><td>85</td><td>3.253 vs 2.402</td><td>2.953 vs 2.702</td><td>—</td></tr>
+<tr><td>18</td><td>1.87</td><td>1.78</td><td>71</td><td>74</td><td>1.643 vs 1.818</td><td>1.343 vs 2.118</td><td>—</td></tr>
+<tr><td>19</td><td>3.85</td><td>3.30</td><td>68</td><td>43</td><td>4.476 vs 3.061</td><td>4.176 vs 3.361</td><td>—</td></tr>
+<tr><td>20</td><td>3.34</td><td>2.67</td><td>91</td><td>72</td><td>2.644 vs 3.734</td><td>2.344 vs 4.034</td><td>—</td></tr>
+<tr><td>21</td><td>3.67</td><td>3.39</td><td>91</td><td>61</td><td>2.322 vs 3.630</td><td>2.022 vs 3.930</td><td>—</td></tr>
+<tr><td>22</td><td>2.62</td><td>1.98</td><td>67</td><td>46</td><td>3.574 vs 2.122</td><td>3.274 vs 2.422</td><td>—</td></tr>
+<tr><td>23</td><td>4.22</td><td>1.74</td><td>78</td><td>59</td><td>3.806 vs 1.102</td><td>3.506 vs 1.402</td><td>—</td></tr>
+<tr><td>24</td><td>4.02</td><td>2.35</td><td>67</td><td>64</td><td>3.724 vs 2.423</td><td>3.424 vs 2.723</td><td>—</td></tr>
+</tbody>
+</table>
+<p><em>"Flip?" = judge đổi preference khi đổi thứ tự — chính là position bias. Kéo slider để flip đổi theo POS_BIAS.</em></p>
+
+<h3>Lab 2 · Calibration ECE Explorer — 5/10/20 bins trước/sau</h3>
+<p><strong>Kết quả ECE theo số bins:</strong></p>
+<table>
+<thead><tr><th>Số bins</th><th>ECE trước calibration</th><th>ECE sau calibration</th></tr></thead>
+<tbody>
+<tr><td>5 bins</td><td>0.2080</td><td>0.0623</td></tr>
+<tr><td><strong>10 bins</strong></td><td><strong>0.2121</strong></td><td><strong>0.0823</strong></td></tr>
+<tr><td>20 bins</td><td>0.2143</td><td>0.0915</td></tr>
+</tbody>
+</table>
+<p><strong>Chi tiết 10 bins trước calibration</strong> (khoảng bin, n ca, điểm trung bình judge, điểm trung bình human):</p>
+<table>
+<thead><tr><th>Bin</th><th>n</th><th>Judge</th><th>Human</th><th>Δ</th></tr></thead>
+<tbody>
+<tr><td>[1.0, 1.4)</td><td>56</td><td>1.1734</td><td>2.0108</td><td>0.84</td></tr>
+<tr><td>[1.4, 1.8)</td><td>127</td><td>1.6202</td><td>2.0819</td><td>0.46</td></tr>
+<tr><td>[1.8, 2.2)</td><td>195</td><td>2.0213</td><td>2.2305</td><td>0.21</td></tr>
+<tr><td>[2.2, 2.6)</td><td>247</td><td>2.4035</td><td>2.4144</td><td>0.01</td></tr>
+<tr><td>[2.6, 3.0)</td><td>302</td><td>2.7957</td><td>2.8093</td><td>0.01</td></tr>
+<tr><td>[3.0, 3.4)</td><td>309</td><td>3.1998</td><td>3.1280</td><td>0.07</td></tr>
+<tr><td>[3.4, 3.8)</td><td>292</td><td>3.5851</td><td>3.4553</td><td>0.13</td></tr>
+<tr><td>[3.8, 4.2)</td><td>240</td><td>3.9915</td><td>3.6985</td><td>0.29</td></tr>
+<tr><td>[4.2, 4.6)</td><td>147</td><td>4.3748</td><td>3.8727</td><td>0.50</td></tr>
+<tr><td>[4.6, 5.0)</td><td>85</td><td>4.8264</td><td>4.0410</td><td>0.79</td></tr>
+</tbody>
+</table>
+<p><strong>Chi tiết 10 bins sau calibration</strong> (bin trống không có ca):</p>
+<table>
+<thead><tr><th>Bin</th><th>n</th><th>Judge</th><th>Human</th><th>Δ</th></tr></thead>
+<tbody>
+<tr><td>[1.0, 1.4)</td><td>0</td><td>—</td><td>—</td><td>trống</td></tr>
+<tr><td>[1.4, 1.8)</td><td>38</td><td>1.6831</td><td>1.9588</td><td>0.28</td></tr>
+<tr><td>[1.8, 2.2)</td><td>167</td><td>2.0301</td><td>2.0986</td><td>0.07</td></tr>
+<tr><td>[2.2, 2.6)</td><td>347</td><td>2.4121</td><td>2.2823</td><td>0.13</td></tr>
+<tr><td>[2.6, 3.0)</td><td>437</td><td>2.8039</td><td>2.8003</td><td>0.00</td></tr>
+<tr><td>[3.0, 3.4)</td><td>468</td><td>3.1948</td><td>3.2945</td><td>0.10</td></tr>
+<tr><td>[3.4, 3.8)</td><td>353</td><td>3.5866</td><td>3.6889</td><td>0.10</td></tr>
+<tr><td>[3.8, 4.2)</td><td>157</td><td>3.9527</td><td>3.9086</td><td>0.04</td></tr>
+<tr><td>[4.2, 4.6)</td><td>33</td><td>4.2619</td><td>4.0713</td><td>0.19</td></tr>
+<tr><td>[4.6, 5.0)</td><td>0</td><td>—</td><td>—</td><td>trống</td></tr>
+</tbody>
+</table>
+<p><em>Mỗi hàng = một bin [lo, hi). Thanh xanh = điểm trung bình judge, thanh cam = điểm trung bình human. Độ lệch càng dài càng tệ. Sau calibration các cặp thanh gần bằng nhau.</em></p>
+
+<h3>Lab 3 · Prompt A/B — scatter human vs judge, version 1 vs 2</h3>
+<p><strong>Thiết lập:</strong> 150 ca trong scatter (tính r live trong JS), 2.000 ca trong numbers.json; 2 version prompt (Version 1: rubric đơn; Version 2: + reference examples). Đường chéo = judge đồng ý hoàn hảo với human. Version 2 điểm rải gần đường chéo hơn — thêm <strong>reference examples</strong> vào prompt giúp judge "neo" thang điểm đúng chỗ. r live (150 ca) slight khác r full (2.000 ca) vì mẫu nhỏ hơn — đây là lesson về size của evaluation set.</p>
+<table>
+<thead><tr><th>Chỉ số</th><th>Version 1 (rubric đơn)</th><th>Version 2 (+ reference examples)</th></tr></thead>
+<tbody>
+<tr><td>Pearson r (2.000 ca, từ numbers.json)</td><td>0.7671 ≈ 0.77</td><td>0.8504 ≈ 0.85</td></tr>
+<tr><td>Spearman ρ</td><td>0.7820 ≈ 0.78</td><td>0.8626 ≈ 0.86</td></tr>
+<tr><td>Inter-judge agreement (judge1 vs judge2)</td><td colspan="2">0.838</td></tr>
+<tr><td>Judge vs human (jh)</td><td colspan="2">0.8964</td></tr>
+<tr><td>Số ca rõ ràng (nclear) / n</td><td colspan="2">994 / 1500</td></tr>
+</tbody>
+</table>
+
+<p><strong>Khẳng định (Socratic — What if):</strong> <em>Nếu POS_BIAS = 0 (judge không bias vị trí), flip rate có đúng bằng 0 không — vì sao?</em> Đúng bằng 0. Khi POS_BIAS = 0, hai phiên bản cho <code>sa1 = sa2</code> và <code>sb1 = sb2</code> — thứ tự không còn ảnh hưởng điểm, nên <code>(sa1 &gt; sb1)</code> và <code>(sa2 &gt; sb2)</code> luôn giống nhau, không bao giờ flip. Đây là <strong>sanity check</strong> của lab: kéo slider về 0, cột "Flip?" phải trống hoàn toàn. Nếu vẫn có flip khi POS_BIAS = 0 → bug trong code (ví dụ dùng chung biến noise cho hai phiên bản nhưng ghi đè sai), không phải bias thật.</p>
+<p><strong>Khẳng định (Socratic — Verification):</strong> <em>Làm sao chứng minh 16.15% không phải số bịa — tự kiểm chứng trong 30 giây?</em> Ba cách: (1) <strong>Chạy lại block Step 2</strong> trong bài — seed=42 cố định nên luôn in ra <code>0.1615</code> và <code>323</code>; (2) <strong>Kéo Lab 1</strong> về 0.30 — ô readout hiện 16.15%, cột Flip đếm đúng 2/24 cặp mẫu; (3) <strong>Chạy <code>python3 compute_numbers.py</code></strong> — stderr sẽ in <code>position_bias_rate = 0.1615</code>. Cả ba đường đều dùng cùng seed và cùng tham số (Q∈[1.7,4.3], σ_noise=0.55, POS_BIAS=0.30) nên phải khớp nhau. Nếu lệch → file nào đó đã bị sửa ngoài ý muốn.</p>
+</section>
+
+<section id="s6">
+<h2>6. Kỹ thuật — Triển khai production</h2>
+<p>Đo xong bias rồi — giờ là phần dựng pipeline: khi nào dùng judge, khi nào vẫn phải thuê người, và làm sao để judge không "lạc" khỏi ground truth theo thời gian.</p>
+
+<h3>6.1 Pipeline 6 bước — judge production</h3>
+<ol>
+<li><strong>Golden set 200 ca:</strong> human chấm trước (chapter 23.1) — đây là mỏ neo, không được thiếu.</li>
+<li><strong>Design rubric prompt:</strong> 3 dimensions (accuracy, coherence, relevance), scale 1–5, có reference examples cho mỗi mức (xem Bước 1).</li>
+<li><strong>Bias audit:</strong> chạy swap A/B test (position &lt; 10% mới đạt), cross-model judging (self-enhancement delta ≈ 0), length correlation (verbosity r ≈ 0). Ba bài test này tốn ~10 phút, chạy mỗi lần đổi judge model.</li>
+<li><strong>Calibrate:</strong> fit linear regression trên nửa golden set, validate ECE trên nửa còn lại. ECE &gt; 0.15 → không được deploy.</li>
+<li><strong>Ship với guardrail:</strong> judge score chỉ dùng để <em>sơ lọc</em> (rank, filter); top-K quyết định vẫn qua human review.</li>
+<li><strong>Monitor theo tuần:</strong> lấy 50 ca mới có human score, tính lại ECE + agreement. ECE tăng &gt; 0.05 so với baseline → drift, recalibrate ngay.</li>
+</ol>
+
+<h3>6.2 Khi nào LLM judge — khi nào human judge?</h3>
+<table>
+<thead><tr><th>Tiêu chí</th><th>LLM-as-Judge</th><th>Human judge</th></tr></thead>
+<tbody>
+<tr><td><strong>Chi phí / 10k ca</strong></td><td>~$50, 1 giờ</td><td>~$5.000, 2 tuần</td></tr>
+<tr><td><strong>Agreement với ground truth</strong></td><td>r = 0.77 (sau calibration)</td><td>κ = 0.6–0.7 (2 người)</td></tr>
+<tr><td><strong>Bias</strong></td><td>3 bias có thể đo &amp; calibrate</td><td>chủ quan, khó đo</td></tr>
+<tr><td><strong>Tính nhất quán</strong></td><td>inter-judge 0.84 (giữ nguyên lúc mệt)</td><td>giảm theo giờ làm việc</td></tr>
+<tr><td><strong>Domain mới</strong></td><td>cần 200 ca human để calibrate lại</td><td>thuê expert, chậm</td></tr>
+<tr><td><strong>Quyết định cuối (ship/no-ship)</strong></td><td>không — chỉ sơ lọc</td><td><strong>có</strong> — 100 ca ngẫu nhiên</td></tr>
+</tbody>
+</table>
+<p><strong>Quy tắc ngón tay:</strong> <em>iteration → LLM judge; release decision → human.</em> Judge thay thế được "10.000 ca đọc lướt", không thay thế được "100 ca đọc kỹ".</p>
+
+<h3>6.3 4 kỹ thuật giảm bias không cần retrain model</h3>
+<ul>
+<li><strong>Swap-averaging:</strong> chấm mỗi cặp cả 2 thứ tự, lấy trung bình điểm → position bias về 0 (chi phí ×2, vẫn rẻ gấp 50× human).</li>
+<li><strong>Cross-model judging:</strong> model A chấm câu của B và ngược lại → self-enhancement delta về 0. Tuyệt đối không để judge chấm sản phẩm của chính nó ở production.</li>
+<li><strong>Length control:</strong> truncate câu trả lời về cùng số token trước khi chấm, hoặc thêm tiêu chí "concise" vào rubric → verbosity bias giảm.</li>
+<li><strong>Reference-guided prompt:</strong> kèm 2–3 ví dụ điểm đã biết (3/5, 5/5) vào prompt → judge "neo" thang điểm, agreement tăng 0.77 → 0.85 (Lab 3).</li>
+</ul>
+
+<h3>6.4 Calibration drift</h3>
+<blockquote><span><em>Calibration drift is the gradual increase of ECE over time as the judge model, prompt template, or output distribution changes — even when nothing in your evaluation code changes.</em></span><br><strong>Tiếng Việt:</strong> <strong>Calibration drift</strong> là hiện tượng ECE tăng dần theo thời gian vì judge model, prompt template, hoặc phân bố câu trả lời thay đổi — dù code eval không đổi. Ví dụ: provider cập nhật model "gpt-4-0613" → "gpt-4-1106" → judge trở nên "hào phóng" hơn 0.3 điểm → ECE nhảy từ 0.08 lên 0.19. Cách bắt: monitor ECE hàng tuần trên 50 ca có human score (bước 6). Cách sửa: recalibrate (fit lại regression) — không cần đổi judge.</blockquote>
+
+<p><strong>Khẳng định (Socratic — Trade-offs):</strong> <em>Swap-averaging nhân đôi chi phí judge — khi nào xứng đáng, khi nào nên bỏ?</em> <strong>Xứng đáng khi:</strong> (a) position bias rate đo được &gt; 10% (như bài này 16.15%); (b) kết quả dùng để so sánh 2 model sát sao (chênh &lt; 0.3 điểm — đúng bằng chính POS_BIAS, không swap thì kết luận bịa); (c) domain mới chưa calibrate. <strong>Bỏ qua khi:</strong> (a) bias audit đã cho rate &lt; 5%; (b) chỉ dùng để filter gross failures (score &lt; 2 → reject) — sai số 0.3 điểm không đổi kết luận; (c) budget rất chặt — thà dùng cross-model judging (cùng chi phí, giảm được self-enhancement). Chi phí thực tế: swap-averaging 10k ca ≈ $100, vẫn rẻ hơn human 50 lần.</p>
+
+<p><strong>Khẳng định (Socratic — Failure):</strong> <em>Điều gì xảy ra nếu deploy judge mà bỏ qua bước bias audit?</em> Ba thảm họa xảy ra âm thầm: (1) <strong>Model A luôn thắng model B</strong> nếu câu A luôn xếp trước trong prompt — bạn "chọn" model dựa trên thứ tự alphabet, không phải chất lượng; (2) <strong>Model tự chấm mình</strong> — self-enhancement +0.48 điểm đủ để đảo hạng khi 2 model chênh &lt; 0.5 điểm (rất thường xảy ra); (3) <strong>Model súc tích thua model dài dòng</strong> — verbosity bias thưởng token thừa, team optimize sai hướng (thêm lời lẽ thay vì thêm đúng thông tin). Cả ba bug này <em>không crash</em>, không log error — chỉ âm thầm trả về ranking sai. Triệu chứng duy nhất: kết quả judge khác human ở top-K, và bạn không bao giờ biết vì không có golden set để so.</p>
+</section>
+
+<section id="s7">
+<h2>7. Đánh giá — Kiểm tra hiểu biết</h2>
+<p>Trả lời 9 câu Socratic trước khi mở đáp án, rồi tự chấm mastery checklist ở mục 8.</p>
+
+<h3>9 câu Socratic — tự kiểm chứng</h3>
+<p><strong>Câu 1 (Why).</strong> <em>Vì sao BLEU/ROUGE không đủ cho open-ended generation, và LLM-as-Judge giải quyết được gì?</em><br>
+BLEU/ROUGE đếm <strong>overlap từ</strong> với reference — "bệnh nhân chết" và "bệnh nhân qua đời" có BLEU = 0 dù cùng nghĩa, trong khi câu viết sai y khoa nhưng đúng từ lại được điểm cao. LLM-as-Judge giải quyết bằng <strong>đánh giá ngữ nghĩa theo rubric</strong>: judge đọc cả câu, chấm accuracy/coherence/relevance như một con người, nhưng rẻ hơn 100× và nhất quán hơn (inter-judge 0.84 vs human κ 0.6–0.7). Cái giá: judge có 3 bias (position, self-enhancement, verbosity) — bài này dạy bạn đo và sửa chúng. Trade-off thực tế: BLEU = 0 chi phí nhưng mù ngữ nghĩa; human = đúng ngữ nghĩa nhưng $5.000; LLM judge = giữa đường, cần calibration.</p>
+
+<p><strong>Câu 2 (What).</strong> <em>Rubric 3 dimensions (accuracy, coherence, relevance) — vì sao không chấm 1 điểm tổng chung?</em><br>
+Một điểm tổng che mất <strong>pattern lỗi</strong>. Model A: accuracy=5, coherence=2 (đúng nhưng lộn xộn) — cần fix writing style. Model B: accuracy=2, coherence=5 (trôi chảy nhưng sai) — cần fix knowledge. Cùng điểm tổng 3.3 nhưng remediation hoàn toàn khác. Ngoài ra: (1) judge chấm 3 tiêu chí độc lập thì ổn định hơn 1 tiêu chí tổng hợp (mỗi câu hỏi judge tập trung 1 việc); (2) từng dimension cho phép set threshold riêng — y tế cần accuracy ≥ 4, chatbot cần coherence ≥ 3; (3) khi calibrate, mỗi dimension có regression riêng → ECE thấp hơn gộp. Cost: output JSON dài hơn 1 chút, không đáng kể.</p>
+
+<p><strong>Câu 3 (How).</strong> <em>Làm sao tính position bias rate — và vì sao phải swap thứ tự thay vì chỉ chấm 1 lần?</em><br>
+Chấm 1 lần: judge cho A &gt; B — bạn không biết A tốt thật hay A chỉ đứng trước. <strong>Swap test</strong> chấm cả 2 phiên bản (A trước / B trước) và đếm <em>flip</em>: nếu judge đổi preference khi đổi thứ tự → preference đó do vị trí tạo ra, không do chất lượng. Rate = flips / N = 323/2000 = 16.15%. Điều kiện cần: cả 2 phiên bản phải dùng <strong>cùng noise realization</strong> (cùng bộ điểm gốc) — trong code, <code>sa1</code> và <code>sa2</code> differ chính xác POS_BIAS, mọi thứ khác giống nhau. Nếu chạy 2 lần độc lập với noise khác nhau, flip sẽ xuất hiện cả khi POS_BIAS=0 (do noise), đo sai bias.</p>
+
+<p><strong>Câu 4 (What if).</strong> <em>Nếu judge là cùng model sinh ra câu trả lời (self-judge), bias nào lớn nhất và sửa thế nào?</em><br>
+<strong>Self-enhancement bias</strong> — judge cho sản phẩm của chính mình cao hơn 0.48 điểm (số trong bài, SELF_BIAS=0.55). Nguy hiểm vì: (1) luôn cùng chiều — không tự triệt tiêu khi trung bình nhiều câu; (2) đủ lớn để đảo hạng 2 model chênh &lt; 0.5 điểm. Sửa: <strong>cross-model judging</strong> — model A chấm câu của B, model B chấm câu của A, lấy trung bình; hoặc dùng judge thứ 3 trung lập. Không sửa được bằng cách "nhắc judge đừng thiên vị" — bias nằm trong phân bố sinh, không nằm trong prompt. Đo: cho judge chấm 1.000 ca của chính nó và 1.000 ca của model khác (cùng distribution chất lượng), delta = 0.48 → fail. Target: |delta| &lt; 0.1.</p>
+
+<p><strong>Câu 5 (How).</strong> <em>Làm sao tính ECE theo từng bin — vì sao phải chia 10 bin thay vì lấy |mean_pred − mean_ref| trung bình một lần?</em><br>
+Chia bin vì <strong>lệch có hướng theo vùng điểm</strong>: judge có thể over-confident ở miền thấp (bin 1.0–1.4: pred 1.17 vs ref 2.01, lệch 0.84) nhưng gần đúng ở miền giữa (bin 2.6–3.0: lệch 0.01). Lấy trung bình toàn cục sẽ triệt tiêu hai lỗi ngược chiều và che mất pattern. ECE = Σ (n_b/N)·|mean_pred_b − mean_ref_b| giữ trọng số theo mật độ ca trong từng bin — nên bin nhiều ca (n=302) đóng góp nhiều hơn bin thưa (n=56). Đây cũng chính là lý do sau calibration ECE giảm nhưng không về 0: calibration sửa được bias hệ thống (offset +0.06), còn noise ngẫu nhiên ±0.55 không sửa được bằng một đường thẳng.</p>
+
+<p><strong>Câu 6 (What if).</strong> <em>Nếu POS_BIAS = 0 (judge không bias vị trí), flip rate có đúng bằng 0 không — vì sao?</em><br>
+Đúng bằng 0. Khi POS_BIAS = 0, hai phiên bản cho <code>sa1 = sa2</code> và <code>sb1 = sb2</code> — thứ tự không còn ảnh hưởng điểm, nên <code>(sa1 &gt; sb1)</code> và <code>(sa2 &gt; sb2)</code> luôn giống nhau, không bao giờ flip. Đây là <strong>sanity check</strong> của lab: kéo slider về 0, cột "Flip?" phải trống hoàn toàn. Nếu vẫn có flip khi POS_BIAS = 0 → bug trong code (ví dụ dùng chung biến noise cho hai phiên bản nhưng ghi đè sai), không phải bias thật.</p>
+
+<p><strong>Câu 7 (Verification).</strong> <em>Làm sao chứng minh 16.15% không phải số bịa — tự kiểm chứng trong 30 giây?</em><br>
+Ba cách: (1) <strong>Chạy lại block Step 2</strong> trong bài — seed=42 cố định nên luôn in ra <code>0.1615</code> và <code>323</code>; (2) <strong>Kéo Lab 1</strong> về 0.30 — ô readout hiện 16.15%, cột Flip đếm đúng 2/24 cặp mẫu; (3) <strong>Chạy <code>python3 compute_numbers.py</code></strong> — stderr sẽ in <code>position_bias_rate = 0.1615</code>. Cả ba đường đều dùng cùng seed và cùng tham số (Q∈[1.7,4.3], σ_noise=0.55, POS_BIAS=0.30) nên phải khớp nhau. Nếu lệch → file nào đó đã bị sửa ngoài ý muốn.</p>
+
+<p><strong>Câu 8 (Trade-offs).</strong> <em>Swap-averaging nhân đôi chi phí judge — khi nào xứng đáng, khi nào nên bỏ?</em><br>
+<strong>Xứng đáng khi:</strong> (a) position bias rate đo được &gt; 10% (như bài này 16.15%); (b) kết quả dùng để so sánh 2 model sát sao (chênh &lt; 0.3 điểm — đúng bằng chính POS_BIAS, không swap thì kết luận bịa); (c) domain mới chưa calibrate. <strong>Bỏ qua khi:</strong> (a) bias audit đã cho rate &lt; 5%; (b) chỉ dùng để filter gross failures (score &lt; 2 → reject) — sai số 0.3 điểm không đổi kết luận; (c) budget rất chặt — thà dùng cross-model judging (cùng chi phí, giảm được self-enhancement). Chi phí thực tế: swap-averaging 10k ca ≈ $100, vẫn rẻ hơn human 50 lần.</p>
+
+<p><strong>Câu 9 (Failure).</strong> <em>Điều gì xảy ra nếu deploy judge mà bỏ qua bước bias audit?</em><br>
+Ba thảm họa xảy ra âm thầm: (1) <strong>Model A luôn thắng model B</strong> nếu câu A luôn xếp trước trong prompt — bạn "chọn" model dựa trên thứ tự alphabet, không phải chất lượng; (2) <strong>Model tự chấm mình</strong> — self-enhancement +0.48 điểm đủ để đảo hạng khi 2 model chênh &lt; 0.5 điểm (rất thường xảy ra); (3) <strong>Model súc tích thua model dài dòng</strong> — verbosity bias thưởng token thừa, team optimize sai hướng (thêm lời lẽ thay vì thêm đúng thông tin). Cả ba bug này <em>không crash</em>, không log error — chỉ âm thầm trả về ranking sai. Triệu chứng duy nhất: kết quả judge khác human ở top-K, và bạn không bao giờ biết vì không có golden set để so.</p>
+
+<h3>Mini project — bias audit tự làm</h3>
+<p>Viết <code>bias_audit.py</code> (stdlib + numpy, seed=42) gồm 3 hàm:</p>
+<ol>
+<li><code>swap_test(qA, qB, pos_bias)</code> → trả về flip rate — tự verify khớp 0.1615 với tham số trong bài;</li>
+<li><code>self_test(score_own, score_other)</code> → delta — verify khớp 0.4767;</li>
+<li><code>ece(pred, ref, n_bins)</code> → ECE — verify khớp 0.2121 / 0.0823 trước/sau calibration.</li>
+</ol>
+<p>Sau đó đổi seed sang 43, chạy lại, và giải thích: con số mới lệch bao nhiêu % so với seed 42 — và vì sao ta vẫn tin kết luận "position bias ≈ 16%" dù từng con số cụ thể đổi (n = 2.000 đủ lớn, standard error ≈ 0.8%).</p>
+</section>
+
+<section id="s8">
+<h2>8. Mastery Checklist</h2>
+<p><strong>Tự chấm — đánh dấu từng mục:</strong></p>
+<ul>
+<li>[ ] Tôi giải thích được vì sao cần LLM-as-Judge thay vì BLEU/ROUGE hay thuê human (3 lý do)</li>
+<li>[ ] Tôi thiết kế được rubric prompt 3 dimensions, scale 1–5, có reference examples</li>
+<li>[ ] Tôi chạy được swap A/B test và đọc được position bias rate 16.15% = 323/2000</li>
+<li>[ ] Tôi phân biệt được 3 bias (position, self-enhancement, verbosity) và cách đo từng cái</li>
+<li>[ ] Tôi tính được ECE theo từng bin và giải thích được vì sao 10 bin thay vì 1 con số</li>
+<li>[ ] Tôi giải thích được vì sao r = 0.77 không có nghĩa "judge đúng 77%"</li>
+<li>[ ] Tôi chạy được 3 lab, kéo slider/đổi bin và giải thích số liệu đổi theo</li>
+<li>[ ] Tôi kể được pipeline 6 bước và biết khi nào phải dùng human judge</li>
+</ul>
+
+<h3>Takeaways</h3>
+<ul>
+<li><strong>LLM-as-Judge rẻ hơn human 100×</strong> nhưng có 3 bias phải đo: position (16.15%), self-enhancement (+0.48), verbosity — mỗi cái có test riêng.</li>
+<li><strong>Swap A/B test</strong> là sanity check 10 phút: chạy trước mọi experiment so sánh 2 model.</li>
+<li><strong>Calibration bằng linear regression</strong> kéo ECE 0.21 → 0.08 — fit trên nửa train, validate trên nửa held-out.</li>
+<li><strong>r = 0.77 ≠ "judge đúng 77%"</strong> — correlation và calibration là hai việc khác nhau; judge có thể rank tốt nhưng điểm sai lệch.</li>
+<li><strong>Production:</strong> judge sơ lọc, human quyết định; monitor ECE hàng tuần, recalibrate khi drift &gt; 0.05.</li>
+</ul>
+
+<p><strong>Bảng tóm tắt số liệu chính (tất cả lấy từ interactive source, seed=42, PRECOMPUTED FROM PYTHON):</strong></p>
+<table>
+<thead><tr><th>Số liệu</th><th>Giá trị</th></tr></thead>
+<tbody>
+<tr><td>Position bias rate (POS_BIAS=0.30, n=2.000)</td><td>16.15% (323 flip)</td></tr>
+<tr><td>Mean delta do vị trí</td><td>0.3000 điểm</td></tr>
+<tr><td>Self-enhancement delta</td><td>+0.48 (SELF_BIAS=0.55), verify 0.4767</td></tr>
+<tr><td>Verbosity correlation (thực tế)</td><td>r ≈ 0.40</td></tr>
+<tr><td>ECE trước / sau calibration (10 bins)</td><td>0.2121 → 0.0823</td></tr>
+<tr><td>Regression fit</td><td>y = 0.6614·x + 0.9599</td></tr>
+<tr><td>Pearson r v1 / v2</td><td>0.7671 / 0.8504</td></tr>
+<tr><td>Spearman ρ v1 / v2</td><td>0.7820 / 0.8626</td></tr>
+<tr><td>Inter-judge agreement</td><td>0.838</td></tr>
+<tr><td>Judge vs human (jh)</td><td>0.8964</td></tr>
+</tbody>
+</table>
+</section>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

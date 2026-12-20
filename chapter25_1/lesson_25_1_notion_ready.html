@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 25.1 - Từ ReAct đến Stateful Agents: Tại sao LangGraph</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+<style>
+body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}
+h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}
+h2{color:#2f6fed;margin-top:2em}
+h3{color:#1a4fb5;margin-top:1.5em}
+pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}
+pre.code{background:#12151c;color:#dce1ea;border-radius:8px;padding:14px;font-size:0.85rem;line-height:1.55;overflow-x:auto}
+pre.code .cm{color:#7d8797}
+pre.code .kw{color:#ff7f0e}
+pre.code .fn{color:#56a0dd}
+pre.code .st{color:#6fcf97}
+pre.code .num{color:#ffa15c}
+table{border-collapse:collapse;width:100%;margin:12px 0}
+th,td{border:1px solid #e2e8f0;padding:8px 12px;text-align:left;vertical-align:top}
+th{background:#f0f4ff;font-weight:600}
+blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff;margin:12px 0}
+.math-block{background:#fafbff;border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;margin:10px 0;overflow-x:auto}
+.diagram{background:#f8f9fc;border:1px dashed #dfe4ec;border-radius:8px;padding:12px 14px;font:13px/1.5 "JetBrains Mono",ui-monospace,monospace;white-space:pre;overflow-x:auto;margin:10px 0}
+.note{background:#fff7ed;border:1px solid #fed7aa;border-left:3px solid #ff7f0e;border-radius:8px;padding:10px 14px;margin:12px 0}
+.pill{display:inline-block;font-family:monospace;font-size:0.78rem;padding:2px 9px;border-radius:999px;border:1px solid #e2e8f0;margin-right:4px}
+.pill.ok{color:#24734d;border-color:#24734d}
+.pill.warn{color:#b02222;border-color:#d62728}
+.kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:16px 0}
+.kpi{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;text-align:center}
+.kpi .kv{font-weight:700;font-size:1.5rem;color:#2f6fed}
+.kpi .kl{font-size:0.78rem;color:#5d6675;margin-top:4px}
+.defn{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:14px 18px;margin:16px 0}
+.soc{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;margin:8px 0}
+.soc summary{cursor:pointer;font-weight:600}
+.soc-a{font-size:0.9rem;color:#333;line-height:1.65;border-left:3px solid #2f6fed;padding-left:12px;margin:8px 0 0 2px}
+.mastery label{display:flex;gap:8px;align-items:flex-start;font-size:0.9rem;line-height:1.5;margin:5px 0}
+</style>
+</head>
+<body>
+<header>
+<h1>Bài 25.1 - Từ ReAct đến Stateful Agents: Tại sao LangGraph</h1>
+<p><em>Chapter 25 &middot; AI Agents</em></p>
+<p>ReAct (Thought - Action - Observation) là bước nhảy vọt từ <em>chain cố định</em> sang <em>agent có vòng lặp</em>. Nhưng khi tác vụ phức tạp hơn - có nhánh re, có bộ nhớ, có thể dừng sớm - chính ReAct cũng gặp hạn chế. Bài này mô phỏng <strong>100 bài toán bậc 2</strong> để bạn <strong>tự tay thấy</strong> sự khác biệt giữa Sequential chain, ReAct loop và Stateful graph (LangGraph), rồi tự thiết kế một workflow agent có conditional edge.</p>
+<p><strong>Keywords:</strong> ReAct pattern, LangGraph, Stateful agent, Conditional edge, Token/latency profiling</p>
+</header>
+
+<section id="s1">
+<h2>1. Mục tiêu học tập</h2>
+<ul>
+<li><strong>Hiểu</strong> 3 hạn chế của chain cố định: không memory, không branching, không dừng sớm - và cách ReAct/LangGraph giải quyết từng hạn chế.</li>
+<li><strong>Giải thích</strong> được sự khác biệt giữa stateless chain, ReAct loop và stateful graph - ví dụ: chain mất 5 bước cho mỗi bài, ReAct mất trung bình 5.67 bước (std 0.94), StateGraph có 8 path khả thi ở depth 3.</li>
+<li><strong>Tự chạy</strong> mô phỏng 100 bài toán bậc 2, đo số bước, token, latency và success rate của 3 kiến trúc - tất cả số liệu đều từ Python chạy offline, seed 42.</li>
+<li><strong>Vận dụng</strong> vào thiết kế workflow agent: chọn kiến trúc nào cho task nào - task đơn giản dùng chain, task có vòng lặp dùng ReAct, task phức tạp có rẽ nhanh dùng LangGraph.</li>
+</ul>
+
+<h3>Ba cấp độ hiểu</h3>
+<p><strong>Level 1 - ELI5:</strong> Chain giống như dây chuyền lắp ráp nhà máy: mỗi sản phẩm đi qua 5 trạm, dù trạm 3 đã biết sản phẩm hỏng thì vẫn phải đi qua trạm 4 và 5. ReAct giống như thợ sửa xe: kiểm tra, thấy hỏng chỗ nào thì sửa chỗ đó, không cần kiểm tra hết các bộ phận. LangGraph giống như thợ sửa xe có bảng checklist: đánh dấu đã kiểm tra gì, có thể rẽ nhanh "hỏng phanh thì dừng lại, không thì chạy tiếp".</p>
+
+<p><strong>Level 2 - Kỹ thuật:</strong></p>
+<ol>
+<li><strong>Chain:</strong> <code>f5(f4(f3(f2(f1(x)))))</code> - 5 hàm lồng nhau, mỗi hàm nhận output của hàm trước.</li>
+<li><strong>ReAct:</strong> <code>while not done: thought = llm(state); action = tool(thought); obs = execute(action); state += obs</code></li>
+<li><strong>LangGraph:</strong> <code>graph.add_node("delta", fn); graph.add_conditional_edges("delta", route_fn, {"pos": "sqrt", "neg": "error"})</code></li>
+</ol>
+</section>
+
+<section id="s2">
+<h2>2. Problem First - Vì sao chain cố định không đủ cho agent thực tế?</h2>
+
+<blockquote>
+<p><strong>Vấn đề thực tế:</strong> Bạn cần xây một agent giải toán học nhiều bước: đọc hệ số, tính delta, rẽ nhanh nếu delta &lt; 0, tính nghiệm kép nếu delta = 0, và format kết quả. Mỗi bài toán có <strong>số bước khác nhau</strong> - nhưng chain cố định vẫn chạy hết 5 bước dù kết quả đã biết ở bước 2.</p>
+</blockquote>
+
+<p><strong>Vì sao cần kiến thức này:</strong> Agent là <strong>ứng dụng cuối cùng</strong> của LLM: nó kết hợp reasoning (chain-of-thought), tool use (action) và memory (state). Hiểu được 3 kiến trúc Sequential / ReAct / StateGraph giúp bạn chọn đúng pattern cho từng bài toán.</p>
+
+<p><strong>Trước đây giải quyết thế nào:</strong> Trước ReAct (2022), người ta dùng <em>fixed pipeline</em>: bước 1 - bước 2 - ... - bước N. Mỗi bước là một LLM call hoặc tool call cố định. Cách này <strong>không có vòng lặp</strong> và <strong>không có bộ nhớ</strong>.</p>
+
+<p><strong>Hạn chế cách cũ:</strong></p>
+<ul>
+<li>Chain cố định: (1) <strong>không memory</strong> - state không được lưu giữa các bước, (2) <strong>không branching</strong> - không thể rẽ nhanh theo điều kiện, (3) <strong>không dừng sớm</strong> - vẫn chạy hết các bước dù đã có kết quả.</li>
+<li>ReAct giải quyết (1) và (3) bằng vòng lặp Thought-Action-Observation, nhưng vẫn <strong>không có branching rõ ràng</strong>.</li>
+<li>LangGraph bổ sung branching + shared state + human-in-the-loop.</li>
+</ul>
+</section>
+
+<section id="s3">
+<h2>3. Theory - ReAct, Stateful Agent và LangGraph là gì?</h2>
+
+<p>Lý thuyết nền: từ <em>chain đơn giản</em> (prompt - LLM - output) tiến hóa lên <em>ReAct loop</em> (thought - action - observation - loop) và cuối cùng là <em>stateful graph</em> (node + conditional edge + shared state). Mỗi bước tiến hóa giải quyết một hạn chế cụ thể của bước trước.</p>
+
+<div class="defn">
+<p><strong>ReAct agent</strong> xen kẽ <em>dấu vết suy luận</em> (Thought) với <em>lời gọi công cụ</em> (Action) và <em>đọc kết quả trả về</em> (Observation) theo vòng lặp cho đến khi gặp <em>điều kiện dừng</em> (stopping condition). Khác với chain cố định, ReAct có thể <strong>tùy chỉnh số bước</strong> theo độ phức tạp của bài toán.</p>
+<p><em>Reference: Yao et al., 2022 (arXiv:2210.03629)</em></p>
+</div>
+
+<h3>3.1 Sequential Chain - Dây chuyền cố định</h3>
+<p>Chain là kiến trúc đơn giản nhất: <code>A - B - C - D - E</code>. Mỗi bước là một LLM call hoặc tool call cố định, <strong>không có vòng lặp</strong> và <strong>không có rẽ nhanh</strong>. Ví dụ: giải phương trình bậc 2 luôn chạy 5 bước (parse hệ số - tính delta - tính sqrt - tính 2 nghiệm - format kết quả) - dù delta &lt; 0 vẫn chạy hết.</p>
+
+<div class="diagram">[Parse] --&gt; [Delta] --&gt; [Sqrt] --&gt; [Roots] --&gt; [Format]
+   1          2          3          4           5
+(Luôn chạy 5 bước, không thể bỏ qua hay rẽ nhanh)</div>
+
+<h3>3.2 ReAct Loop - Vòng lặp Thought-Action-Observation</h3>
+<p>ReAct thêm <em>vòng lặp</em>: mỗi bước, LLM suy nghĩ (Thought) xem nên làm gì, gọi tool (Action), đọc kết quả (Observation), rồi quyết định <strong>tiếp tục hay dừng</strong>. Số bước <strong>tự động</strong> theo độ phức tạp: bài dễ có chỉ cần 3 bước, bài khó cần 6+.</p>
+
+<div class="diagram">     +--------------------------------------+
+     |                                      |
+     v                                      |
+[Thought] --&gt; [Action] --&gt; [Observation] --&gt; [Decision: tiếp hay dừng?]
+     |                                      |
+     +--- nếu chưa xong, quay lại -----------+
+     +--- nếu xong, trả kết quả</div>
+
+<h3>3.3 Stateful Graph (LangGraph) - Đồ thị có trạng thái</h3>
+<p>LangGraph nâng cấp ReAct bằng 3 tính năng:</p>
+<ol>
+<li><strong>Shared state</strong> - tất cả node đọc/ghi vào cùng một "state" (bộ nhớ chung)</li>
+<li><strong>Conditional edge</strong> - đường đi tiếp theo tùy thuộc vào state hiện tại</li>
+<li><strong>Persistence</strong> - state có thể lưu xuống disk để resume sau</li>
+</ol>
+
+<div class="diagram">                +--&gt; [Báo lỗi: delta &lt; 0] --+
+                |                              |
+[Parse] --&gt; [Delta] --+                              +--&gt; [Format]
+                |                              |
+                +--&gt; [Sqrt] --&gt; [Roots] -------+
+                |
+                +--&gt; [Nghiệm kép] -------------+
+
+State = {a, b, c, delta, roots, status}  &lt;-- đọc/ghi bởi mọi node</div>
+
+<h3>3.4 So sánh nhanh 3 kiến trúc</h3>
+<table>
+<thead>
+<tr><th>Tiêu chí</th><th>Sequential Chain</th><th>ReAct Loop</th><th>LangGraph</th></tr>
+</thead>
+<tbody>
+<tr><td>Số bước</td><td><code>5 (co dinh)</code></td><td><code>3-6 (bien thien)</code></td><td><code>2-4 (tuy path)</code></td></tr>
+<tr><td>Vòng lặp</td><td>Không</td><td>Có (while not done)</td><td>Có (cycle edge)</td></tr>
+<tr><td>Branching</td><td>Không</td><td>Ngầm (if trong loop)</td><td>Rõ (conditional edge)</td></tr>
+<tr><td>Memory / State</td><td>Không (stateless)</td><td>Có (trong loop)</td><td>Có (shared + persistent)</td></tr>
+<tr><td>Dừng sớm</td><td>Không</td><td>Có</td><td>Có</td></tr>
+<tr><td>Human-in-the-loop</td><td>Không</td><td>Khó</td><td>Dễ (interrupt node)</td></tr>
+<tr><td>Độ phức tạp code</td><td><code>Thap</code></td><td><code>Trung binh</code></td><td><code>Cao hon</code></td></tr>
+</tbody>
+</table>
+</section>
+
+<section id="s4">
+<h2>4. Implementation - Triển khai 3 kiến trúc trong Python</h2>
+
+<p>Cùng một bài toán - giải phương trình bậc 2 - nhưng 3 kiến trúc viết code khác nhau. Đoạn code dưới đây <strong>không gọi LLM thật</strong> (vì môi trường offline), mà mô phỏng hành vi của từng kiến trúc bằng Python thuần.</p>
+
+<h3>4.1 Sequential Chain - 5 bước cố định</h3>
+<pre class="code"><span class="kw">def</span> <span class="fn">chain_solve</span>(a, b, c):
+    <span class="cm"># Buoc 1: Parse he so</span>
+    state = {<span class="st">"a"</span>: a, <span class="st">"b"</span>: b, <span class="st">"c"</span>: c}
+    <span class="cm"># Buoc 2: Tinh delta</span>
+    delta = b*b - <span class="num">4</span>*a*c
+    state[<span class="st">"delta"</span>] = delta
+    <span class="cm"># Buoc 3: Tinh sqrt(delta) - van chay du delta &lt; 0</span>
+    sqrt_delta = delta**<span class="num">0.5</span> <span class="kw">if</span> delta &gt;= <span class="num">0</span> <span class="kw">else</span> <span class="kw">None</span>
+    state[<span class="st">"sqrt_delta"</span>] = sqrt_delta
+    <span class="cm"># Buoc 4: Tinh nghiem - van chay du sqrt_delta = None</span>
+    <span class="kw">if</span> sqrt_delta <span class="kw">is not</span> <span class="kw">None</span>:
+        x1 = (-b + sqrt_delta) / (<span class="num">2</span>*a)
+        x2 = (-b - sqrt_delta) / (<span class="num">2</span>*a)
+        state[<span class="st">"roots"</span>] = [x1, x2]
+    <span class="cm"># Buoc 5: Format - luon chay</span>
+    state[<span class="st">"status"</span>] = <span class="st">"done"</span>
+    <span class="kw">return</span> state, <span class="num">5</span>  <span class="cm"># luon 5 buoc</span></pre>
+<p><span class="pill warn">Hạn chế</span> Dù delta &lt; 0 (vô nghiệm), chain vẫn chạy qua bước 3, 4, 5 - tốn token vô ích. Không có cách nào "nhảy cóc" sang bước format.</p>
+
+<h3>4.2 ReAct Loop - Thought-Action-Observation</h3>
+<pre class="code"><span class="kw">def</span> <span class="fn">react_solve</span>(a, b, c):
+    state = {<span class="st">"a"</span>: a, <span class="st">"b"</span>: b, <span class="st">"c"</span>: c, <span class="st">"steps"</span>: []}
+    steps = <span class="num">0</span>
+    <span class="cm"># Thought 1: Parse</span>
+    steps += <span class="num">1</span>; state[<span class="st">"steps"</span>].append(<span class="st">"parse"</span>)
+    <span class="cm"># Thought 2: Compute delta</span>
+    delta = b*b - <span class="num">4</span>*a*c
+    state[<span class="st">"delta"</span>] = delta
+    steps += <span class="num">1</span>; state[<span class="st">"steps"</span>].append(<span class="st">"delta"</span>)
+    <span class="cm"># Thought 3: Check sign - co the DUNG SOM</span>
+    steps += <span class="num">1</span>; state[<span class="st">"steps"</span>].append(<span class="st">"check_sign"</span>)
+    <span class="kw">if</span> delta &lt; <span class="num">0</span>:
+        <span class="kw">return</span> state, steps  <span class="cm"># dung o buoc 3!</span>
+    <span class="cm"># Thought 4: sqrt</span>
+    sqrt_delta = delta**<span class="num">0.5</span>
+    steps += <span class="num">1</span>; state[<span class="st">"steps"</span>].append(<span class="st">"sqrt"</span>)
+    <span class="kw">if</span> delta == <span class="num">0</span>:
+        state[<span class="st">"roots"</span>] = [-b/(<span class="num">2</span>*a)]
+        <span class="kw">return</span> state, steps  <span class="cm"># dung o buoc 4 (nghiem kep)</span>
+    <span class="cm"># Thought 5-6: 2 roots + format</span>
+    x1 = (-b + sqrt_delta) / (<span class="num">2</span>*a)
+    x2 = (-b - sqrt_delta) / (<span class="num">2</span>*a)
+    state[<span class="st">"roots"</span>] = [x1, x2]
+    steps += <span class="num">1</span>; state[<span class="st">"steps"</span>].append(<span class="st">"roots"</span>)
+    steps += <span class="num">1</span>; state[<span class="st">"steps"</span>].append(<span class="st">"format"</span>)
+    <span class="kw">return</span> state, steps  <span class="cm"># 6 buoc cho truong hop 2 nghiem</span></pre>
+<p><span class="pill ok">Ưu điểm</span> Dừng sớm khi delta &lt; 0 (chỉ 3 bước thay vì 5). <span class="pill warn">Hạn chế</span> Vẫn không có <em>branching rõ ràng</em> - logic if-else nằm lẫn trong vòng lặp, khó bảo trì khi workflow phình to.</p>
+
+<h3>4.3 LangGraph - Đồ thị có conditional edge</h3>
+<pre class="code"><span class="kw">from</span> typing <span class="kw">import</span> TypedDict, Literal
+
+<span class="kw">class</span> <span class="fn">State</span>(TypedDict):
+    a: float; b: float; c: float
+    delta: float; roots: list; status: str
+
+<span class="kw">def</span> <span class="fn">parse_node</span>(s: State) -&gt; State: <span class="kw">return</span> s
+<span class="kw">def</span> <span class="fn">delta_node</span>(s: State) -&gt; State:
+    s[<span class="st">"delta"</span>] = s[<span class="st">"b"</span>]**<span class="num">2</span> - <span class="num">4</span>*s[<span class="st">"a"</span>]*s[<span class="st">"c"</span>]; <span class="kw">return</span> s
+<span class="kw">def</span> <span class="fn">error_node</span>(s: State) -&gt; State:
+    s[<span class="st">"status"</span>] = <span class="st">"no_real_roots"</span>; <span class="kw">return</span> s
+<span class="kw">def</span> <span class="fn">sqrt_node</span>(s: State) -&gt; State:
+    s[<span class="st">"sqrt_delta"</span>] = s[<span class="st">"delta"</span>]**<span class="num">0.5</span>; <span class="kw">return</span> s
+<span class="kw">def</span> <span class="fn">roots_node</span>(s: State) -&gt; State:
+    sd = s[<span class="st">"sqrt_delta"</span>]
+    s[<span class="st">"roots"</span>] = [(-s[<span class="st">"b"</span>]+sd)/(<span class="num">2</span>*s[<span class="st">"a"</span>]), (-s[<span class="st">"b"</span>]-sd)/(<span class="num">2</span>*s[<span class="st">"a"</span>])]
+    s[<span class="st">"status"</span>] = <span class="st">"two_roots"</span>; <span class="kw">return</span> s
+<span class="kw">def</span> <span class="fn">double_node</span>(s: State) -&gt; State:
+    s[<span class="st">"roots"</span>] = [-s[<span class="st">"b"</span>]/(<span class="num">2</span>*s[<span class="st">"a"</span>])]; s[<span class="st">"status"</span>] = <span class="st">"double"</span>; <span class="kw">return</span> s
+
+<span class="kw">def</span> <span class="fn">route_after_delta</span>(s: State) -&gt; Literal[<span class="st">"error"</span>, <span class="st">"sqrt"</span>, <span class="st">"double"</span>]:
+    <span class="kw">if</span> s[<span class="st">"delta"</span>] &lt; <span class="num">0</span>: <span class="kw">return</span> <span class="st">"error"</span>
+    <span class="kw">if</span> s[<span class="st">"delta"</span>] == <span class="num">0</span>: <span class="kw">return</span> <span class="st">"double"</span>
+    <span class="kw">return</span> <span class="st">"sqrt"</span>
+
+<span class="cm"># graph = StateGraph(State)</span>
+<span class="cm"># graph.add_node("parse", parse_node)</span>
+<span class="cm"># graph.add_node("delta", delta_node)</span>
+<span class="cm"># graph.add_node("error", error_node)</span>
+<span class="cm"># graph.add_node("sqrt", sqrt_node)</span>
+<span class="cm"># graph.add_node("roots", roots_node)</span>
+<span class="cm"># graph.add_node("double", double_node)</span>
+<span class="cm"># graph.add_edge("parse", "delta")</span>
+<span class="cm"># graph.add_conditional_edges("delta", route_after_delta)</span>
+<span class="cm"># graph.add_edge("sqrt", "roots")</span>
+<span class="cm"># graph.set_entry_point("parse")</span></pre>
+<p><span class="pill ok">Ưu điểm</span> Mỗi node là một hàm độc lập, dễ test riêng. Conditional edge <code>route_after_delta</code> cho phép <strong>rẽ nhanh rõ ràng</strong>: delta &lt; 0 - error, delta = 0 - double, delta &gt; 0 - sqrt.</p>
+</section>
+
+<section id="s5">
+<h2>5. Experiment - Mô phỏng &amp; Đo lường</h2>
+
+<p>Chạy mô phỏng 100 bài toán bậc 2 (seed 42) để so sánh 3 kiến trúc. Mọi số liệu dưới đây đều <strong>đã được Python tính trước</strong> và nhúng vào trang.</p>
+
+<h3>5.1 Công thức mô phỏng</h3>
+<div class="math-block">$$T \sim \text{Gauss}(\mu=350, \sigma=60), \text{cắt dưới 200}$$</div>
+<div class="math-block">$$S_{\text{ReAct}} = \begin{cases} 3 &amp; \text{nếu } \Delta &lt; 0 \\ 4 &amp; \text{nếu } \Delta = 0 \\ 6 &amp; \text{nếu } \Delta &gt; 0 \end{cases}$$</div>
+<div class="math-block">$$S_{\text{Chain}} = 5 \quad \text{(luôn cố định)}$$</div>
+<div class="math-block">$$L = 120 + 0.08 \times \text{context\_len} \quad \text{(ms)}$$</div>
+<div class="math-block">$$P = 2^3 = 8 \quad \text{(số path depth 3, binary)}$$</div>
+
+<h3>5.2 KPI - Kết quả mô phỏng (seed 42, 100 samples)</h3>
+<div class="kpi-grid">
+<div class="kpi"><div class="kv">5.67</div><div class="kl">Bước trung bình ReAct</div></div>
+<div class="kpi"><div class="kv">1972</div><div class="kl">Token trung bình ReAct</div></div>
+<div class="kpi"><div class="kv">100%</div><div class="kl">Success rate ReAct / 50 bài</div></div>
+<div class="kpi"><div class="kv">8</div><div class="kl">Path khả thi (depth 3)</div></div>
+</div>
+
+<h3>5.3 Số liệu chi tiết</h3>
+<table>
+<thead>
+<tr><th>Chỉ số</th><th>ReAct</th><th>Chain</th></tr>
+</thead>
+<tbody>
+<tr><td>Mean steps</td><td><code>5.67</code></td><td><code>5.0</code></td></tr>
+<tr><td>Std steps</td><td><code>0.94</code></td><td><code>0.0</code></td></tr>
+<tr><td>Mean tokens</td><td><code>1971.8</code></td><td><code>1799.2</code></td></tr>
+<tr><td>Std tokens</td><td><code>369.1</code></td><td><code>318.1</code></td></tr>
+<tr><td>CV (coeff of variation)</td><td><code>0.187</code></td><td><code>0.177</code></td></tr>
+<tr><td>Success rate (50 bài)</td><td><code>50/50 (100%)</code></td><td><code>44/50 (88%)</code></td></tr>
+</tbody>
+</table>
+
+<h3>5.4 Histogram Token Usage</h3>
+<p>Phân bố token theo 100 bài (bins: 600-3000):</p>
+<table>
+<thead>
+<tr><th>Bin (tokens)</th><th>ReAct</th><th>Chain</th></tr>
+</thead>
+<tbody>
+<tr><td>600-800</td><td><code>0</code></td><td><code>0</code></td></tr>
+<tr><td>800-1000</td><td><code>7</code></td><td><code>0</code></td></tr>
+<tr><td>1000-1200</td><td><code>4</code></td><td><code>5</code></td></tr>
+<tr><td>1200-1400</td><td><code>0</code></td><td><code>5</code></td></tr>
+<tr><td>1400-1600</td><td><code>0</code></td><td><code>16</code></td></tr>
+<tr><td>1600-1800</td><td><code>1</code></td><td><code>23</code></td></tr>
+<tr><td>1800-2000</td><td><code>21</code></td><td><code>24</code></td></tr>
+<tr><td>2000-2200</td><td><code>49</code></td><td><code>16</code></td></tr>
+<tr><td>2200-2400</td><td><code>17</code></td><td><code>10</code></td></tr>
+<tr><td>2400-2600</td><td><code>1</code></td><td><code>0</code></td></tr>
+<tr><td>2600-2800</td><td><code>0</code></td><td><code>0</code></td></tr>
+<tr><td>2800-3000</td><td><code>0</code></td><td><code>1</code></td></tr>
+</tbody>
+</table>
+
+<h3>5.5 Latency per-step theo context length</h3>
+<div class="math-block">$$L(500) = 120 + 0.08 \times 500 = 160.0 \text{ ms}$$</div>
+<div class="math-block">$$L(2000) = 120 + 0.08 \times 2000 = 280.0 \text{ ms}$$</div>
+<p><strong>Tăng 75.0%</strong> khi context tăng từ 500 lên 2000 tokens.</p>
+
+<h3>5.6 Phanh phia số bước ReAct</h3>
+<table>
+<thead>
+<tr><th>Số bước</th><th>Số bài (trong 100)</th><th>Điều kiện</th></tr>
+</thead>
+<tbody>
+<tr><td><code>3</code></td><td><code>11</code></td><td>delta &lt; 0 (vô nghiệm)</td></tr>
+<tr><td><code>6</code></td><td><code>89</code></td><td>delta &gt; 0 (2 nghiệm)</td></tr>
+</tbody>
+</table>
+<p>Kiểm chứng: <code>(89 x 6 + 11 x 3) / 100 = (534 + 33) / 100 = 567 / 100 = 5.67</code></p>
+</section>
+
+<section id="s6">
+<h2>6. Engineering - Ứng dụng thực tế</h2>
+
+<p>Trong production, việc chọn kiến trúc agent ảnh hưởng trực tiếp đến <strong>chi phí API</strong> (tính theo token), <strong>latency</strong> (thời gian phản hồi user), và <strong>độ tin cậy</strong> (success rate).</p>
+
+<h3>6.1 Khi nào chọn kiến trúc nào?</h3>
+<table>
+<thead>
+<tr><th>Loại task</th><th>Kiến trúc khuyên dùng</th><th>Lý do</th><th>Vidu</th></tr>
+</thead>
+<tbody>
+<tr><td>Task cố định, ít biến thể</td><td><strong>Sequential Chain</strong></td><td>Đơn giản nhất, dễ debug, chi phí dự đoán được</td><td>Extract - Transform - Load dữ liệu</td></tr>
+<tr><td>Task cần lặp, số bước biến thiên</td><td><strong>ReAct Loop</strong></td><td>Tự điều chỉnh số bước, dừng sớm khi xong</td><td>Research agent: tìm kiếm - đọc - tổng hợp</td></tr>
+<tr><td>Task phức tạp, nhiều nhánh</td><td><strong>LangGraph</strong></td><td>Branching rõ ràng, shared state, human-in-the-loop</td><td>Customer support: phân loại - rẽ nhanh theo intent</td></tr>
+<tr><td>Task cần phê duyệt giữa chừng</td><td><strong>LangGraph</strong></td><td>Interrupt node cho human review</td><td>Duyệt email trước khi gửi</td></tr>
+<tr><td>Task cần resume sau lỗi</td><td><strong>LangGraph</strong></td><td>Persistence: lưu state xuống disk</td><td>Workflow chạy qua đêm, resume khi server restart</td></tr>
+</tbody>
+</table>
+
+<h3>6.2 Chi phí token - bài toán thực tế</h3>
+<p>Giả sử bạn chạy agent giải 1000 bài toán bậc 2 mỗi ngày, giá LLM là <code>$0.01 / 1K token</code>:</p>
+<div class="kpi-grid">
+<div class="kpi"><div class="kv">$18.0</div><div class="kl">Chain / ngày (1799 tok x 1000)</div></div>
+<div class="kpi"><div class="kv">$19.7</div><div class="kl">ReAct / ngày (1972 tok x 1000)</div></div>
+<div class="kpi"><div class="kv">+9.4%</div><div class="kl">ReAct đắt hơn chain</div></div>
+</div>
+
+<div class="note">
+<p><strong>Lưu ý:</strong> ReAct tốn nhiều token hơn chain <em>trung bình</em>, nhưng lại <strong>đáng tin cậy hơn</strong> (success rate 100% vs 88% của chain trên 50 bài). Trong production, chi phí của <em>failure</em> (user phải hỏi lại, support ticket) thường lớn hơn chi phí token - nên ReAct/LangGraph vẫn là lựa chọn tốt hơn cho task phức tạp.</p>
+</div>
+
+<h3>6.3 Trade-off: độ phức tạp code vs khả năng mở rộng</h3>
+<blockquote>
+<p><strong>Quy tắc ngón tay cái:</strong> Nếu workflow của bạn có ít hơn 3 bước và không cần branching, dùng chain. Nếu có 3-7 bước và cần vòng lặp, dùng ReAct. Nếu có &gt; 7 bước hoặc cần rẽ nhanh / human-in-the-loop, dùng LangGraph. Over-engineering (dùng LangGraph cho task 2 bước) cũng tệ như under-engineering (dùng chain cho task cần branching).</p>
+</blockquote>
+
+<h3>6.4 Human-in-the-loop với LangGraph</h3>
+<p>Human-in-the-loop (HITL) là tính năng <strong>độc quyền của stateful graph</strong> - chain và ReAct không có cách nào "tạm dừng" rồi "chạy tiếp" mà giữ nguyên state. Chi tiết về checkpointer, interrupt, và <code>Command(resume=...)</code> xem ở Bài 25.3.</p>
+<pre class="code"><span class="cm"># Them node "human_review" vao graph</span>
+<span class="kw">def</span> <span class="fn">human_review_node</span>(s: State) -&gt; State:
+    <span class="cm"># Dung lai, cho user phe duyet qua UI</span>
+    <span class="kw">return</span> s  <span class="cm"># state duoc luu vao checkpoint</span>
+
+<span class="cm"># graph.add_node("review", human_review_node)</span>
+<span class="cm"># graph.add_edge("roots", "review")</span>
+<span class="cm"># graph.add_edge("review", "format")</span></pre>
+</section>
+
+<section id="s7">
+<h2>7. Assessment - Kiểm tra hiểu biết</h2>
+
+<h3>7.1 9 câu hỏi Socratic</h3>
+
+<details class="soc">
+<summary><strong>[Why]</strong> Tại sao chain cố định luôn chạy 5 bước dù delta &lt; 0 đã biết ở bước 2? Điều này gây lãng phí gì?</summary>
+<div class="soc-a">
+<p>Chain là hàm hợp thành <code>f5(f4(f3(f2(f1(x)))))</code> - mỗi hàm phải chạy xong mới gọi hàm tiếp. Không có cơ chế "nhảy cóc" nên dù bước 2 đã biết delta &lt; 0, bước 3 (sqrt), 4 (roots), 5 (format) vẫn chạy. Lãng phí:</p>
+<ol>
+<li><strong>Token</strong> (~1050 token vô ích)</li>
+<li><strong>Latency</strong> (~240ms)</li>
+<li><strong>Risk</strong> - bước 3 có thể crash nếu cố sqrt số âm</li>
+</ol>
+</div>
+</details>
+
+<details class="soc">
+<summary><strong>[What]</strong> ReAct pattern gồm 3 thành phần nào? Mỗi thành phần đóng vai trò gì trong vòng lặp?</summary>
+<div class="soc-a">
+<p><strong>Thought</strong> - LLM suy nghĩ xem nên làm gì tiếp (reasoning trace). <strong>Action</strong> - LLM gọi tool để thực hiện (tool invocation). <strong>Observation</strong> - kết quả trả về từ tool, được đưa lại vào context. Vòng lặp Thought - Action - Observation lặp lại cho đến khi LLM quyết định "đã xong" (stopping condition).</p>
+</div>
+</details>
+
+<details class="soc">
+<summary><strong>[How]</strong> LangGraph biểu diễn conditional edge như thế nào? Viết hàm <code>route_after_delta</code> cho bài toán bậc 2.</summary>
+<div class="soc-a">
+<p>Conditional edge là một hàm nhận state hiện tại và trả về tên node tiếp theo:</p>
+<pre class="code"><span class="kw">def</span> <span class="fn">route_after_delta</span>(s):
+    <span class="kw">if</span> s[<span class="st">"delta"</span>] &lt; <span class="num">0</span>: <span class="kw">return</span> <span class="st">"error"</span>
+    <span class="kw">if</span> s[<span class="st">"delta"</span>] == <span class="num">0</span>: <span class="kw">return</span> <span class="st">"double"</span>
+    <span class="kw">return</span> <span class="st">"sqrt"</span></pre>
+<p>Hàm này được đăng ký qua <code>graph.add_conditional_edges("delta", route_after_delta)</code>.</p>
+</div>
+</details>
+
+<details class="soc">
+<summary><strong>[What if]</strong> Nếu bạn tăng context length từ 500 lên 2000 tokens, latency per-step tăng bao nhiêu %? Vì sao công thức lại tuyến tính?</summary>
+<div class="soc-a">
+<p>Theo mô phỏng: <code>L = 120 + 0.08 x context</code>. Context 500 - 160ms, 2000 - 280ms, tăng <strong>75%</strong>. Công thức tuyến tính vì attention trong transformer có độ phức tạp <code>O(n)</code> cho inference (không phải <code>O(n^2)</code> như training). Thực tế, với context rất dài (&gt; 8K), latency có thể tăng nhanh hơn do KV-cache overflow.</p>
+</div>
+</details>
+
+<details class="soc">
+<summary><strong>[Trade-offs]</strong> ReAct có mean token = 1971.8, chain = 1799.2. ReAct đắt hơn 9.4% - vậy tại sao vẫn nên dùng ReAct cho task phức tạp?</summary>
+<div class="soc-a">
+<p>ReAct đắt hơn <em>trung bình</em>, nhưng:</p>
+<ol>
+<li><strong>Success rate cao hơn</strong> - 100% vs 88% của chain</li>
+<li><strong>Linh hoạt</strong> - bài dễ chỉ cần 3 bước (tiết kiệm token), bài khó mới cần 6 bước</li>
+<li><strong>Chi phí failure lớn hơn chi phí token</strong> - user phải hỏi lại, support ticket, mất niềm tin</li>
+</ol>
+</div>
+</details>
+
+<details class="soc">
+<summary><strong>[Failure]</strong> Điều gì xảy ra nếu bạn dùng chain cho task cần branching (ví dụ: phân loại intent rồi rẽ nhanh theo category)?</summary>
+<div class="soc-a">
+<p>Chain sẽ chạy <strong>tất cả nhánh</strong> - dù intent là "hoàn tiền", chain vẫn chạy qua các bước của "hỗ trợ kỹ thuật", "hỏi đáp", v.v. Hậu quả:</p>
+<ol>
+<li>Token lãng phí (chạy 5-7 nhánh thay vì 1)</li>
+<li>Latency tăng gấp 5-7 lần</li>
+<li>Output nhiễu - user nhận câu trả lời cho intent sai</li>
+</ol>
+</div>
+</details>
+
+<details class="soc">
+<summary><strong>[Verification]</strong> Làm sao kiểm chứng rằng số 5.67 (mean steps của ReAct) không phải là "bịa" mà là kết quả thật của mô phỏng Python?</summary>
+<div class="soc-a">
+<ol>
+<li>Mở file <code>compute_numbers.py</code> trong folder <code>chapter25_1/</code>, chạy <code>python3 compute_numbers.py</code> - output JSON phải khớp y hệt số nhúng trong HTML.</li>
+<li>Kiểm tra seed = 42 - chạy lại lần 2 phải ra cùng kết quả.</li>
+<li>Kiểm tra logic: 89/100 bài có delta &gt; 0 (6 bước), 11/100 có delta &lt; 0 (3 bước) - mean = (89x6 + 11x3)/100 = 5.67</li>
+</ol>
+</div>
+</details>
+
+<details class="soc">
+<summary><strong>[Connection]</strong> Bài này liên quan thế nào đến các bài trước (ch10 LLM basics, ch16 Attention) và các bài tiếp theo trong chương 25?</summary>
+<div class="soc-a">
+<ol>
+<li><strong>Ch10.lesson1 (Neurons, Perceptron &amp; Backpropagation)</strong> - bài này dùng neural network làm nền cho LLM.</li>
+<li><strong>Ch16.lesson1 (Stateless Char-RNN)</strong> - sequence modeling và attention giải thích vì sao latency tăng tuyến tính theo context.</li>
+<li><strong>Bài tiếp theo (25.2 - StateGraph Fundamentals: State, Nodes, Edges)</strong> - sẽ đi sâu vào cách xây state schema, node function, và conditional edges trong LangGraph.</li>
+</ol>
+</div>
+</details>
+
+<details class="soc">
+<summary><strong>[Application]</strong> Trong một dự án production thực tế, bạn sẽ chọn kiến trúc nào cho (a) chatbot FAQ, (b) research agent, (c) customer support multi-step?</summary>
+<div class="soc-a">
+<ol>
+<li><strong>Chatbot FAQ</strong>: Sequential Chain - task cố định (retrieve - format), không cần branching.</li>
+<li><strong>Research agent</strong>: ReAct Loop - số bước tìm kiếm - đọc - tổng hợp biến thiên, cần vòng lặp.</li>
+<li><strong>Customer support</strong>: LangGraph - phân loại intent - rẽ nhanh theo category, có thể cần human-in-the-loop cho case phức tạp.</li>
+</ol>
+</div>
+</details>
+
+<h3>7.2 Mini project</h3>
+<blockquote>
+<p><strong>Project:</strong> Thiết kế một LangGraph workflow cho tác vụ "tóm tắt bài báo khoa học". Workflow cần:</p>
+<ol>
+<li>Node "fetch" lấy PDF</li>
+<li>Node "extract" trích xuất text</li>
+<li>Conditional edge rẽ nhanh nếu bài &gt; 20 trang (chia thành 2 phần)</li>
+<li>Node "summarize" tóm tắt</li>
+<li>Node "review" cho human phê duyệt</li>
+</ol>
+</blockquote>
+
+<p><strong>Gợi ý cấu trúc:</strong> <code>fetch - extract - route_by_length</code> với <code>route_by_length</code> trả về "short" (&le; 20 trang) hoặc "long" (&gt; 20 trang). Nhánh "short" đi thẳng đến <code>summarize</code>, nhánh "long" đi qua <code>split - summarize_part1 - summarize_part2 - merge</code>. Cả hai nhánh đều hội tụ về <code>review</code> (human-in-the-loop). State chung chứa: <code>{pdf_url, text, summary, approved}</code>.</p>
+</section>
+
+<section id="s8">
+<h2>8. Mastery Checklist</h2>
+
+<p>Sau bài 25.1, bạn có thể:</p>
+<div class="mastery">
+<label><input type="checkbox"> Giải thích 3 hạn chế của chain cố định (không memory, không branching, không dừng sớm)</label>
+<label><input type="checkbox"> Phân biệt stateless chain, ReAct loop, stateful graph</label>
+<label><input type="checkbox"> Thiết kế workflow agent có conditional edge</label>
+<label><input type="checkbox"> Đo token/latency/success rate bằng mô phỏng Python</label>
+<label><input type="checkbox"> Chọn kiến trúc phù hợp cho task thực tế</label>
+</div>
+
+<h3>Tóm tắt kiến thức (Knowledge Map)</h3>
+<table>
+<thead>
+<tr><th>Khái niệm</th><th>Ý nghĩa</th><th>Áp dụng</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>ReAct</strong></td><td>Reasoning + Acting - vòng lặp Thought-Action-Observation</td><td>Agent cần vòng lặp, số bước biến thiên</td></tr>
+<tr><td><strong>Stateful</strong></td><td>Có trạng thái - nhớ được những gì đã xảy ra</td><td>Agent cần bộ nhớ giữa các bước</td></tr>
+<tr><td><strong>Conditional edge</strong></td><td>Đường đi tiếp theo tùy thuộc kết quả bước hiện tại</td><td>Rẽ nhanh theo điều kiện (delta &lt; 0, intent, ...)</td></tr>
+<tr><td><strong>LangGraph</strong></td><td>Thư viện Python xây agent bằng đồ thị có trạng thái</td><td>Workflow phức tạp, cần branching + persistence + HITL</td></tr>
+<tr><td><strong>Token profiling</strong></td><td>Đo số token tiêu thụ để tính chi phí</td><td>Chọn kiến trúc tối ưu chi phí</td></tr>
+<tr><td><strong>Latency profiling</strong></td><td>Đo thời gian phản hồi theo context length</td><td>Tối ưu trải nghiệm user</td></tr>
+</tbody>
+</table>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

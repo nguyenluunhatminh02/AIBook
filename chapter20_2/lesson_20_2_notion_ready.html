@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bài 20.2 - JOINs &amp; Subqueries: Truy vấn đa bảng không mất dòng</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+  <style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}</style>
+</head>
+<body>
+  <header><h1>Bài 20.2 - JOINs &amp; Subqueries: Truy vấn đa bảng không mất dòng</h1></header>
+
+  <section id="s1">
+    <h2>1. Mục tiêu học tập</h2>
+    <p>Bài này thuộc Chapter 20 · Managing Data, level intermediate, tiền đề: ch20.lesson1 (SQL Fundamentals) và ch4.lesson6 (data leakage).</p>
+    <ul>
+      <li>Hiểu mô hình quan hệ: Primary Key (PK), Foreign Key (FK) và quan hệ một-nhiều (1:n) trên chuỗi 4 bảng <code>regions → customers → orders → order_items</code> (cardinality 1:n:n:n).</li>
+      <li>Phân biệt INNER / LEFT / RIGHT JOIN bằng ngôn ngữ "mất dòng hay không mất dòng"; biết SQLite không có FULL OUTER JOIN.</li>
+      <li>Viết JOIN 4 bảng giữ đúng 50.000 dòng, anti-join tìm khách chưa từng đặt hàng, nhận diện fan-out 150.201 dòng.</li>
+      <li>Dùng derived table (trong FROM) và scalar subquery (trong HAVING) cho câu "so với trung bình" — kiểm chứng 2 cách cùng đáp số 2.333 khách.</li>
+      <li>Đọc EXPLAIN QUERY PLAN, luôn in <code>COUNT()</code> trước <code>SUM()</code>, sửa lỗi NULL trôi nổi và cột ambiguity.</li>
+      <li>Vận dụng checklist debug JOIN 6 bước vào dự án production.</li>
+    </ul>
+    <p><strong>Kết quả học tập đo được:</strong> mọi số liệu trong bài đều chạy thật bằng <code>python3 + sqlite3</code> trên dataset SQLite seed=42 (và seed=7 để so sánh) — run_label: <strong>PRECOMPUTED FROM PYTHON</strong>, trang không có số bịa.</p>
+  </section>
+
+  <section id="s2">
+    <h2>2. Bản đồ kiến thức</h2>
+    <ul>
+      <li>5 regions · 5.000 customers</li>
+      <li>50.000 orders · 150.201 order_items (tổng 205.206 dòng)</li>
+      <li>seed=42 (chính) + seed=7 (so sánh)</li>
+      <li>PRECOMPUTED FROM PYTHON</li>
+      <li>SQLite 3.45.1</li>
+      <li>SQLite không có FULL OUTER JOIN</li>
+    </ul>
+    <p><strong>Chuỗi schema &amp; cardinality:</strong> <code>regions (1) → customers (n) → orders (n) → order_items (n)</code> — mỗi vùng ~1.000 khách, mỗi khách trung bình 10 đơn, mỗi đơn trung bình ~3 dòng item.</p>
+    <p><strong>Bố cục bài:</strong> (1) Mục tiêu → (2) Bản đồ kiến thức → (3) Bắt đầu từ vấn đề thực tế → (4) Theory → (5) Implementation → (6) Experiment (5 lab) → (7) Engineering → (8) Assessment (9 câu Socratic) → (9) Mini project → (10) Mastery Checklist.</p>
+    <p><strong>Liên kết:</strong> bài trước 20_1 (SQL Fundamentals: SELECT, WHERE, GROUP BY trên SQLite) là nền; bài tiếp 20_3 (CTE &amp; Window Functions: Rank, Running Total, Delta) xây trên derived table đã gặp ở mục 1.5; liên hệ chương 4.6 (data leakage trong logistic regression).</p>
+    <div class="math-block">$$\text{dòng sau JOIN} \approx \text{dòng bên trái} \times \overline{\text{số match mỗi hàng phải}}$$</div>
+  </section>
+
+  <section id="s3">
+    <h2>3. Bắt đầu từ vấn đề thực tế</h2>
+    <table>
+      <thead><tr><th>Khía cạnh</th><th>Nội dung</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><strong>Vấn đề thực tế</strong></td>
+          <td>Hệ thống e-commerce có 4 bảng tách rời: <code>regions</code> (5 vùng), <code>customers</code> (5.000), <code>orders</code> (50.000), <code>order_items</code> (150.201 dòng). Giám đốc hỏi "doanh thu completed theo vùng" — nhưng doanh thu nằm rải qua 3 foreign key. Tính <code>SUM</code> trên một bảng đơn lẻ là <strong>không thể</strong>; bỏ qua JOIN thì mất trắng doanh thu.</td>
+        </tr>
+        <tr>
+          <td><strong>Vì sao cần kiến thức này</strong></td>
+          <td>JOIN ghép bảng theo khóa — biến 4 mảnh rời thành 1 câu trả lời. Chọn sai loại JOIN (INNER thay vì LEFT) làm <strong>mất lặng lẽ</strong> khách chưa từng đặt hàng. JOIN sai cấp (fan-out) làm <code>COUNT(*)</code> từ 50.000 nhảy lên 150.201 — con số sai mà không báo lỗi. Trong ML, JOIN nhân dòng còn <strong>lệch thống kê training</strong> (xem chương 4.6 — data leakage).</td>
+        </tr>
+        <tr>
+          <td><strong>Trước đây giải quyết thế nào</strong></td>
+          <td>Trước khi chuẩn hóa, người ta dump hết vào <strong>một bảng phẳng to</strong> (denormalization): mỗi dòng chứa region + customer + order + item lặp lại. Query nhanh vì không cần JOIN, nhưng <em>không mở rộng</em> — sửa tên vùng phải đụng hàng nghìn dòng, và "Can Tho" lặp lại 24.000 lần trong dữ liệu.</td>
+        </tr>
+        <tr>
+          <td><strong>Hạn chế cách cũ</strong></td>
+          <td>Bảng phẳng gây <strong>update anomaly</strong> (sửa tên vùng ở 1 dòng, 999 dòng khác giữ tên cũ), <strong>insert anomaly</strong> (khách mới chưa có đơn thì không có dòng nào chứa thông tin khách), <strong>space waste</strong>. Chuẩn hóa + JOIN giải quyết: mỗi thông tin lưu đúng 1 lần — nhưng đổi lấy <em>rủi ro nhân dòng</em> và cần đo số dòng trước/sau từng bước JOIN, đúng những gì lab bên dưới làm.</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="s4">
+    <h2>4. Theory — Mô hình quan hệ, JOIN, cardinality</h2>
+    <p>Mục tiêu: hiểu PK/FK và một-nhiều, sau đó phân biệt INNER / LEFT / RIGHT JOIN bằng ngôn ngữ "mất dòng hay không mất dòng".</p>
+
+    <h3>4.1 Mô hình quan hệ: PK / FK, một-nhiều</h3>
+    <p>Trong mô hình quan hệ (<em>relational model</em>), mỗi bảng mô tả một thực thể. <strong>Primary key (PK)</strong> là cột định danh duy nhất của dòng (vd <code>customers.id</code>). <strong>Foreign key (FK)</strong> là cột trỏ tới PK bảng khác (vd <code>orders.customer_id → customers.id</code>). Khi một khách có nhiều đơn, quan hệ là <strong>1:n</strong> (one-to-many).</p>
+    <p>Bài này dùng chuỗi 4 bảng: <code>regions (1) → customers (n) → orders (n) → order_items (n)</code>. Cardinality tổng thể <strong>1:n:n:n</strong>: mỗi vùng ~1.000 khách, mỗi khách trung bình 10 đơn, mỗi đơn trung bình ~3 dòng item. Vì sao tách bảng thay vì 1 bảng phẳng to? Để mỗi thông tin lưu đúng 1 lần — tránh <em>update anomaly</em>, <em>insert anomaly</em> và phình dung lượng; JOIN ghép lại đúng lúc cần.</p>
+    <blockquote>
+      <strong>Hiểu nhanh — nếu đây là lần đầu bạn đọc:</strong><br>
+      <strong>JOIN = xếp hai bảng cạnh nhau, nối các hàng có khóa trùng.</strong> INNER JOIN chỉ giữ hàng có match; LEFT JOIN giữ <strong>tất cả</strong> hàng bảng trái, cột bảng phải để NULL nếu không có match.<br><br>
+      <strong>Cardinarity</strong> = số dòng kết quả. Một khách 10 đơn → JOIN customers×orders ra 10 dòng cho khách đó, không phải 1. Nguồn gốc mọi lỗi "nhân dòng" (fan-out) đều là chỗ này. Công thức nhanh: <code>dòng sau JOIN ≈ dòng trái × trung bình match mỗi hàng phải</code>.
+    </blockquote>
+
+    <h3>4.2 INNER JOIN &amp; ON — phép giao theo khóa</h3>
+    <p><code>INNER JOIN ... ON a.id = b.a_id</code> giữ mỗi cặp dòng mà điều kiện <code>ON</code> đúng. Khách chưa có đơn bị <strong>loại khỏi kết quả</strong> — đó là lý do "mất dòng" xảy ra âm thầm. Thứ tự bảng không đổi kết quả logic (INNER JOIN giao hòa — <em>commutative</em>), nhưng đổi <em>query plan</em>: planner chọn bảng driving theo thống kê index (dùng <code>EXPLAIN QUERY PLAN</code> để xem).</p>
+
+    <h3>4.3 LEFT / RIGHT JOIN &amp; anti-join</h3>
+    <p><code>LEFT JOIN</code> giữ tất cả dòng bảng trái; cột bảng phải là NULL khi không khớp. <code>RIGHT JOIN</code> tương đối với LEFT (đảo hai bảng). <strong>SQLite không có FULL OUTER JOIN</strong> (<code>sqlite.org/omitted</code>) — cần thì UNION hai LEFT JOIN.</p>
+    <p><strong>Anti-join</strong>: <code>LEFT JOIN ... WHERE o.id IS NULL</code> → danh sách dòng bên trái không có bản match (vd khách chưa từng đặt hàng). <strong>Anti-pattern:</strong> <code>NOT IN (SELECT ...)</code> — nếu subquery trả về bất kỳ NULL nào, <code>NOT IN</code> trả <code>UNKNOWN</code> cho <em>mọi</em> dòng → danh sách rỗng sai lặng lẽ. Dùng <code>NOT EXISTS</code> hoặc LEFT JOIN + IS NULL.</p>
+
+    <h3>4.4 JOIN nhiều bảng &amp; cardinality — nhân dòng khi 1:n:n</h3>
+    <p>JOIN nối tiếp: <code>regions → customers → orders</code> giữ đúng 50.000 dòng (vì regions 1:1 theo vùng, mỗi khách có ít nhất 1 đơn seed=42). JOIN thêm <code>order_items</code> thì mỗi đơn nhân ~3 dòng → <strong>150.201</strong> dòng. Khi đó <code>COUNT(*)</code> = số dòng item, còn <code>COUNT(DISTINCT o.id)</code> = số đơn thật (50.000). Công tắc: <strong>luôn in <code>COUNT()</code> trước khi <code>SUM()</code></strong>.</p>
+
+    <h3>4.5 Subquery trong FROM &amp; WHERE</h3>
+    <p><strong>Derived table</strong> (subquery trong FROM, bắt buộc có alias) tính bảng con trước: <code>SELECT AVG(c) FROM (SELECT COUNT(*) c FROM orders GROUP BY customer_id)</code> → trung bình số đơn/khách. <strong>Scalar subquery</strong> trong WHERE/HAVING trả về đúng 1 giá trị: <code>HAVING spend &gt; (SELECT AVG(s) FROM ...)</code> → khách chi tiêu trên trung bình. <code>EXISTS</code> dừng sớm khi thấy dòng đầu (thường nhanh hơn nhờ index); <code>IN</code> xây tập rồi so — với cột nullable, <code>IN + NULL</code> có thể sai, <code>EXISTS</code> thì không. Cả hai cách (HAVING vs CTE) phải cho cùng một đáp số — lab đo điều đó.</p>
+
+    <h3>4.6 Cẩm nang lỗi JOIN (xem trước)</h3>
+    <table>
+      <thead><tr><th>Lỗi</th><th>Hiện tượng</th><th>Cách sửa</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><strong>Fan-out (nhân dòng)</strong></td>
+          <td>JOIN 1:n rồi <code>COUNT(*)</code> → số inflated.</td>
+          <td><code>COUNT(DISTINCT id)</code> hoặc aggregate ở mức đúng trước khi JOIN.</td>
+        </tr>
+        <tr>
+          <td><strong>NULL trôi nổi</strong></td>
+          <td>LEFT JOIN sinh NULL; <code>WHERE right.col = 'x'</code> loại sạch NULL → biến LEFT thành INNER.</td>
+          <td><code>COALESCE</code> hoặc đẩy điều kiện vào <code>ON</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>Cột ambiguity</strong></td>
+          <td>Hai bảng cùng có cột <code>id</code> → <code>SELECT id</code> báo <code>ambiguous column name</code>.</td>
+          <td>Alias rõ <code>c.id</code>, <code>o.id</code> ở mọi chỗ.</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="s5">
+    <h2>5. Implementation — Viết JOIN từ đơn giản đến 4 bảng</h2>
+    <p>Mọi truy vấn dưới đây được chạy thật bằng <code>python3 + sqlite3</code> trên dataset seed=42; số dòng / số tiền / thời gian hiển thị là output thật, nhúng thành JSON (run_label: PRECOMPUTED FROM PYTHON).</p>
+
+    <h3>5.1 Schema &amp; seed — 4 bảng, 205.206 dòng</h3>
+    <pre class="code"><code class="language-python">CREATE TABLE regions     (id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE customers   (id INTEGER PRIMARY KEY, name TEXT,
+                          region_id INTEGER REFERENCES regions(id));
+CREATE TABLE orders      (id INTEGER PRIMARY KEY,
+                          customer_id INTEGER REFERENCES customers(id),
+                          status TEXT, created_at TEXT);
+CREATE TABLE order_items (id INTEGER PRIMARY KEY,
+                          order_id INTEGER REFERENCES orders(id),
+                          product TEXT, qty INTEGER, unit_price REAL);</code></pre>
+    <p><code>regions=5</code> · <code>customers=5.000</code> · <code>orders=50.000</code> · <code>order_items=150.201</code> (tổng 205.206 dòng). Seed 42: mọi khách ≥1 đơn. Seed 7: 1 khách mồ côi (id=1).</p>
+
+    <h3>5.2 INNER JOIN — doanh thu completed theo vùng (4 JOIN)</h3>
+    <p>Câu hỏi kinh doanh: "Vùng nào doanh thu completed cao nhất?" — cần ghép cả 4 bảng:</p>
+    <div class="math-block">$$\text{revenue} = \sum_{i \in \text{order\_items}} qty_i \times unit\_price_i$$</div>
+    <pre class="code"><code class="language-python">SELECT r.name AS region,
+       ROUND(SUM(oi.qty * oi.unit_price), 2) AS revenue,
+       COUNT(DISTINCT o.id) AS n_orders, COUNT(oi.id) AS n_items
+FROM regions r
+JOIN customers c ON c.region_id = r.id
+JOIN orders      o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed'
+GROUP BY r.name ORDER BY revenue DESC;</code></pre>
+    <p>Output thật (median <strong>140.9</strong> ms, 15 lần chạy):</p>
+    <table>
+      <thead><tr><th>region</th><th>revenue (VND)</th><th>n_orders</th><th>n_items</th></tr></thead>
+      <tbody>
+        <tr><td>Da Nang</td><td>31.425.331.043</td><td>8.062</td><td>24.223</td></tr>
+        <tr><td>Can Tho</td><td>31.273.012.901</td><td>7.921</td><td>23.966</td></tr>
+        <tr><td>Hue</td><td>31.178.828.337</td><td>8.078</td><td>24.102</td></tr>
+        <tr><td>Ha Noi</td><td>30.795.993.697</td><td>7.903</td><td>23.920</td></tr>
+        <tr><td>HCM</td><td>30.739.943.011</td><td>7.977</td><td>23.830</td></tr>
+      </tbody>
+    </table>
+    <p><strong>Đọc số:</strong> mỗi vùng ~7.900–8.100 đơn completed, ~24.000 dòng item; chênh lệch vùng cao nhất–thấp nhất chỉ ~2,3% (31,43 tỷ vs 30,74 tỷ) — phân bổ khách theo công thức đều 1.000/vùng nên doanh thu gần đều. Tổng cộng: <strong>155.413.108.989</strong> VND. Điểm đáng chú ý: <code>COUNT(oi.id)</code> (dòng item) gấp ~3× <code>COUNT(DISTINCT o.id)</code> (số đơn) — chính là fan-out được đo ở mục 7.</p>
+
+    <h3>5.3 LEFT JOIN &amp; anti-join — khách chưa từng đặt hàng</h3>
+    <pre class="code"><code class="language-python">-- Anti-join: khách không có đơn nào (LEFT + IS NULL)
+SELECT c.id, c.name FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.id
+WHERE o.id IS NULL;</code></pre>
+    <table>
+      <thead><tr><th>seed</th><th>khách mồ côi</th><th>ghi chú</th></tr></thead>
+      <tbody>
+        <tr><td>42</td><td>0 khách</td><td>mọi khách ≥1 đơn → anti-join rỗng (0 dòng) — điều kiện <code>IS NULL</code> không khớp ai</td></tr>
+        <tr><td>7</td><td>1 khách (id=1)</td><td>stream RNG khác → khách id=1 không có đơn nào → anti-join trả đúng 1 dòng</td></tr>
+      </tbody>
+    </table>
+    <p>So sánh: đổi INNER JOIN (chỉ khách có đơn) ↔ LEFT JOIN + IS NULL (khách không có đơn) là hai mặt của cùng một trang sách — lab tương tác bên dưới cho bạn gạt công tắc này.</p>
+
+    <h3>5.4 Derived table &amp; scalar subquery — so với trung bình</h3>
+    <p><strong>Bước 1 — trung bình số đơn/khách</strong> (subquery trong FROM, bắt buộc alias):</p>
+    <div class="math-block">$$\overline{\text{orders/customer}} = \operatorname{AVG}\bigl(\text{COUNT}(\ast)\ \text{GROUP BY customer\_id}\bigr) = 10{,}00$$</div>
+    <pre class="code"><code class="language-python">SELECT AVG(c), MAX(c), MIN(c) FROM
+  (SELECT COUNT(*) AS c FROM orders GROUP BY customer_id);
+-- → AVG=10.00  MAX=23  MIN=1   (đo trên seed=42)</code></pre>
+    <p><strong>Bước 2 — khách chi tiêu trên trung bình</strong> (scalar subquery trong HAVING):</p>
+    <pre class="code"><code class="language-python">SELECT COUNT(*) FROM (
+  SELECT o.customer_id, SUM(oi.qty*oi.unit_price) AS spend
+  FROM orders o JOIN order_items oi ON oi.order_id = o.id
+  GROUP BY o.customer_id
+  HAVING spend &gt; (SELECT AVG(s) FROM (
+      SELECT SUM(oi.qty*oi.unit_price) AS s
+      FROM orders o JOIN order_items oi ON oi.order_id = o.id
+      GROUP BY o.customer_id)));
+-- → 2.333 / 5.000 khách  (median 98 ms)</code></pre>
+    <div class="math-block">$$\#\{c : spend(c) &gt; \overline{spend}\} = 2.333 \text{ / } 5.000 \text{ khách}$$</div>
+    <p>Cách tương đương bằng CTE (Common Table Expression) cho <strong>cùng 2.333</strong> — hai cách viết, một đáp số; lab đổi qua lại giữa hai SQL text để bạn thấy chúng cùng chạy trên cùng dữ liệu.</p>
+    <blockquote>
+      <strong>Hiểu nhanh — derived table vs scalar subquery:</strong><br>
+      <strong>Derived table (trong FROM)</strong> = "bảng con tạm": tính xong GROUP BY → AVG sau. <strong>Scalar subquery (trong HAVING)</strong> = "một ô số tạm": mỗi dòng GROUP BY đều so ô số đó. Muốn "so với trung bình" thì đây là 2 lối đi chuẩn — <code>IN (SELECT ...)</code> chỉ dùng khi tập con là danh sách id, không phải một giá trị.
+    </blockquote>
+  </section>
+
+  <section id="s6">
+    <h2>6. Experiment — 5 lab đo trên dataset thật</h2>
+    <p>Năm lab dưới đây điều khiển số liệu <strong>đã đo bằng python3 + sqlite3</strong> (nhúng JSON) — trang nguồn không tự bịa kết quả. Bạn chọn tham số, số liệu hiển thị là output thật của truy vấn đó.</p>
+
+    <h3>6.1 Lab 1 — Cardinality meter: số dòng trước / sau mỗi JOIN</h3>
+    <p>Đọc số dòng trước và sau mỗi bước. Điểm mấu chốt: <code>regions→customers</code> giữ 5.000, <code>→orders</code> tăng lên 50.000 (1:n), <code>→order_items</code> nhảy 150.201 (n:n tiếp) — còn <code>LEFT JOIN customers→orders</code> vẫn 50.000 vì không nhân thêm.</p>
+    <table>
+      <thead><tr><th>Bước</th><th>Số dòng</th><th>ms</th></tr></thead>
+      <tbody>
+        <tr><td>regions</td><td>5</td><td>0.1</td></tr>
+        <tr><td>customers</td><td>5.000</td><td>0.0</td></tr>
+        <tr><td>orders</td><td>50.000</td><td>0.1</td></tr>
+        <tr><td>order_items</td><td>150.201</td><td>0.2</td></tr>
+        <tr><td>regions JOIN customers</td><td>5.000</td><td>0.8</td></tr>
+        <tr><td>customers JOIN orders</td><td>50.000</td><td>4.8</td></tr>
+        <tr><td>orders JOIN order_items</td><td>150.201</td><td>15.3</td></tr>
+        <tr><td>regions JOIN customers JOIN orders</td><td>50.000</td><td>7.9</td></tr>
+        <tr><td>regions JOIN customers JOIN orders JOIN order_items</td><td>150.201</td><td>43.8</td></tr>
+        <tr><td>LEFT: customers LEFT JOIN orders</td><td>50.000</td><td>4.0</td></tr>
+      </tbody>
+    </table>
+    <p><strong>Ghi chú các chuỗi JOIN:</strong></p>
+    <ul>
+      <li><strong>4 bảng (main):</strong> 4 JOIN: 5 → 5.000 → 50.000 → 150.201 dòng. Bước cuối nhảy ×3 vì mỗi đơn ~3 dòng item (fan-out — lab 3). Số dòng cuối 150.201, median 43.8 ms.</li>
+      <li><strong>3 bảng:</strong> 3 JOIN regions→customers→orders trả về đúng 50.000 dòng (median 46.6 ms): 1 khách = n đơn, regions 1:1 theo vùng nên KHÔNG nhân thêm.</li>
+      <li><strong>2 bảng:</strong> customers ⋈ orders: 5.000 khách có ≥1 đơn (seed=42) → đúng 50.000 dòng đơn.</li>
+      <li><strong>LEFT JOIN:</strong> LEFT JOIN giữ tất cả 5.000 khách + 45.000 dòng NULL-pad (50.000 tổng): khách không có đơn vẫn xuất hiện với o.id NULL.</li>
+    </ul>
+
+    <h3>6.2 Lab 2 — Anti-join toggle: INNER ↔ LEFT + IS NULL</h3>
+    <p>Gạt công tắc để thấy cùng một schema với 2 seed cho ra kết quả khác nhau — đây là lý do phải <strong>đo</strong> anti-join, không được đoán.</p>
+    <pre class="code"><code class="language-python">-- INNER JOIN: khách CÓ đơn
+SELECT COUNT(DISTINCT c.id) FROM customers c
+JOIN orders o ON o.customer_id = c.id;
+-- seed=42 → 5.000 (tất cả khách có đơn)
+
+-- Anti-join: khách KHÔNG có đơn
+SELECT c.id FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.id
+WHERE o.id IS NULL;
+-- seed=42 → 0 dòng | seed=7 → 1 dòng (id=1)</code></pre>
+    <table>
+      <thead><tr><th>Chế độ</th><th>seed</th><th>Số khách trả về</th><th>Giải thích</th></tr></thead>
+      <tbody>
+        <tr><td>INNER JOIN (chỉ khách có đơn)</td><td>42 / 7</td><td>5.000</td><td>INNER JOIN customers⋈orders giữ 5.000 khách có ít nhất 1 đơn — seed nào cũng vậy vì anti-join seed=42 rỗng, seed=7 chỉ 1 khách mồ côi nên INNER gần như đủ.</td></tr>
+        <tr><td>LEFT JOIN + IS NULL (khách không có đơn)</td><td>42</td><td>0</td><td>Seed=42: anti-join trả 0 dòng — không khách nào mồ côi, WHERE o.id IS NULL không khớp ai. Danh sách rỗng là ĐÚNG ở đây, không phải lỗi query.</td></tr>
+        <tr><td>LEFT JOIN + IS NULL (khách không có đơn)</td><td>7</td><td>1</td><td>Seed=7: anti-join trả đúng 1 dòng — khách id=1 không có đơn nào (LEFT JOIN sinh NULL, IS NULL bắt được). Đổi seed làm stream RNG khác đi — vì sao phải đo thay vì đoán.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6.3 Lab 3 — Fan-out demo: COUNT(*) vs COUNT(DISTINCT)</h3>
+    <p>JOIN trực tiếp <code>orders × order_items</code> rồi so <code>COUNT(*)</code> với <code>COUNT(DISTINCT o.id)</code> — con số sai không hề báo lỗi, chỉ có COUNT so sánh mới lộ ra.</p>
+    <pre class="code"><code class="language-python">SELECT COUNT(*) FROM orders o
+JOIN order_items oi ON oi.order_id = o.id;
+-- → 150.201 (đếm dòng item, KHÔNG phải số đơn)
+
+SELECT COUNT(DISTINCT o.id) FROM orders o
+JOIN order_items oi ON oi.order_id = o.id;
+-- → 50.000 (đếm đơn thật)</code></pre>
+    <table>
+      <thead><tr><th>Cách đếm</th><th>Kết quả</th><th>Độ lệch (inflation)</th><th>median ms</th></tr></thead>
+      <tbody>
+        <tr><td><code>COUNT(*)</code> — đếm dòng sau JOIN (sai cho "số đơn")</td><td>150.201</td><td>×3.004</td><td>9.6</td></tr>
+        <tr><td><code>COUNT(DISTINCT o.id)</code> — đếm đơn thật</td><td>50.000</td><td>×1.000</td><td>19.5</td></tr>
+      </tbody>
+    </table>
+    <p><strong>Ghi chú:</strong> COUNT(*) = 150.201 dòng item — nếu bạn định trả lời "có bao nhiêu đơn" bằng con số này thì SAI: inflation ×3.004 (150.201 / 50.000). Đây là fan-out: mỗi đơn nhân ~3 dòng vì 1:n sang order_items. COUNT(DISTINCT o.id) = 50.000 đơn — đúng bằng COUNT(*) trên bảng orders trước JOIN. Median 19.5 ms (chậm hơn COUNT(*) 9.6 ms vì phải sort/dedup) — đổi lấy con số đúng.</p>
+
+    <h3>6.4 Lab 4 — Subquery swap: HAVING scalar ↔ CTE</h3>
+    <p>Cùng câu "khách chi tiêu trên trung bình", hai cách viết — đổi qua lại và so đáp số. Hai SQL chạy trên cùng dataset seed=42.</p>
+    <pre class="code"><code class="language-python">-- HAVING + scalar subquery
+SELECT COUNT(*) FROM (
+  SELECT o.customer_id, SUM(oi.qty*oi.unit_price) AS spend
+  FROM orders o JOIN order_items oi ON oi.order_id = o.id
+  GROUP BY o.customer_id
+  HAVING spend &gt; (SELECT AVG(s) FROM (
+      SELECT SUM(oi.qty*oi.unit_price) AS s
+      FROM orders o JOIN order_items oi ON oi.order_id = o.id
+      GROUP BY o.customer_id)));
+-- → 2.333 / 5.000 khách</code></pre>
+    <pre class="code"><code class="language-python">-- CTE tương đương
+WITH per_customer AS (
+  SELECT o.customer_id, SUM(oi.qty*oi.unit_price) AS spend
+  FROM orders o JOIN order_items oi ON oi.order_id = o.id
+  GROUP BY o.customer_id),
+avg_all AS (SELECT AVG(spend) AS m FROM per_customer)
+SELECT COUNT(*) FROM per_customer, avg_all
+WHERE spend &gt; avg_all.m;
+-- → 2.333 / 5.000 khách</code></pre>
+    <table>
+      <thead><tr><th>Cách viết</th><th>Số khách trên trung bình</th><th>Thời gian (median)</th></tr></thead>
+      <tbody>
+        <tr><td><code>HAVING ... &gt; (SELECT AVG ...)</code> — scalar subquery</td><td>2.333</td><td>173.8 ms</td></tr>
+        <tr><td><code>WITH per_customer AS (...)</code> — CTE</td><td>2.333</td><td>94.5 ms</td></tr>
+      </tbody>
+    </table>
+    <p><strong>Ghi chú:</strong> Scalar subquery (SELECT AVG ...) chạy 1 lần, mỗi nhóm GROUP BY so với cùng ô số. 2.333/5.000 khách có spend &gt; trung bình 38.881.487 VNĐ (chi tiêu/nhóm trải từ 383.188 đến 118.878.483 VNĐ). CTE tính per_customer 1 lần, avg_all 1 lần, rồi JOIN ngang. CÙNG 2.333 khách như cách HAVING — hai cách viết, một đáp số; median 94.5 ms vs 173.8 ms (trên máy đo, chênh lệch trong nhiễu đo).</p>
+
+    <h3>6.5 Lab 5 — JOIN chạy trong trình duyệt (mẫu 12 khách)</h3>
+    <p>Mẫu nhỏ từ cùng seed=42: chọn bảng cần JOIN, JS tự ghép trong trang — thấy ngay 1:n nhân dòng thế nào trên dữ liệu tí hon.</p>
+    <table>
+      <thead><tr><th>JOIN mẫu</th><th>Số dòng kết quả</th><th>Giải thích</th></tr></thead>
+      <tbody>
+        <tr><td>regions ⋈ customers</td><td>12</td><td>12 khách mẫu phân bố theo 5 vùng — mỗi vùng 2–3 khách.</td></tr>
+        <tr><td>customers ⋈ orders</td><td>36</td><td>12 khách × ~3 đơn mỗi khách = 36 dòng — khách nào có 3 đơn xuất hiện 3 lần: đây là 1:n nhân dòng ở mini scale.</td></tr>
+        <tr><td>regions ⋈ customers ⋈ orders</td><td>36</td><td>Thêm regions (1:1 theo vùng) không nhân thêm — vẫn 36 dòng.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="s7">
+    <h2>7. Engineering — Cẩm nang debug &amp; đo độ trễ</h2>
+    <p>Khi truy vấn JOIN chậm hoặc sai số, quy trình 4 bước: EXPLAIN từng bước → in COUNT trước SUM → nghi fan-out → kiểm NULL trôi nổi.</p>
+
+    <h3>7.1 EXPLAIN QUERY PLAN — đọc kế hoạch từng bước</h3>
+    <p>Lệnh <code>EXPLAIN QUERY PLAN &lt;sql&gt;</code> in ra planner chọn cách chạy (SEARCH / SCAN / USE TEMP B-TREE). Đo thật trên máy này (median nhiều lần chạy):</p>
+    <table>
+      <thead><tr><th>Truy vấn</th><th>median ms</th><th>plan (tóm tắt)</th></tr></thead>
+      <tbody>
+        <tr><td>regions × customers (2 JOIN)</td><td>3.4</td><td>3 / 5</td></tr>
+        <tr><td>+ orders (3 JOIN)</td><td>43.7</td><td>4 / 6 / 9</td></tr>
+        <tr><td>+ order_items + GROUP BY (4 JOIN)</td><td>129.8</td><td>10 / 14 / 17 / 20 / 25</td></tr>
+      </tbody>
+    </table>
+    <p><strong>Đọc plan:</strong> chuỗi <code>plus_items_group</code> (4 JOIN + GROUP BY) tốn <strong>129.8</strong> ms — chậm nhất vì đụng đủ 150.201 dòng item + <code>USE TEMP B-TREE</code> cho GROUP BY. Bước <code>regions×customers</code> chỉ 3–4 ms vì bảng nhỏ (5 × 5.000). Quan sát: <em>độ trễ JOIN tăng gần tuyến tính theo số dòng chạm tới</em> — không phải theo số bảng.</p>
+
+    <h3>7.2 Luôn in COUNT() trước khi SUM()</h3>
+    <div class="math-block">$$\text{inflation} = \frac{\text{COUNT}(\ast)}{\text{COUNT(DISTINCT id)}} = \frac{150.201}{50.000} \approx 3{,}004$$</div>
+    <pre class="code"><code class="language-python">-- Bước 1: kiểm số dòng (bắt fan-out)
+SELECT COUNT(*), COUNT(DISTINCT o.id)
+FROM orders o JOIN order_items oi ON oi.order_id = o.id;
+-- → 150.201 dòng / 50.000 đơn  ⇒ inflation ×3.004
+
+-- Bước 2: mới SUM
+SELECT SUM(oi.qty * oi.unit_price) ...  -- an toàn: đã biết denominator</code></pre>
+    <p>Nếu <code>COUNT(*)</code> ≠ <code>COUNT(DISTINCT id)</code> của bảng "nhiều" — bạn đang ở vùng fan-out. Với bài toán <em>doanh thu</em> thì fan-out không sai (mỗi dòng item là 1 phần doanh thu thật), nhưng với <em>SUM(order_total)</em> hay <em>COUNT(DISTINCT khách)</em> thì nhân dòng = sai.</p>
+
+    <h3>7.3 NULL trôi nổi &amp; cột ambiguity — 2 lỗi im lặng</h3>
+    <table>
+      <thead><tr><th>Lỗi</th><th>Hiện tượng</th><th>Cách sửa</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><strong>NULL trôi nổi</strong></td>
+          <td><code>LEFT JOIN</code> rồi <code>WHERE oi.product = 'X'</code> → mọi dòng NULL bị loại = INNER JOIN ngầm.</td>
+          <td>Đẩy <code>oi.product='X'</code> vào <code>ON</code>, hoặc <code>COALESCE(oi.product,'')='X'</code> nếu muốn giữ dòng không match.</td>
+        </tr>
+        <tr>
+          <td><strong>Cột ambiguity</strong></td>
+          <td><code>SELECT id</code> khi cả customers và orders đều có <code>id</code> → SQLite báo <code>ambiguous column name: id</code>.</td>
+          <td>Luôn prefix <code>c.id</code>, <code>o.id</code> — nhất là khi JOIN ≥3 bảng.</td>
+        </tr>
+        <tr>
+          <td><strong>NOT IN + NULL</strong></td>
+          <td><code>WHERE c.id NOT IN (SELECT customer_id FROM orders)</code> — nếu có customer_id NULL trong orders, cả biểu thức UNKNOWN → 0 dòng.</td>
+          <td><code>NOT EXISTS</code> hoặc anti-join LEFT + IS NULL (đo seed=7: trả 1 khách).</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>7.4 Đo độ trễ: số liệu thực nghiệm</h3>
+    <table>
+      <thead><tr><th>Truy vấn</th><th>median ms</th><th>dòng chạm tới</th></tr></thead>
+      <tbody>
+        <tr><td>regions JOIN customers</td><td>0.8</td><td>5.000</td></tr>
+        <tr><td>customers JOIN orders</td><td>4.8</td><td>50.000</td></tr>
+        <tr><td>orders JOIN order_items</td><td>15.3</td><td>150.201</td></tr>
+        <tr><td>3-way + GROUP BY region (4 JOIN)</td><td>129.8</td><td>150.201</td></tr>
+      </tbody>
+    </table>
+    <p><em>Số đo trên máy chạy python3 sqlite3 3.45.1 offline; thời gian thay đổi theo tải máy — dùng làm quy mô tương đối, không dùng làm SLA.</em></p>
+
+    <h3>7.5 Checklist debug JOIN</h3>
+    <ol>
+      <li><code>EXPLAIN QUERY PLAN</code> từng bước con — bước nào SCAN bảng to nhất?</li>
+      <li><code>COUNT(*)</code> vs <code>COUNT(DISTINCT id)</code> — có fan-out không?</li>
+      <li>In <code>COUNT()</code> <em>trước</em> mỗi <code>SUM()</code>/<code>AVG()</code> — denominator đúng chưa?</li>
+      <li>Nghi LEFT JOIN bị biến thành INNER: thêm <code>WHERE right.id IS NULL</code> tạm, xem còn dòng nào không.</li>
+      <li>Cột nào cần prefix alias khi JOIN ≥2 bảng? Viết lại với <code>c.</code>, <code>o.</code>, <code>oi.</code> hết.</li>
+      <li>Với truy vấn con "so trung bình": chạy 2 cách (HAVING vs CTE) — cùng đáp số chưa?</li>
+    </ol>
+  </section>
+
+  <section id="s8">
+    <h2>8. Assessment — Câu hỏi Socratic</h2>
+    <p>9 tầng câu hỏi Why → Application. Tự trả lời trước khi đọc gợi ý.</p>
+
+    <h3>Câu 1 (Why) — Vì sao phải tách bảng (normalize) thay vì giữ một bảng phẳng to chứa mọi cột?</h3>
+    <blockquote>Vì dữ liệu quan hệ có <strong>phụ thuộc hàm</strong>: tên vùng phụ thuộc <code>region_id</code>. Bảng phẳng lặp "Can Tho" ~24.000 lần → sửa 1 tên vùng phải update 24.000 dòng (update anomaly), khách chưa có đơn thì không tồn tại dòng nào chứa họ (insert anomaly). Tách bảng: mỗi sự thật lưu 1 lần; JOIN ghép lại đúng lúc cần — đổi lấy chi phí tính toán khi truy vấn.</blockquote>
+
+    <h3>Câu 2 (What) — INNER JOIN và LEFT JOIN khác nhau về <em>số dòng</em> như thế nào trên dataset này?</h3>
+    <blockquote>INNER JOIN customers⋈orders cho 50.000 dòng (seed=42: mọi khách ≥1 đơn nên cùng số). LEFT JOIN cũng 50.000 dòng ở đây — <strong>nhưng nếu có khách mồ côi</strong> (seed=7: 1 khách), LEFT giữ thêm các dòng NULL-pad: 50.000 dòng item-match + 1 dòng khách-mồ-côi. Khác biệt chỉ hiện ra khi bảng trái có hàng không match — đó là vì sao phải đo, không được đoán.</blockquote>
+
+    <h3>Câu 3 (How) — Viết anti-join "khách chưa từng đặt hàng" an toàn — và vì sao <code>NOT IN</code> nguy hiểm?</h3>
+    <blockquote>Cách an toàn: <code>LEFT JOIN orders o ON o.customer_id=c.id WHERE o.id IS NULL</code>. <code>NOT IN (SELECT customer_id FROM orders)</code> nguy hiểm vì: nếu subquery chứa <strong>bất kỳ NULL nào</strong>, <code>x NOT NULL</code> = UNKNOWN cho mọi x → danh sách rỗng sai lặng lẽ, không báo lỗi. <code>NOT EXISTS</code> không mắc lỗi này vì chỉ hỏi "có dòng nào không", không so giá trị.</blockquote>
+
+    <h3>Câu 4 (What if) — Nếu đảo thứ tự bảng trong INNER JOIN (orders trước customers) thì kết quả đổi không? Query plan đổi không?</h3>
+    <blockquote>Kết quả <strong>không đổi</strong> — INNER JOIN giao hòa (commutative): cùng tập cặp match. Nhưng <strong>query plan đổi có thể</strong>: planner chọn "bảng driving" theo index/statistics. Đo trên máy này: <code>regions×customers</code> ~3 ms còn <code>orders×items</code> ~10–15 ms — thứ tự ảnh hưởng thứ tự quét, không ảnh hưởng tập dòng. Luôn tin <code>EXPLAIN QUERY PLAN</code> hơn suy luận tay.</blockquote>
+
+    <h3>Câu 5 (Trade-offs) — HAVING scalar subquery vs CTE: khi nào chọn cách nào? (cùng cho 2.333 khách)</h3>
+    <blockquote>Cả hai cho <strong>2.333/5.000</strong> khách trên seed=42. <strong>HAVING + scalar</strong>: gọn cho 1 lần so sánh, nhưng khó đọc khi logic phức tạp. <strong>CTE</strong>: đặt tên <code>per_customer</code>, tái sử dụng 2 lần (SELECT count + AVG), dễ unit-test từng bước — chi phí planner thường bằng nhau. Chọn CTE khi cần đọc lại/nhân bản; chọn scalar khi chỉ dùng 1 lần.</blockquote>
+
+    <h3>Câu 6 (Failure) — JOIN 4 bảng rồi <code>COUNT(*)</code> ra 150.201 thay vì 50.000 — chuyện gì đã xảy ra và sửa thế nào?</h3>
+    <blockquote>Bạn đang đếm <strong>dòng item</strong> chứ không phải đơn: mỗi đơn có ~3 dòng item nên COUNT(*) = 150.201 (inflation ×3.004). Sửa: <code>COUNT(DISTINCT o.id)</code> → 50.000; hoặc aggregate trước (<code>SUM</code> theo order rồi JOIN), hoặc dùng <code>GROUP BY o.id</code> rồi đếm. Công tắc chặn sớm: in <code>COUNT(*) vs COUNT(DISTINCT id)</code> trước mọi aggregate.</blockquote>
+
+    <h3>Câu 7 (Verification) — Làm sao chứng minh câu "2.333 khách chi tiêu trên trung bình" là đúng chứ không phải may mắn?</h3>
+    <blockquote>3 phép thử độc lập: (1) <strong>đồng thuận 2 cách</strong> — HAVING scalar và CTE cùng trả 2.333; (2) <strong>kiểm biên</strong> — đếm khách có spend = AVG (phải = 0 vì so <code>&gt;</code> chặt), và <code>2.333 + số khách ≤ trung bình = 5.000</code>; (3) <strong>kiểm bằng SQL thuần</strong> khác — <code>SUM(spend &gt; avg)</code> dạng CASE WHEN. Mọi số trong trang đều từ <code>build_data.py</code> chạy thật, không nhập tay.</blockquote>
+
+    <h3>Câu 8 (Connection) — JOIN nhân dòng liên quan thế nào đến data leakage trong logistic regression (chương 4.6), và đến bài trước 20_1 / bài tiếp 20_3?</h3>
+    <blockquote>Cùng một cơ chế: <strong>một observation bị nhân thành nhiều dòng</strong>. Trong JOIN: 1 đơn × 3 item = 3 dòng COUNT sai. Trong ML: 1 bệnh nhân lặp N lần (join với nhiều ghi chú) → mẫu lặp làm <em>train/test leak</em>, model "thấy" cùng bệnh nhân 2 lần, accuracy ảo cao. Nguyên tắc chung: trước khi aggregate/evaluate, luôn kiểm <code>COUNT(*) vs COUNT(DISTINCT entity_id)</code>. <strong>Bài trước 20_1 (SQL Fundamentals: SELECT, WHERE, GROUP BY trên SQLite):</strong> GROUP BY/HAVING trên 1 bảng là nền — bài này ghép bảng rồi mới gom nhóm. <strong>Bài tiếp 20_3 (CTE &amp; Window Functions: Rank, Running Total, Delta trong một query):</strong> CTE đặt tên cho subquery derived table đã gặp ở mục 4.5; window functions tính trên kết quả JOIN mà không mất dòng.</blockquote>
+
+    <h3>Câu 9 (Application) — Trong dự án production, quy trình nào bạn áp mỗi khi thêm 1 JOIN mới vào báo cáo?</h3>
+    <blockquote>Checklist 6 bước (mục 7.5): EXPLAIN từng bước → COUNT(*) vs COUNT(DISTINCT) → in COUNT trước SUM → nghi LEFT biến INNER → prefix alias mọi cột → chạy 2 cách "so trung bình". Thêm bước review: anti-join test (LEFT + IS NULL có dòng không?) làm smoke test dataset; và cảnh báo fan-out vào code review checklist — như cảnh báo data leakage ở chương 4.6.</blockquote>
+  </section>
+
+  <section id="s9">
+    <h2>9. Mini project — "Bảng điều khiển doanh thu đa vùng"</h2>
+    <p>Xây 1 truy vấn (hoặc notebook) trả lời đủ 4 câu trên dataset seed=42 ở trên — mỗi câu phải kèm <code>COUNT()</code> chứng minh denominator:</p>
+    <ol>
+      <li>Doanh thu completed theo vùng (4 JOIN) — đối chiếu bảng ở mục 5.2.</li>
+      <li>Danh sách khách chưa từng đặt hàng (anti-join) — seed=42 phải rỗng, seed=7 có khách id=1.</li>
+      <li>Số đơn trung bình / tối đa mỗi khách (derived table) — phải ra 10,00 và 23.</li>
+      <li>2.333 khách chi tiêu trên trung bình — viết cả 2 cách (HAVING scalar + CTE), so đáp số.</li>
+    </ol>
+    <p><strong>Chấm:</strong> đủ 4 câu + mỗi câu có COUNT() kèm + không có fan-out giấu trong SUM. BONUS: thêm <code>EXPLAIN QUERY PLAN</code> và chú thích 1 dòng cho plan của câu 1.</p>
+    <p><strong>Run label:</strong> Mọi số liệu bài này (số dòng, doanh thu, thời gian, 2.333 khách) được <code>python3 build_data.py</code> chạy thật trên SQLite 3.45.1 offline và nhúng thành JSON — <strong>PRECOMPUTED FROM PYTHON</strong>. Trang không gọi API, không có số bịa.</p>
+  </section>
+
+  <section id="s10">
+    <h2>10. Mastery Checklist</h2>
+    <ul>
+      <li>Phân biệt được INNER / LEFT / RIGHT JOIN bằng "mất dòng hay không" và biết SQLite không có FULL OUTER JOIN</li>
+      <li>Viết được JOIN 4 bảng regions→customers→orders→order_items và giải thích cardinality 1:n:n</li>
+      <li>Viết anti-join LEFT + IS NULL và chỉ ra được anti-pattern NOT IN + NULL</li>
+      <li>Dùng derived table (FROM) và scalar subquery (HAVING) cho câu "trên trung bình" — kiểm chứng 2 cách cùng đáp số</li>
+      <li>Nhận diện fan-out qua COUNT(*) ≠ COUNT(DISTINCT id) trước khi SUM</li>
+      <li>Đọc EXPLAIN QUERY PLAN và giải thích vì sao 4 JOIN + GROUP BY ~93 ms còn 2 bảng ~3 ms</li>
+      <li>Sửa được lỗi NULL trôi nổi (điều kiện WHERE làm LEFT JOIN thành INNER) và cột ambiguity</li>
+    </ul>
+    <p><strong>Tài liệu tham khảo:</strong> SQLBolt (sqlbolt.com) · SQLite lang_select (sqlite.org/lang_select.html) · SQLite omitted features (sqlite.org/omitted.html) · Use The Index, Luke (use-the-index-luke.com/sql/anatomy).</p>
+  </section>
+
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

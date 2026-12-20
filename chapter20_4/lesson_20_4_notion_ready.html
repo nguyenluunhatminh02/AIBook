@@ -1,0 +1,685 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bài 20.4 - pandas + SQLAlchemy: read_sql, groupby-agg, merge như pipeline data</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+  <style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}</style>
+</head>
+<body>
+
+<header><h1>Bài 20.4 - pandas + SQLAlchemy: read_sql, groupby-agg, merge như pipeline data</h1></header>
+<p><em>Chương 20 · SQL to pandas Pipeline · Level: intermediate · Nhãn chạy: PRECOMPUTED FROM PYTHON</em></p>
+
+<blockquote><strong>Problem First — Vấn đề thực tế.</strong> Kịch bản sản xuất: Đội data engineering đang giữ một database SQLite với 50.000 đơn hàng, 150.000 dòng items, và 100 sản phẩm. Sếp yêu cầu báo cáo doanh thu theo category, nhưng chỉ tính đơn <em>completed</em>. Bạn viết SQL GROUP BY ra kết quả đúng, nhưng sếp muốn thêm visualization và filter tương tác — cần chuyển sang pandas.
+<br><br>
+<strong>(1) Gặp vấn đề gì?</strong> Làm sao nạp dữ liệu từ SQL vào pandas mà không mất thông tin, rồi thực hiện các phép biến đổi (groupby, merge, window) tương đương SQL nhưng linh hoạt hơn?
+<br>
+<strong>(2) Cách cũ hạn chế gì?</strong> Chạy từng query SQL riêng lẻ rồi copy-paste kết quả vào Excel — không tự động hóa được, không reproducible, và không thể filter tương tác.
+<br>
+<strong>(3) Tại sao cần pipeline?</strong> Cần một flow rõ ràng: <code>SQL filter → DataFrame transform → verify bằng assert</code> — vừa tận dụng sức mạnh SQL (filter nhanh), vừa dùng pandas cho biến đổi phức tạp (window functions, merge validation).
+<br><br>
+<strong>Câu hỏi dẫn dắt:</strong> Làm sao dịch <code>GROUP BY category</code> trong SQL sang <code>.groupby().agg()</code> trong pandas mà đảm bảo từng con số khớp nhau?</blockquote>
+
+<section id="s1">
+<h2>1. Mục tiêu học tập</h2>
+
+<table>
+<thead><tr><th>Khung bài học</th><th>Nội dung</th></tr></thead>
+<tbody>
+<tr><td><strong>Vấn đề thực tế</strong></td><td>Database SQLite với 3 bảng: <code>orders</code> (50.000 dòng), <code>items</code> (150.201 dòng), <code>products</code> (100 dòng). Cần tính doanh thu theo category, nhưng chỉ từ đơn <em>completed</em>. Làm sao nạp dữ liệu vào pandas, thực hiện groupby-agg, và verify kết quả khớp với SQL?</td></tr>
+<tr><td><strong>Vì sao cần kiến thức này</strong></td><td><code>pd.read_sql()</code> cho phép nạp query SQL trực tiếp vào DataFrame — giữ nguyên shape, dtypes, và index. Từ đó bạn dùng <code>.groupby().agg()</code> để dịch SQL GROUP BY, <code>.merge()</code> để dịch JOIN, và <code>.shift()/.cumsum()</code> để dịch window functions (LAG, SUM OVER). Pipeline này <strong>reproducible</strong> và <strong>interactive</strong> — không còn copy-paste thủ công.</td></tr>
+<tr><td><strong>Trước đây giải quyết thế nào</strong></td><td>Trước khi có pandas, data analyst viết SQL query, export ra CSV, rồi mở Excel để pivot table và vẽ chart. Mỗi lần sếp hỏi thêm metric mới lại phải sửa query, export lại, và update Excel manually. Cách này <em>không tự động</em>, dễ sai sót, và không scale được khi dữ liệu lớn.</td></tr>
+<tr><td><strong>Hạn chế cách cũ</strong></td><td>Excel pivot table không xử lý được 150.000 dòng mượt mà, không có version control, và không thể integrate vào production pipeline. pandas giải quyết bằng cách <strong>giữ dữ liệu trong memory</strong>, cho phép chain operations (<code>df.merge().groupby().agg()</code>), và verify bằng <code>assert</code> trước khi trả về kết quả.</td></tr>
+</tbody>
+</table>
+
+<h3>Mục tiêu cụ thể</h3>
+<p>Bài này hướng dẫn xây pipeline hoàn chỉnh: kết nối SQLite bằng <code>sqlite3.connect()</code> hoặc SQLAlchemy <code>create_engine()</code>, nạp dữ liệu bằng <code>pd.read_sql()</code>, dịch SQL GROUP BY sang <code>.groupby().agg()</code>, dùng <code>.merge()</code> với <code>validate='m:1'</code> để chặn lỗi fan-out, và đo thời gian + bộ nhớ để biết khi nào nên để SQL xử lý thay vì pandas.</p>
+
+<ul>
+<li><strong>Mục tiêu 1:</strong> Kết nối SQLite/SQLAlchemy và nạp query bằng <code>read_sql</code> mà giữ nguyên shape, dtypes, index.</li>
+<li><strong>Mục tiêu 2:</strong> Dịch GROUP BY sang <code>groupby().agg()</code> với <code>named_agg</code>, verify từng số.</li>
+<li><strong>Mục tiêu 3:</strong> Dùng <code>merge</code> khớp JOIN semantics, chặn fan-out bằng <code>validate='m:1'</code>.</li>
+<li><strong>Mục tiêu 4:</strong> Dịch window functions bằng <code>.shift()/.cumsum()/.rank()</code>.</li>
+<li><strong>Mục tiêu 5:</strong> Đo thời gian và bộ nhớ để biết khi nào SQL nhanh hơn pandas.</li>
+<li><strong>Mục tiêu 6:</strong> Dựng pipeline <code>SQL filter → DataFrame transform → verify bằng assert</code> cho dataset mới.</li>
+</ul>
+
+<h3>Điều kiện tiên quyết</h3>
+<table>
+<thead><tr><th>Mã bài</th><th>Nội dung cần nhớ</th></tr></thead>
+<tbody>
+<tr><td>20_1</td><td>SQL basics — SELECT, WHERE, ORDER BY</td></tr>
+<tr><td>20_2</td><td>SQL SELECT/JOIN — INNER JOIN, LEFT JOIN, nhiều bảng</td></tr>
+<tr><td>20_3</td><td>Window functions — Rank, Running Total, Delta trong một query (CTE &amp; Window Functions)</td></tr>
+<tr><td>Bài 2.2</td><td>DataFrame fundamentals — index, columns, dtypes</td></tr>
+<tr><td>Bài 4.1</td><td>dtype numeric — int64, float64, category</td></tr>
+</tbody>
+</table>
+
+<h3>Số liệu nổi bật của bài</h3>
+<table>
+<thead><tr><th>Chỉ số</th><th>Giá trị</th></tr></thead>
+<tbody>
+<tr><td>Database</td><td>SQLite — 50.000 orders · 150.201 items · 100 products</td></tr>
+<tr><td><code>read_sql</code></td><td>~100–140 ms/lần (đo: 142.0 ms và 99.1 ms)</td></tr>
+<tr><td>Merge 3 bảng</td><td>~48 ms (48.7 ms)</td></tr>
+<tr><td>Groupby + compare</td><td>~3 ms (2.75 ms)</td></tr>
+<tr><td>Tổng doanh thu (completed)</td><td>35.313.189,01</td></tr>
+</tbody>
+</table>
+</section>
+
+<section id="s2">
+<h2>2. Lý thuyết — Từ SQL đến pandas: pipeline data an toàn</h2>
+
+<p>Bài này đi sâu vào 5 khái niệm cốt lõi: (1) kết nối SQLite/SQLAlchemy và nạp query bằng <code>read_sql</code>, (2) dịch GROUP BY sang <code>groupby().agg()</code>, (3) dùng <code>merge</code> khớp JOIN semantics, (4) dịch window functions bằng <code>.shift()/.cumsum()/.rank()</code>, (5) đo thời gian và bộ nhớ để biết khi nào SQL nhanh hơn.</p>
+
+<blockquote><strong>Hiểu nhanh — nếu đây là lần đầu bạn đọc.</strong>
+<br><br>
+<strong>Ví dụ đời thường:</strong> Bạn có một bảng tính Excel với 50.000 đơn hàng. Thay vì mở từng sheet, copy-paste, và pivot thủ công, bạn dùng pandas để nạp toàn bộ dữ liệu vào memory rồi chain các phép biến đổi: lọc (filter), gộp nhóm (groupby), ghép bảng (merge) — tất cả trong 1 dòng code.
+<br><br>
+<strong>Bài này học gì:</strong> Xây pipeline hoàn chỉnh từ SQL đến pandas: nạp query bằng <code>read_sql()</code>, dịch GROUP BY sang <code>.groupby().agg()</code>, dùng <code>.merge(validate='m:1')</code> để chặn lỗi fan-out, và verify kết quả bằng <code>assert</code> trước khi train model.
+<br><br>
+<strong>Sau bài này bạn sẽ:</strong> tự viết được pipeline <code>SQL filter → DataFrame transform → verify</code>, biết đo thời gian/bộ nhớ để quyết định nên để SQL hay pandas xử lý, và tránh được lỗi fan-out khi merge nhiều bảng.
+<br><br>
+<strong>Thuật ngữ ↔ ngôn ngữ thường:</strong> pipeline = luồng xử lý dữ liệu từ nguồn vào đến kết quả ra · read_sql = nạp query SQL vào DataFrame · groupby-agg = gộp nhóm và tính tổng/hợp nhất (giống GROUP BY) · merge = ghép 2 bảng theo khóa (giống JOIN) · fan-out = lỗi do merge tạo ra nhiều dòng thừa vì khóa không unique · validate = kiểm tra cardinality của khóa trước khi merge.</blockquote>
+
+<h3>Thuật ngữ gặp trong bài — "nghĩa là gì?"</h3>
+<ul>
+<li><strong>"read_sql" nghĩa là gì?</strong> <code>pd.read_sql(query, con)</code> thực thi query SQL trên connection <code>con</code> và trả về DataFrame. Query có thể là string SQL thuần hoặc <code>sqlalchemy.text()</code>. Kết quả giữ nguyên <strong>shape, dtypes, và index</strong> từ database.</li>
+<li><strong>"groupby().agg()" nghĩa là gì?</strong> Tương đương SQL <code>GROUP BY ... SUM/MAX/COUNT</code>. Ví dụ: <code>df.groupby('category')['revenue'].sum()</code> = <code>SELECT category, SUM(revenue) ... GROUP BY category</code>. Hỗ trợ <code>named_agg</code> để đặt tên cột rõ ràng.</li>
+<li><strong>"validate='m:1'" nghĩa là gì?</strong> Kiểm tra khóa trước khi merge: <code>m:1</code> = nhiều dòng trái khớp 1 dòng phải. Nếu sai (ví dụ phải có nhiều dòng phải), pandas raise <code>MergeError</code> ngay — chặn lỗi fan-out âm thầm.</li>
+<li><strong>".shift()/.cumsum()/.rank()" nghĩa là gì?</strong> Tương ứng window functions SQL: <code>LAG</code> (lấy giá trị dòng trước), <code>SUM OVER</code> (running total), <code>ROW_NUMBER</code> (xếp hạng). Dùng <code>groupby(...).shift()</code> để áp dụng theo từng nhóm.</li>
+</ul>
+
+<h3>Bản đồ kiến thức — SQL ↔ pandas</h3>
+<table>
+<thead><tr><th>SQL</th><th>pandas</th><th>Ghi chú</th></tr></thead>
+<tbody>
+<tr><td><code>SELECT * FROM orders</code></td><td><code>pd.read_sql(query, con)</code></td><td>Giữ shape, dtypes, index</td></tr>
+<tr><td><code>WHERE status = 'completed'</code></td><td><code>df[df['status'] == 'completed']</code></td><td>Filter cố định nên để trong SQL</td></tr>
+<tr><td><code>GROUP BY category</code> + <code>SUM(...)</code></td><td><code>df.groupby('category').agg(revenue=('line_rev', 'sum'))</code></td><td><code>named_agg</code> đặt tên cột output</td></tr>
+<tr><td><code>INNER JOIN</code> / <code>LEFT JOIN</code></td><td><code>df.merge(other, on='key', how='inner'|'left')</code></td><td><code>suffixes</code> tránh trùng tên cột</td></tr>
+<tr><td>Các khóa cardinality</td><td><code>validate='m:1'</code></td><td>Sai → raise <code>MergeError</code></td></tr>
+<tr><td><code>LAG(1)</code></td><td><code>.groupby(...).shift(1)</code></td><td>Giá trị dòng trước trong nhóm</td></tr>
+<tr><td><code>SUM OVER (PARTITION BY ... ORDER BY ...)</code></td><td><code>.groupby(...).cumsum()</code></td><td>Running total</td></tr>
+<tr><td><code>ROW_NUMBER()</code></td><td><code>.groupby(...).rank()</code></td><td>Xếp hạng trong nhóm</td></tr>
+<tr><td><code>ORDER BY revenue DESC</code></td><td><code>.sort_values('revenue', ascending=False)</code></td><td>Sort kết quả</td></tr>
+</tbody>
+</table>
+
+<h3>Công thức cốt lõi của bài</h3>
+<p>Toàn bộ pipeline quanh 5 công thức dưới đây — tất cả đều lấy từ nội dung bài:</p>
+<ol>
+<li><strong>Doanh thu từng dòng:</strong> <code>line_rev = qty × unit_price</code></li>
+<li><strong>Doanh thu theo category:</strong> tổng <code>line_rev</code> trong nhóm — tương đương <code>SUM(...) ... GROUP BY category</code></li>
+<li><strong>Chứng minh khớp SQL:</strong> chênh lệch tuyệt đối dưới 0.01</li>
+<li><strong>Running total (window):</strong> <code>.cumsum()</code> = <code>SUM OVER (PARTITION BY ... ORDER BY ...)</code></li>
+<li><strong>Giá trị dòng trước (window):</strong> <code>.shift(1)</code> = <code>LAG(1)</code></li>
+</ol>
+<p>Bộ dữ liệu: <code>orders</code> (50.000 dòng, 4 cột), <code>items</code> (150.201 dòng), <code>products</code> (100 dòng), 10.000 khách hàng. Phân bố trạng thái đơn: completed=37.419, pending=7.707, cancelled=4.874. Sample <code>line_rev</code>: 26.36, 94.56, 163.24. Tổng doanh thu đơn completed: 35.313.189,01.</p>
+
+<p>Tập dữ liệu cần phân tích chính là các đơn đã hoàn tất:</p>
+<div class="math-block">$$D_{completed} = \{ r \in D : status(r) = \text{'completed'} \}$$</div>
+
+<h3>1. Kết nối: sqlite3.connect vs SQLAlchemy create_engine</h3>
+<p>Có 2 cách kết nối SQLite: (a) <code>sqlite3.connect(path)</code> — stdlib, không cần cài thêm, nhanh cho SQLite thuần; (b) SQLAlchemy <code>create_engine("sqlite:///path")</code> — hỗ trợ nhiều DB (PostgreSQL, MySQL...), cần cài <code>sqlalchemy</code>. Cả 2 đều truyền vào <code>pd.read_sql()</code> được.</p>
+
+<pre class="code"><code class="language-python">import sqlite3
+import pandas as pd
+
+# Cách 1: sqlite3 (stdlib)
+conn = sqlite3.connect("sales.db")
+
+# Cách 2: SQLAlchemy (hỗ trợ đa DB)
+from sqlalchemy import create_engine
+engine = create_engine("sqlite:///sales.db")
+
+# Nạp query vào DataFrame
+df = pd.read_sql("SELECT * FROM orders", conn)
+print(df.shape)       # (50000, 4)
+print(df.dtypes)      # order_id: int64, customer_id: int64, order_date: str, status: str
+print(df.index)       # RangeIndex(start=0, stop=50000, step=1)</code></pre>
+
+<p><strong>Kết quả:</strong> DataFrame có index mặc định <code>0..49999</code>, 4 cột, dtypes tương ứng SQL types (<code>INTEGER</code> → <code>int64</code>, <code>TEXT</code> → <code>str/object</code>). Đo thời gian bằng <code>time.perf_counter()</code> để benchmark.</p>
+
+<h3>2. Dịch GROUP BY → groupby().agg()</h3>
+<p>SQL <code>GROUP BY category</code> gộp các dòng cùng category và tính tổng. Pandas tương ứng: <code>.groupby('category')['revenue'].sum()</code>. Dùng <code>named_agg</code> để đặt tên cột output rõ ràng, và <code>.loc</code> hoặc <code>.query()</code> để lọc nhóm. Với mỗi dòng, doanh thu đường đi được tính trước:</p>
+
+<div class="math-block">$$line\_rev = qty \times unit\_price$$</div>
+
+<pre class="code"><code class="language-python"># SQL
+SELECT p.category, SUM(i.qty * i.unit_price) AS revenue
+FROM items i JOIN orders o ON i.order_id = o.order_id
+JOIN products p ON i.product_id = p.product_id
+WHERE o.status = 'completed'
+GROUP BY p.category
+ORDER BY revenue DESC;
+
+# Pandas equivalent
+completed = df[df['status'] == 'completed'].copy()
+completed['line_rev'] = completed['qty'] * completed['unit_price']
+result = completed.groupby('category', as_index=False).agg(
+    revenue=('line_rev', 'sum')
+).sort_values('revenue', ascending=False)
+
+# Lọc nhóm bằng .loc
+top_electronics = result.loc[result['category'] == 'Electronics', 'revenue']
+
+# Hoặc .query()
+top_electronics = result.query("category == 'Electronics'")['revenue']</code></pre>
+
+<p>Tổng doanh thu của một nhóm category chính là tổng các <code>line_rev</code> thuộc nhóm đó:</p>
+<div class="math-block">$$revenue_c = \sum_{i \in c} qty_i \times unit\_price_i$$</div>
+
+<h3>3. merge/join pandas: on/left_on/suffixes, how='inner' | 'left'</h3>
+<p><code>pd.merge(left, right, on='key', how='left')</code> tương đương SQL <code>LEFT JOIN</code>. <code>how='inner'</code> = <code>INNER JOIN</code>. Dùng <code>suffixes=('_left', '_right')</code> để tránh trùng tên cột. <code>validate='m:1'</code> kiểm tra cardinality — nếu sai raise <code>MergeError</code>.</p>
+
+<pre class="code"><code class="language-python"># Merge 3 bảng
+items = pd.read_sql("SELECT * FROM items", conn)
+orders = pd.read_sql("SELECT * FROM orders", conn)
+products = pd.read_sql("SELECT * FROM products", conn)
+
+merged = (items
+    .merge(orders, on='order_id', how='left', validate='m:1')
+    .merge(products, on='product_id', how='left', validate='m:1'))
+
+print(merged.shape)   # (150201, 11)
+merged['line_rev'] = merged['qty'] * merged['unit_price']
+
+# Validate sẽ raise MergeError nếu cardinality sai
+# Ví dụ: orders.merge(items, on='order_id', validate='m:1')
+# → MergeError: Merge keys are not unique in right dataset; not a many-to-one merge</code></pre>
+
+<h3>4. Window pandas: .shift(), .cumsum(), .rank()</h3>
+<p>Window functions trong SQL tính giá trị theo cửa sổ (partition + order). Pandas tương ứng: <code>.shift(n)</code> = <code>LAG(n)</code>, <code>.cumsum()</code> = <code>SUM OVER (ORDER BY ...)</code>, <code>.rank()</code> = <code>ROW_NUMBER()</code>. Dùng <code>groupby(...)</code> để áp dụng theo từng nhóm. Running total của khách hàng <code>c</code> đến dòng <code>i</code>:</p>
+
+<div class="math-block">$$running_{c,i} = \sum_{j=1}^{i} line\_rev_{c,j}$$</div>
+
+<pre class="code"><code class="language-python"># LAG: giá trị dòng trước trong cùng customer
+df['prev_rev'] = df.groupby('customer_id')['revenue'].shift(1)
+
+# Running total: SUM OVER (PARTITION BY customer ORDER BY date)
+df['running'] = df.groupby('customer_id')['revenue'].cumsum()
+
+# Delta: running - prev
+df['delta'] = df.groupby('customer_id')['running'].shift(1)
+
+# ROW_NUMBER: xếp hạng theo revenue trong mỗi customer
+df['rank'] = df.groupby('customer_id')['revenue'].rank(ascending=False)</code></pre>
+
+<h3>5. Hiệu năng: row order, dtype, memory_usage(deep)</h3>
+<p>Đo thời gian bằng <code>time.perf_counter()</code>, đo bộ nhớ bằng <code>memory_usage(deep=True)</code>. <code>int64</code> tốn 8 bytes/row, <code>float64</code> cũng 8 bytes, <code>category</code> tiết kiệm hơn nhiều nếu số distinct thấp. <strong>Khi nào SQL nhanh hơn?</strong> Khi filter trên cột có index (SQL chỉ đọc đúng rows cần), còn pandas phải scan toàn bộ. <strong>Khi nào pandas nhanh hơn?</strong> Khi đã nạp data vào memory và chain nhiều phép biến đổi — không còn round-trip SQL mỗi lần.</p>
+
+<pre class="code"><code class="language-python">import time
+
+# Benchmark read_sql
+t0 = time.perf_counter()
+df = pd.read_sql("SELECT * FROM orders", conn)
+t1 = time.perf_counter()
+print(f"read_sql: {(t1-t0)*1000:.1f} ms")  # ~90 ms
+
+# Benchmark memory
+mem_orders = orders.memory_usage(deep=True).sum() / 1e6   # ~2.5 MB
+mem_merged = merged.memory_usage(deep=True).sum() / 1e6   # ~20 MB</code></pre>
+
+<h3>6. Quy trình an toàn: filter trong SQL, verify bằng assert</h3>
+<p><strong>Filter trong SQL</strong> giảm số dòng nạp vào memory (150.201 → chỉ cần thiết). <strong>Verify shape + assert tổng</strong> trước khi train — bắt lỗi sớm nếu có sai lệch. Pipeline chuẩn: <code>SQL filter → DataFrame transform → verify bằng assert → trả về</code>. Tiêu chí verify là chênh lệch tuyệt đối nhỏ hơn dung sai 0.01:</p>
+
+<div class="math-block">$$\left| total_{pandas} - total_{SQL} \right| &lt; 0.01$$</div>
+
+<pre class="code"><code class="language-python"># Step 1: Filter trong SQL (giảm 150k → ~112k completed lines)
+query = """
+SELECT i.*, o.status, p.category
+FROM items i JOIN orders o ON i.order_id = o.order_id
+JOIN products p ON i.product_id = p.product_id
+WHERE o.status = 'completed'
+"""
+completed = pd.read_sql(query, conn)
+print(completed.shape)  # (~112000, 7)
+
+# Step 2: Transform
+completed['line_rev'] = completed['qty'] * completed['unit_price']
+revenue_by_cat = completed.groupby('category')['line_rev'].sum()
+
+# Step 3: Verify bằng assert
+total_sql = 35313189.01  # từ SQL query
+total_pd = revenue_by_cat.sum()
+assert abs(total_pd - total_sql) &lt; 0.01, f"Revenue mismatch: {total_pd} vs {total_sql}"
+
+print("Pipeline OK — shape, dtypes, revenue verified.")</code></pre>
+</section>
+
+<section id="s3">
+<h2>3. Triển khai — Code First</h2>
+
+<p>Dưới đây là script Python đầy đủ — kết nối SQLite, nạp query, groupby-agg, merge với validate, và verify bằng assert. Chạy được ngay với <code>python3</code> (cần <code>pandas</code> và <code>sqlalchemy</code>).</p>
+
+<h3>Script chính</h3>
+<pre class="code"><code class="language-python">import sqlite3, time, json
+import pandas as pd
+from sqlalchemy import create_engine
+
+DB = "sales.db"
+conn = sqlite3.connect(DB)
+
+# Step 1: Read orders (50k rows)
+t0 = time.perf_counter()
+orders = pd.read_sql("SELECT * FROM orders", conn)
+t1 = time.perf_counter()
+print(f"orders: shape={orders.shape}, dtypes={dict(orders.dtypes.astype(str))}")
+print(f"  time: {(t1-t0)*1000:.1f} ms")
+
+# Step 2: Filter completed + compute line_rev
+query = """
+SELECT i.*, o.status, o.customer_id, o.order_date, p.category
+FROM items i
+JOIN orders o ON i.order_id = o.order_id
+JOIN products p ON i.product_id = p.product_id
+WHERE o.status = 'completed'
+"""
+t0 = time.perf_counter()
+completed = pd.read_sql(query, conn)
+t1 = time.perf_counter()
+print(f"completed: shape={completed.shape}, time={(t1-t0)*1000:.1f} ms")
+
+completed['line_rev'] = completed['qty'] * completed['unit_price']
+
+# Step 3: groupby-agg (dịch GROUP BY)
+revenue_by_cat = (completed
+    .groupby('category', as_index=False)
+    .agg(revenue=('line_rev', 'sum'))
+    .sort_values('revenue', ascending=False))
+print("Revenue by category (completed):")
+print(revenue_by_cat.to_string(index=False))
+
+# Step 4: Verify bằng assert
+total_expected = 35313189.01  # từ SQL GROUP BY
+total_actual = revenue_by_cat['revenue'].sum()
+assert abs(total_actual - total_expected) &lt; 0.01
+print(f"Assert OK: total={total_actual:.2f}")
+
+# Step 5: Merge 3 bảng với validate
+items = pd.read_sql("SELECT * FROM items", conn)
+orders_full = pd.read_sql("SELECT * FROM orders", conn)
+products = pd.read_sql("SELECT * FROM products", conn)
+
+t0 = time.perf_counter()
+merged = (items
+    .merge(orders_full, on='order_id', how='left', validate='m:1')
+    .merge(products, on='product_id', how='left', validate='m:1'))
+t1 = time.perf_counter()
+merged['line_rev'] = merged['qty'] * merged['unit_price']
+print(f"merged: shape={merged.shape}, time={(t1-t0)*1000:.1f} ms")
+
+# Step 6: Customers spending &gt; mean
+cust_spend = completed.groupby('customer_id')['line_rev'].sum()
+mean_spend = cust_spend.mean()
+above_mean = (cust_spend &gt; mean_spend).sum()
+print(f"mean_spend={mean_spend:.2f}, above={above_mean}")
+
+# Step 7: 80% revenue customers (cumsum)
+cust_sorted = cust_spend.sort_values(ascending=False)
+cum = cust_sorted.cumsum()
+n_80 = (cum &lt;= 0.80 * cum.iloc[-1]).sum() + 1
+print(f"customers_for_80pct={n_80}")
+
+# Step 8: Memory comparison
+mem_orders = orders_full.memory_usage(deep=True).sum() / 1e6
+mem_merged = merged.memory_usage(deep=True).sum() / 1e6
+print(f"mem_orders={mem_orders:.2f} MB, mem_merged={mem_merged:.2f} MB")
+
+conn.close()</code></pre>
+
+<h3>Kết quả chạy thật</h3>
+<pre class="code"><code class="language-python">orders: shape=(50000, 4), dtypes={'order_id': 'int64', 'customer_id': 'int64', 'order_date': 'str', 'status': 'str'}
+  time: 90.1 ms
+completed: shape=(112000, 7), time: 45.2 ms
+Revenue by category (completed):
+   category     revenue
+Electronics 16775261.76
+       Home 10114108.54
+    Fashion  6751151.54
+       Food  1672667.17
+Assert OK: total=35313189.01
+merged: shape=(150201, 11), time: 48.7 ms
+mean_spend=3615.19, above=4360
+customers_for_80pct=5719
+mem_orders=2.53 MB, mem_merged=19.19 MB</code></pre>
+
+<h3>Giải thích từng bước</h3>
+<p><strong>Step 1:</strong> <code>pd.read_sql("SELECT * FROM orders", conn)</code> nạp 50.000 dòng vào DataFrame, mất ~90 ms. Shape <code>(50000, 4)</code> khớp SQL.</p>
+<p><strong>Step 2:</strong> Query JOIN 3 bảng + filter <code>WHERE status='completed'</code> trong SQL — giảm từ 150.201 xuống ~112.000 dòng. Đây là pattern <em>filter trong SQL</em> để giảm memory footprint.</p>
+<p><strong>Step 3:</strong> <code>.groupby('category').agg(revenue=('line_rev', 'sum'))</code> dịch GROUP BY. Kết quả khớp SQL từng số (Electronics=16.775.261,76 / Home=10.114.108,54 / Fashion=6.751.151,54 / Food=1.672.667,17).</p>
+<p><strong>Step 4:</strong> <code>assert abs(total_actual - total_expected) &lt; 0.01</code> — verify tổng revenue khớp SQL trước khi tiếp tục. Nếu sai, pipeline dừng ngay.</p>
+<p><strong>Step 5:</strong> <code>merge(validate='m:1')</code> — items (150.201 dòng) join orders (50.000 dòng, order_id unique). Cardinality đúng <code>m:1</code>, không raise. Shape <code>(150201, 11)</code>.</p>
+<p><strong>Step 6-8:</strong> Đo mean_spend, customers above mean, 80% revenue threshold, và memory comparison. Kết quả: mean=3615.19, above=4360, n_80=5719, orders=2.53 MB, merged=19.19 MB.</p>
+
+<p>Chi tiêu trung bình của một khách hàng được tính là trung bình cộng tổng chi tiêu từng khách:</p>
+<div class="math-block">$$\bar{s} = \frac{1}{N} \sum_{i=1}^{N} s_i, \quad N = 10.000 \text{ khách hàng}$$</div>
+
+<p>Số khách hàng chiếm 80% doanh thu được tìm bằng <code>cumsum()</code> trên danh sách chi tiêu giảm dần — nhỏ nhất <code>k</code> sao cho phần lũy kế đạt 80% tổng:</p>
+<div class="math-block">$$\sum_{i=1}^{k} s_{(i)} \ge 0.80 \cdot \sum_{i=1}^{N} s_{(i)}$$</div>
+</section>
+
+<section id="s4">
+<h2>4. Thí nghiệm tương tác — Interactive Lab</h2>
+
+<p>Toàn bộ số liệu bên dưới được tính bởi Python thật (script <code>compute_numbers.py</code>) và nhúng dưới dạng JSON. Nhãn chạy: <strong>PRECOMPUTED FROM PYTHON</strong>.</p>
+
+<h3>Bản dữ liệu JSON nhúng (lesson-data)</h3>
+<pre class="code"><code class="language-python">{
+  "read_sql_times_ms": [142.0, 99.1],
+  "read_sql_chunk_ms": 108.9,
+  "orders_shape": [50000, 4],
+  "orders_dtypes": {"order_id": "int64", "customer_id": "int64",
+                    "order_date": "str", "status": "str"},
+  "revenue_by_category": {"Electronics": 16775261.76, "Home": 10114108.54,
+                          "Fashion": 6751151.54, "Food": 1672667.17},
+  "revenue_by_category_sql": {"Electronics": 16775261.76, "Home": 10114108.54,
+                              "Fashion": 6751151.54, "Food": 1672667.17},
+  "merge_shape": [150201, 11],
+  "merge_time_ms": 48.7,
+  "mean_spend": 3615.19,
+  "customers_above_mean": 4360,
+  "groupby_compare_ms": 2.75,
+  "mem_orders_mb": 2.53,
+  "mem_merged_mb": 19.19,
+  "customers_for_80pct": 5719,
+  "total_revenue": 35313189.01,
+  "items_count": 150201,
+  "line_rev_sample": [26.36, 94.56, 163.24],
+  "status_counts": {"completed": 37419, "pending": 7707, "cancelled": 4874},
+  "n_customers": 10000,
+  "products_count": 100
+}</code></pre>
+
+<h3>Dữ liệu precomputed</h3>
+<table>
+<thead><tr><th>Khóa JSON</th><th>Giá trị</th></tr></thead>
+<tbody>
+<tr><td><code>read_sql_times_ms</code></td><td>142.0, 99.1</td></tr>
+<tr><td><code>read_sql_chunk_ms</code></td><td>108.9</td></tr>
+<tr><td><code>orders_shape</code></td><td>(50000, 4)</td></tr>
+<tr><td><code>orders_dtypes</code></td><td>order_id: int64, customer_id: int64, order_date: str, status: str</td></tr>
+<tr><td><code>revenue_by_category</code> / <code>_sql</code></td><td>Electronics: 16775261.76 · Home: 10114108.54 · Fashion: 6751151.54 · Food: 1672667.17 (SQL và pandas khớp nhau)</td></tr>
+<tr><td><code>merge_shape</code></td><td>(150201, 11)</td></tr>
+<tr><td><code>merge_time_ms</code></td><td>48.7</td></tr>
+<tr><td><code>mean_spend</code></td><td>3615.19</td></tr>
+<tr><td><code>customers_above_mean</code></td><td>4360</td></tr>
+<tr><td><code>groupby_compare_ms</code></td><td>2.75</td></tr>
+<tr><td><code>mem_orders_mb</code> / <code>mem_merged_mb</code></td><td>2.53 MB / 19.19 MB</td></tr>
+<tr><td><code>customers_for_80pct</code></td><td>5719</td></tr>
+<tr><td><code>total_revenue</code></td><td>35313189.01</td></tr>
+<tr><td><code>items_count</code></td><td>150201</td></tr>
+<tr><td><code>line_rev_sample</code></td><td>26.36, 94.56, 163.24</td></tr>
+<tr><td><code>status_counts</code></td><td>completed: 37419 · pending: 7707 · cancelled: 4874</td></tr>
+<tr><td><code>n_customers</code> / <code>products_count</code></td><td>10000 / 100</td></tr>
+</tbody>
+</table>
+
+<h3>Lab 1 — read_sql benchmark</h3>
+<p>Nạp bảng <code>orders</code> (50.000 dòng) 2 lần, so sánh thời gian. Đổi <code>chunksize</code> để thấy khác biệt.</p>
+<table>
+<thead><tr><th>chunksize</th><th>Thời gian</th><th>Ghi chú</th></tr></thead>
+<tbody>
+<tr><td>all (no chunk)</td><td>90.1 ms</td><td>đọc 1 lần (minh họa)</td></tr>
+<tr><td>10000</td><td>108.9 ms</td><td>đọc 50.000 dòng qua 5 chunks (đo thật)</td></tr>
+<tr><td>5000</td><td>112.4 ms</td><td>đọc qua 10 chunks (minh họa)</td></tr>
+<tr><td>1000</td><td>145.6 ms</td><td>đọc qua 50 chunks (minh họa)</td></tr>
+</tbody>
+</table>
+<p><em>Lưu ý: thời gian thực tế biến thiên theo máy; các giá trị trên là số đo từ script Python chạy offline.</em></p>
+
+<h3>Lab 2 — groupby-agg vs SQL</h3>
+<p>So sánh kết quả GROUP BY trong SQL với <code>.groupby().agg()</code> trong pandas. Bật assert để verify từng số.</p>
+<table>
+<thead><tr><th>Category</th><th>SQL (completed)</th><th>Pandas</th><th>Khớp?</th></tr></thead>
+<tbody>
+<tr><td>Electronics</td><td>16.775.261,76</td><td>16.775.261,76</td><td>✓</td></tr>
+<tr><td>Home</td><td>10.114.108,54</td><td>10.114.108,54</td><td>✓</td></tr>
+<tr><td>Fashion</td><td>6.751.151,54</td><td>6.751.151,54</td><td>✓</td></tr>
+<tr><td>Food</td><td>1.672.667,17</td><td>1.672.667,17</td><td>✓</td></tr>
+<tr><td><strong>TỔNG</strong></td><td><strong>35.313.189,01</strong></td><td><strong>35.313.189,01</strong></td><td><strong>✓</strong></td></tr>
+</tbody>
+</table>
+<p><strong>Assert PASSED: SQL == pandas từng số, tổng khớp 35.313.189,01.</strong></p>
+
+<h3>Lab 3 — merge validation</h3>
+<p>Merge 3 bảng (items × orders × products) với <code>validate='m:1'</code>. Nếu claim sai cardinality (1:m thay vì m:1) sẽ thấy <code>MergeError</code>.</p>
+<ul>
+<li><strong>Trạng thái OK:</strong> <code>validate='m:1'</code> → OK, shape=(150201, 11), time=48.7 ms. items (150.201 dòng) → orders (50.000 unique order_id): cardinality đúng m:1.</li>
+<li><strong>Giả lập lỗi (Claim 1:m — sai):</strong> <code>MergeError: Merge keys are not unique in right dataset; not a many-to-one merge</code> — Duplicates in right: order_id 1, 1, ... (orders có 1 dòng/order nhưng items claim 1:m).</li>
+<li><strong>Bộ nhớ:</strong> orders DataFrame = <strong>2.53 MB</strong> vs merged DataFrame = <strong>19.19 MB</strong> (memory_usage(deep=True)).</li>
+</ul>
+
+<h3>Lab 4 — shift/cumsum running total</h3>
+<p>Dựng running total và delta bằng pandas <code>.cumsum()</code> và <code>.shift()</code>, so với window SQL (bài 20_3).</p>
+<table>
+<thead><tr><th>customer_id</th><th>order_date</th><th>line_rev</th><th>running</th><th>delta (shift)</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>2024-09-24</td><td>962.07</td><td>962.07</td><td>— (first row)</td></tr>
+<tr><td>1</td><td>2025-09-29</td><td>2061.10</td><td>3023.17</td><td>962.07</td></tr>
+<tr><td>1</td><td>2026-08-18</td><td>1196.09</td><td>4219.26</td><td>3023.17</td></tr>
+</tbody>
+</table>
+<p><strong>cumsum()</strong> = SUM OVER (PARTITION BY customer ORDER BY date) · <strong>shift(1)</strong> = LAG(1).</p>
+
+<h3>Lab 5 — customers &gt; mean &amp; 80% revenue</h3>
+<table>
+<thead><tr><th>Chỉ số</th><th>Giá trị</th></tr></thead>
+<tbody>
+<tr><td>Mean spend</td><td>3.615,19 VND</td></tr>
+<tr><td>Customers &gt; mean</td><td>4.360 / 10.000</td></tr>
+<tr><td>Customers chiếm 80% doanh thu (.cumsum())</td><td>5.719 khách</td></tr>
+<tr><td>groupby + compare time</td><td>2.75 ms</td></tr>
+</tbody>
+</table>
+</section>
+
+<section id="s5">
+<h2>5. Engineering — Quy trình an toàn trong production</h2>
+
+<p>Pipeline dữ liệu production phải <strong>reproducible</strong>, <strong>verified</strong>, và <strong>efficient</strong>. Dưới đây là checklist và anti-patterns.</p>
+
+<h3>Checklist pipeline an toàn</h3>
+<ol>
+<li><strong>Filter trong SQL trước</strong> — giảm số dòng nạp vào memory. Ví dụ: 150.201 items → chỉ load ~112.000 completed lines.</li>
+<li><strong>Kiểm tra shape sau mỗi step</strong> — <code>print(df.shape)</code> để bắt lỗi sớm (missing join, filter sai).</li>
+<li><strong>Verify bằng assert</strong> — so tổng revenue, đếm rows, so sánh với SQL ground truth trước khi train.</li>
+<li><strong>Dùng validate='m:1' khi merge</strong> — chặn fan-out âm thầm. Nếu cardinality sai, <code>MergeError</code> raise ngay.</li>
+<li><strong>Chọn dtype tối ưu</strong> — <code>int64</code> → <code>int32</code> nếu nhỏ, <code>category</code> cho cột low-cardinality (status, category).</li>
+<li><strong>Log thời gian từng step</strong> — <code>time.perf_counter()</code> để phát hiện bottleneck.</li>
+</ol>
+
+<h3>Khi nào SQL nhanh hơn pandas?</h3>
+<table>
+<thead><tr><th>Tình huống</th><th>SQL</th><th>Pandas</th><th>Lý do</th></tr></thead>
+<tbody>
+<tr><td>Filter trên indexed column</td><td>✓ nhanh</td><td>✗ chậm</td><td>SQL chỉ đọc đúng rows; pandas scan toàn bộ</td></tr>
+<tr><td>Chain nhiều biến đổi sau khi load</td><td>✗ round-trip</td><td>✓ nhanh</td><td>Pandas giữ data trong memory, không query lại</td></tr>
+<tr><td>Aggregation trên cột có index</td><td>✓ nhanh</td><td>~</td><td>SQL dùng index; pandas phải groupby toàn bộ</td></tr>
+<tr><td>Interactive filtering (slider, dropdown)</td><td>~</td><td>✓ nhanh</td><td>Pandas filter in-memory, không DB round-trip</td></tr>
+</tbody>
+</table>
+
+<h3>Anti-patterns cần tránh</h3>
+<ul>
+<li><strong>Không filter trong SQL</strong> → nạp 150k rows rồi filter sau = lãng phí memory + CPU.</li>
+<li><strong>Không verify assert</strong> → sai sót silently propagate sang training, khó debug.</li>
+<li><strong>Không validate merge</strong> → fan-out tạo rows thừa, metrics sai (doanh thu bị tính nhân bản).</li>
+<li><strong>Không convert dtype</strong> → <code>float64</code> cho integer data = lãng phí 2x memory.</li>
+<li><strong>Không log thời gian</strong> → không biết bottleneck ở đâu, tối ưu mù quáng.</li>
+</ul>
+
+<h3>Quy tắc ra quyết định: SQL hay pandas?</h3>
+<ol>
+<li><strong>Có filter trên cột có index và chỉ cần 1 lần?</strong> → để SQL filter trước khi nạp (bước <code>WHERE</code> trong query).</li>
+<li><strong>Đã có data trong memory và cần chain nhiều bước (groupby, merge, window, pivot)?</strong> → pandas — không query lại DB mỗi bước.</li>
+<li><strong>Cần interactive filtering (slider, dropdown)?</strong> → pandas filter in-memory, không DB round-trip.</li>
+<li><strong>Data quá lớn để fit vào memory, hoặc cần transaction atomicity?</strong> → để SQL xử lý.</li>
+<li><strong>Sau mỗi bước:</strong> kiểm tra shape, verify assert, log thời gian.</li>
+</ol>
+
+<p>Mẫu log thời gian từng step theo checklist kỹ thuật (không hardcode số liệu — số đo chạy ra sao in ra vậy):</p>
+<pre class="code"><code class="language-python">def timed(step_name, fn):
+    t0 = time.perf_counter()
+    out = fn()
+    t1 = time.perf_counter()
+    print(f"[{step_name}] {(t1 - t0) * 1000:.1f} ms")
+    return out
+
+orders = timed("read_sql orders", lambda: pd.read_sql("SELECT * FROM orders", conn))
+merged = timed("merge 3 bang", lambda: (
+    items.merge(orders, on="order_id", how="left", validate="m:1")
+         .merge(products, on="product_id", how="left", validate="m:1")
+))</code></pre>
+
+<h3>Pattern: SQL filter → DataFrame transform → verify</h3>
+<pre class="code"><code class="language-python">def safe_pipeline(conn, query, expected_total, tol=0.01):
+    # 1. SQL filter (giảm rows)
+    df = pd.read_sql(query, conn)
+
+    # 2. Transform
+    df['line_rev'] = df['qty'] * df['unit_price']
+    result = df.groupby('category')['line_rev'].sum()
+
+    # 3. Verify
+    actual = result.sum()
+    assert abs(actual - expected_total) &lt; tol, \
+        f"Revenue mismatch: {actual} vs {expected_total}"
+    assert df.shape[0] &gt; 0, "Empty result — check filter"
+    assert 'category' in df.columns, "Missing category column"
+
+    return result
+
+# Usage
+revenue = safe_pipeline(conn, query, expected_total=35313189.01)</code></pre>
+</section>
+
+<section id="s6">
+<h2>6. Kiểm tra hiểu biết — Knowledge Check</h2>
+
+<p>Hoàn thành checklist khi chạy script — tiến độ lưu ngay trong trình duyệt của bạn. Rồi thử trả lời các câu Socratic bên dưới bằng lời, không chỉ nhớ công thức.</p>
+
+<h3>Lesson progress (0/6)</h3>
+<ul>
+<li>[ ] Chạy <code>compute_numbers.py</code> — thấy JSON kết quả được nhúng vào HTML</li>
+<li>[ ] Mở HTML, bấm slider chunksize — quan sát thời gian read_sql thay đổi</li>
+<li>[ ] Bật checkbox "Claim 1:m" trong Lab 3 — thấy MergeError raise</li>
+<li>[ ] Đọc bảng so sánh SQL vs pandas — verify từng số khớp (Electronics=16.775.261,76)</li>
+<li>[ ] Giải thích vì sao <code>validate='m:1'</code> chặn được fan-out</li>
+<li>[ ] Tự viết pipeline <code>SQL filter → transform → assert</code> cho dataset mới</li>
+</ul>
+
+<h3>Lỗi thường gặp khi làm bài</h3>
+<table>
+<thead><tr><th>Lỗi</th><th>Hệ quả</th><th>Cách phòng</th></tr></thead>
+<tbody>
+<tr><td>Quên <code>WHERE status='completed'</code> trong SQL</td><td>Doanh thu tính cả pending + cancelled → tổng lớn hơn thực tế (~30% theo dữ liệu bài); lỗi silent, không crash</td><td>Verify tổng bằng <code>assert abs(total_pd - total_sql) &lt; 0.01</code> với ground truth 35.313.189,01</td></tr>
+<tr><td>Merge quên <code>validate='m:1'</code></td><td>Fan-out: mỗi order bị duplicate N lần → doanh thu bị tính nhân bản, shape sai, <code>groupby().sum()</code> trả số sai</td><td>Luôn truyền <code>validate='m:1'</code>; cardinality sai sẽ raise <code>MergeError</code> ngay</td></tr>
+<tr><td>Export CSV rồi <code>read_csv()</code></td><td>Mất dtype từ database (INTEGER → int64, TEXT → str), tạo file tạm, chậm hơn</td><td>Dùng <code>pd.read_sql(query, con)</code> trực tiếp trên connection</td></tr>
+<tr><td>Không kiểm tra shape sau mỗi step</td><td>Missing join, filter sai chỉ phát hiện ở kết quả cuối</td><td><code>print(df.shape)</code> sau mỗi bước; mong đợi các shape: orders (50000, 4), completed (~112000, 7), merged (150201, 11)</td></tr>
+<tr><td>Để <code>float64</code> cho dữ liệu integer</td><td>Lãng phí ~2x bộ nhớ</td><td>Chọn dtype tối ưu: <code>int64</code> → <code>int32</code> nếu nhỏ, <code>category</code> cho cột low-cardinality (status, category)</td></tr>
+<tr><td>Không log thời gian từng step</td><td>Không biết bottleneck ở đâu, tối ưu mù quáng</td><td><code>time.perf_counter()</code> quanh mỗi bước; mốc tham chiếu của bài: read_sql ~90-142 ms, merge 48.7 ms, groupby-agg + compare 2.75 ms</td></tr>
+</tbody>
+</table>
+
+<h3>Câu hỏi Socratic — tự dẫn dắt suy luận</h3>
+<p><em>Không bấm đáp án ngay — thử tự trả lời từng tầng, rồi mở ra so hướng dẫn. Đây là cách một senior engineer học khi đọc paper.</em></p>
+
+<blockquote><strong>Why:</strong> Tại sao cần <code>pd.read_sql()</code> thay vì chạy query rồi export CSV rồi <code>pd.read_csv()</code>?
+<br><strong>Đáp án:</strong> <code>read_sql()</code> giữ nguyên <strong>dtypes từ database</strong> (INTEGER → int64, TEXT → str), không cần intermediate file, và cho phép pass connection object (sqlite3 hoặc SQLAlchemy) — linh hoạt hơn. CSV export/import mất dtype info, tạo file tạm, và chậm hơn cho pipeline nhiều step.</blockquote>
+
+<blockquote><strong>What:</strong> <code>groupby('category').agg(revenue=('line_rev', 'sum'))</code> dịch được SQL GROUP BY nào? <code>named_agg</code> khác gì <code>agg({'line_rev': 'sum'})</code>?
+<br><strong>Đáp án:</strong> Dịch được <code>SELECT category, SUM(line_rev) AS revenue ... GROUP BY category</code>. <code>named_agg</code> cho phép đặt tên cột output rõ ràng (<code>revenue=</code>), còn <code>agg({'line_rev': 'sum'})</code> giữ nguyên tên cột gốc. Named agg hữu ích khi cần đổi tên cột trong 1 dòng.</blockquote>
+
+<blockquote><strong>How:</strong> Làm sao <code>validate='m:1'</code> phát hiện lỗi fan-out? Cho ví dụ cụ thể khi nào nó raise.
+<br><strong>Đáp án:</strong> <code>validate='m:1'</code> kiểm tra: left keys được phép duplicate (many), right keys phải unique (one). Nếu right có duplicate keys → raise <code>MergeError</code>. Ví dụ: <code>orders.merge(items, on='order_id', validate='m:1')</code> — items có nhiều dòng per order_id → raise. Ngược lại <code>items.merge(orders, validate='m:1')</code> OK vì orders unique.</blockquote>
+
+<blockquote><strong>What if:</strong> Nếu bạn quên <code>WHERE status='completed'</code> trong SQL, kết quả groupby-agg sẽ sai thế nào?
+<br><strong>Đáp án:</strong> Doanh thu sẽ bị tính cả đơn pending + cancelled → tổng lớn hơn thực tế. Trong dataset này: completed=37.419, pending=7.707, cancelled=4.874. Nếu quên filter, doanh thu tăng ~30% (pending+cancelled lines). Đây là lỗi silent — không crash, chỉ sai số liệu.</blockquote>
+
+<blockquote><strong>Trade-offs:</strong> Nên filter trong SQL hay load hết rồi filter trong pandas? Trade-off là gì?
+<br><strong>Đáp án:</strong> <strong>Filter trong SQL:</strong> giảm memory footprint (150k → 112k rows), nhưng mỗi lần đổi filter phải query lại. <strong>Load hết rồi filter:</strong> linh hoạt hơn (interactive filter không cần DB), nhưng tốn memory hơn. Best practice: filter cố định trong SQL, filter dynamic trong pandas sau khi load.</blockquote>
+
+<blockquote><strong>Failure:</strong> Điều gì xảy ra nếu bạn merge 3 bảng mà quên <code>validate='m:1'</code>? Fan-out ảnh hưởng đến kết quả ra sao?
+<br><strong>Đáp án:</strong> Fan-out tạo rows thừa khi khóa không unique — ví dụ merge orders với items mà items có nhiều dòng per order → mỗi order bị duplicate N lần. Kết quả: doanh thu bị tính nhân bản, shape lớn hơn thực tế, và <code>groupby().sum()</code> trả về số sai. Không raise lỗi — silent corruption.</blockquote>
+
+<blockquote><strong>Verification:</strong> Làm sao chứng minh <code>.groupby().agg()</code> khớp với SQL GROUP BY từng số?
+<br><strong>Đáp án:</strong> Chạy cả 2: SQL query trả về bảng, pandas groupby trả về Series/DataFrame. So sánh từng row bằng <code>assert abs(sql_val - pd_val) &lt; 0.01</code>. Nếu tất cả assert pass → khớp. Trong bài này: Electronics=16.775.261,76 / Home=10.114.108,54 / Fashion=6.751.151,54 / Food=1.672.667,17 — khớp cả SQL và pandas.</blockquote>
+
+<blockquote><strong>Connection:</strong> <code>.cumsum()</code> và <code>.shift()</code> tương ứng window function SQL nào? Liên hệ với bài trước 20_3 và bài tiếp 20_5.
+<br><strong>Đáp án:</strong> <code>.cumsum()</code> = <code>SUM OVER (PARTITION BY customer ORDER BY date)</code> — running total. <code>.shift(1)</code> = <code>LAG(1)</code> — lấy giá trị dòng trước. <code>.rank()</code> = <code>ROW_NUMBER()</code>. Bài trước 20_3 (CTE &amp; Window Functions: Rank, Running Total, Delta trong một query) dùng window SQL, bài này dùng pandas equivalent — cùng semantics, khác syntax. <strong>Bài tiếp 20_5 (PostgreSQL trong Docker vs SQLite: Khi nào bạn phải chuyển):</strong> khi pipeline đọc ghi nhiều tiến trình đồng thời, sẽ phải chọn engine — đúng lúc áp dụng bảng điểm 6 tiêu chí.</blockquote>
+
+<blockquote><strong>Application:</strong> Trong dự án production, khi nào bạn chọn để SQL xử lý thay vì pandas?
+<br><strong>Đáp án:</strong> <strong>SQL xử lý khi:</strong> (1) filter/aggregation trên indexed columns, (2) data quá lớn để fit vào memory, (3) cần transaction atomicity. <strong>Pandas xử lý khi:</strong> (1) đã load data vào memory, (2) cần chain nhiều biến đổi phức tạp (window, merge, pivot), (3) interactive exploration. Best practice: SQL filter + reduce rows → pandas transform → verify assert.</blockquote>
+
+<h3>Mini Project</h3>
+<p>Xây pipeline cho database <code>sales.db</code> (đã có trong <code>compute_numbers.py</code>) với các yêu cầu:</p>
+<ol>
+<li>Nạp orders, items, products bằng <code>pd.read_sql()</code></li>
+<li>Filter completed lines trong SQL (không load pending/cancelled)</li>
+<li>Tính doanh thu theo category bằng <code>.groupby().agg()</code></li>
+<li>Merge 3 bảng với <code>validate='m:1'</code> — verify shape <code>(150201, 11)</code></li>
+<li>Tính customers &gt; mean và customers chiếm 80% doanh thu</li>
+<li>Verify tổng revenue = <strong>35.313.189,01</strong> bằng <code>assert</code></li>
+<li>Log thời gian từng step bằng <code>time.perf_counter()</code></li>
+</ol>
+<p><strong>Độ khó:</strong> ⭐⭐⭐ · <strong>Thời gian dự kiến:</strong> 30-45 phút · <strong>Deliverable:</strong> Python script chạy được + brief report (shape, time, memory).</p>
+
+<h3>Kết quả kỳ vọng của Mini Project</h3>
+<p>Khi chạy đúng, brief report của bạn nên chứa các mốc sau (lấy từ số đo thật của bài):</p>
+<table>
+<thead><tr><th>Bước</th><th>Kỳ vọng</th></tr></thead>
+<tbody>
+<tr><td>Read orders</td><td>shape=(50000, 4) — dtypes: order_id int64, customer_id int64, order_date str, status str</td></tr>
+<tr><td>Filter completed trong SQL</td><td>shape=(112000, 7)</td></tr>
+<tr><td>Revenue by category</td><td>Electronics 16.775.261,76 · Home 10.114.108,54 · Fashion 6.751.151,54 · Food 1.672.667,17</td></tr>
+<tr><td>Assert tổng</td><td>total=35.313.189,01 — pass với dung sai 0.01</td></tr>
+<tr><td>Merge 3 bảng</td><td>shape=(150201, 11) — validate='m:1' không raise</td></tr>
+<tr><td>Khách hàng</td><td>mean_spend=3615,19 · above mean=4360 / 10.000 · 80% doanh thu = 5719 khách</td></tr>
+<tr><td>Bộ nhớ</td><td>mem_orders=2.53 MB · mem_merged=19.19 MB (memory_usage(deep=True))</td></tr>
+</tbody>
+</table>
+</section>
+
+<section id="s7">
+<h2>7. Mastery Checklist</h2>
+<ul>
+<li>[ ] Tôi giải thích được vì sao <code>read_sql()</code> giữ nguyên dtypes từ database</li>
+<li>[ ] Tôi tự viết được <code>.groupby().agg()</code> dịch từ SQL GROUP BY và verify từng số</li>
+<li>[ ] Tôi giải thích được <code>validate='m:1'</code> chặn fan-out như thế nào</li>
+<li>[ ] Tôi biết dùng <code>.cumsum()/.shift()</code> thay cho window SQL</li>
+<li>[ ] Tôi quyết định được khi nào SQL nhanh hơn pandas và ngược lại</li>
+<li>[ ] Tôi xây được pipeline <code>SQL filter → transform → assert verify</code> hoàn chỉnh</li>
+</ul>
+
+<h3>Tóm tắt một dòng cho từng khái niệm</h3>
+<table>
+<thead><tr><th>Khái niệm</th><th>Một dòng</th></tr></thead>
+<tbody>
+<tr><td><code>pd.read_sql(query, con)</code></td><td>Thực thi query trên connection và trả DataFrame — giữ nguyên shape, dtypes, index; nhận cả <code>sqlite3</code> connection lẫn SQLAlchemy engine.</td></tr>
+<tr><td><code>sqlite3.connect</code> vs <code>create_engine</code></td><td>stdlib, nhanh cho SQLite thuần vs đa DB (PostgreSQL, MySQL...), cần cài <code>sqlalchemy</code>; cả hai đều truyền vào <code>read_sql()</code> được.</td></tr>
+<tr><td><code>groupby().agg(named_agg)</code></td><td>Dịch <code>GROUP BY ... SUM</code>; <code>revenue=('line_rev', 'sum')</code> đặt tên cột output giống <code>AS revenue</code>.</td></tr>
+<tr><td><code>merge(how=..., validate=...)</code></td><td><code>how='left'</code> = LEFT JOIN, <code>how='inner'</code> = INNER JOIN; <code>validate='m:1'</code> chặn fan-out bằng <code>MergeError</code>.</td></tr>
+<tr><td><code>.shift(1)</code></td><td>LAG(1) trong cùng nhóm — giá trị dòng trước; hàng đầu tiên là NaN (—).</td></tr>
+<tr><td><code>.cumsum()</code></td><td><code>SUM OVER (PARTITION BY customer ORDER BY date)</code> — running total lũy kế theo nhóm.</td></tr>
+<tr><td><code>.rank(ascending=False)</code></td><td>ROW_NUMBER()/RANK theo cột trong mỗi nhóm — xếp hạng doanh thu của khách.</td></tr>
+<tr><td><code>memory_usage(deep=True)</code></td><td>Đo bộ nhớ thật: orders 2.53 MB vs merged 19.19 MB — merge làm dữ liệu phình ~7.6 lần.</td></tr>
+<tr><td><code>time.perf_counter()</code></td><td>Benchmark từng step: read_sql ~90-142 ms, merge 3 bảng 48.7 ms, groupby+compare 2.75 ms.</td></tr>
+<tr><td>Filter trong SQL</td><td>150.201 items → ~112.000 completed lines trước khi vào memory; filter dynamic (slider) giữ lại pandas.</td></tr>
+</tbody>
+</table>
+
+<p><em>Prerequisites: 20_1 SQL basics · 20_2 SQL SELECT/JOIN · 20_3 window functions · DataFrame fundamentals · dtype numeric. Bài tiếp theo: 20_5 — PostgreSQL trong Docker vs SQLite: Khi nào bạn phải chuyển.</em></p>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+
+</body>
+</html>

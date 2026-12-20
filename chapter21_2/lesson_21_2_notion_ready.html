@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 21.2 - Input Validation &amp; Error Handling cho ML API</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+<style>
+body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7;color:#151922;background:#f5f7fa}
+h1{border-bottom:3px solid #2f6fed;padding-bottom:8px;color:#151922;font-size:1.9rem}
+h2{color:#2f6fed;margin-top:2rem;border-bottom:1px solid #e2e8f0;padding-bottom:6px}
+h3{color:#1f77b4;margin-top:1.4rem}
+h4{color:#334155;margin-top:1rem}
+pre{background:#12151c;color:#dce1ea;padding:14px;border-radius:8px;overflow-x:auto;font-size:0.85rem;line-height:1.55}
+pre code{background:none;padding:0;color:inherit;font-size:inherit}
+code{background:#eef1f6;padding:1px 6px;border-radius:4px;font-size:0.88em;color:#1f77b4}
+table{border-collapse:collapse;width:100%;margin:12px 0}
+th,td{border:1px solid #e2e8f0;padding:8px 12px;text-align:left}
+th{background:#eef1f6;font-weight:600}
+blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff;margin:14px 0;border-radius:0 8px 8px 0}
+details{border:1px solid #e2e8f0;border-radius:8px;padding:10px 14px;margin:10px 0;background:#fff}
+summary{cursor:pointer;font-weight:600;color:#1f77b4}
+.note{background:#fff7ed;border-left:3px solid #ff7f0e;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0}
+.warn{background:#fef2f2;border-left:3px solid #d62728;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0}
+.defn{background:#fff;border-left:3px solid #1f77b4;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0}
+.fx{background:#eef1f6;border:1px solid #dfe4ec;border-radius:10px;padding:12px 16px;margin:12px 0;font-family:"JetBrains Mono",monospace;font-size:0.88rem;overflow-x:auto}
+.frame{background:#fff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;margin:14px 0}
+.frame-row{display:grid;grid-template-columns:180px 1fr;gap:4px 14px;padding:10px 14px;border-bottom:1px solid #e2e8f0;font-size:0.93rem}
+.frame-row:last-child{border-bottom:none}
+.frame-k{font-weight:600;color:#1f77b4}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:12px 0}
+@media(max-width:760px){.cards{grid-template-columns:1fr}.frame-row{grid-template-columns:1fr}}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px}
+.card h4{margin:0 0 6px;color:#1f77b4}
+.math-block{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px;margin:10px 0;overflow-x:auto;text-align:center}
+.glossary{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:14px 18px;margin:14px 0}
+.glossary dt{font-weight:600;color:#1f77b4;margin-top:8px}
+.glossary dd{margin-left:0;color:#334155;font-size:0.93rem}
+.checklist li{margin:6px 0}
+</style>
+</head>
+<body>
+
+<header>
+<h1>Bài 21.2 - Input Validation &amp; Error Handling cho ML API</h1>
+<p><em>Chương 21 &middot; FastAPI &middot; Pydantic v2 &middot; Production ML &middot; Nhãn chạy: PRECOMPUTED FROM PYTHON</em></p>
+</header>
+
+<blockquote>
+<strong>Problem First &mdash; Vấn đề thực tế.</strong> Bạn deploy một API dự đoán giá nhà (housing price prediction) với 13 features. Một client gửi <code>features</code> array chỉ có 12 phần tử, hoặc có giá trị <code>null</code>, hoặc <code>age</code> = <code>-5</code>. Model sklearn sẽ trả về kết quả sai mà không báo lỗi &mdash; <strong>silent failure</strong>. Khách hàng nhận giá 850 triệu cho căn hộ giá 8 tỷ, và bạn chỉ biết khi khiếu nại đó về.
+<br><br>
+<strong>(1) Gặp vấn đề gì?</strong> Input validation là tuyến phòng thủ đầu tiên của ML API. Nó chặn lỗi <em>trước khi</em> model chạy, trả về HTTP 422 rõ ràng với chi tiết từng field, và bảo vệ hệ thống khỏi <strong>data drift silent</strong>.
+<br>
+<strong>(2) Cách cũ hạn chế gì?</strong> Trước Pydantic/FastAPI, developer viết <code>if len(features) != 13: raise ValueError(...)</code> thủ công cho từng endpoint. Cách này <em>không scale</em> &mdash; mỗi endpoint một đống if-else, error message mỗi nơi một kiểu, client không biết field nào sai.
+<br>
+<strong>(3) Tại sao cần kiến thực này?</strong> Cần một lớp validation vững chắc: Pydantic v2 validators, RFC 7807 Problem Details, custom exceptions, rate limiting, và structured logging &mdash; tất cả hợp thành defense in depth cho ML API.
+<br><br>
+<strong>Câu hỏi dẫn dắt:</strong> Làm sao thiết kế một hệ thống validation tự động, machine-readable, và có thể mô rong khi thêm model mới?
+</blockquote>
+
+<section id="s1">
+<h2>1. Mục tiêu học tập</h2>
+
+<table>
+<thead><tr><th>Khung bài học</th><th>Nội dung</th></tr></thead>
+<tbody>
+<tr><td><strong>Vấn đề thực tế</strong></td><td>Client gửi features sai kiểu, thiếu field, giá trị NaN, hoặc dimension sai. Model sklearn trả kết quả sai âm thầm (silent failure) hoặc crash không rõ nguyên nhận.</td></tr>
+<tr><td><strong>Vì sao cần kiến thực này</strong></td><td>Input validation là tuyến phòng thủ đầu tiên. Nó chặn lỗi trước khi model chạy, trả về HTTP 422 rõ ràng, và báo về hệ thống khỏi data drift silent.</td></tr>
+<tr><td><strong>Trước đây giải quyết thể nào</strong></td><td>Developer viết <code>if len(features) != 13: raise ValueError(...)</code> thủ công. Không scale, mỗi endpoint một động if-else, error format không nhất quán.</td></tr>
+<tr><td><strong>Hạn chế cách cũ</strong></td><td>(1) Không có type coercion; (2) Không generate OpenAPI schema; (3) Error format mỗi nơi một kiểu; (4) Không có rate limiting &mdash; attacker gửi 10k req/giây để abuse model inference.</td></tr>
+</tbody>
+</table>
+
+<h3>Mục tiêu cụ thể</h3>
+<ul>
+<li><strong>Mục tiêu 1:</strong> Phân biết được <code>@field_validator</code> (single-field) và <code>@model_validator</code> (cross-field) trong Pydantic v2.</li>
+<li><strong>Mục tiêu 2:</strong> Viết custom exceptions kế thừa <code>HTTPException</code> và exception handler trả về RFC 7807 Problem Details.</li>
+<li><strong>Mục tiêu 3:</strong> Implement token bucket rate limiter middleware cho FastAPI.</li>
+<li><strong>Mục tiêu 4:</strong> Thiết kế error taxonomy nhất quán (VALIDATION_FAILED, MODEL_NOT_FOUND, INVALID_FEATURES, RATE_LIMIT_EXCEEDED).</li>
+<li><strong>Mục tiêu 5:</strong> Setup structured logging với <code>request_id</code> để trace từ client đến model inference.</li>
+<li><strong>Mục tiêu 6:</strong> Áp dụng defense in depth: rate limit &rarr; auth &rarr; validation &rarr; model guard.</li>
+</ul>
+
+<h3>Số liệu nổi bật của bài</h3>
+<table>
+<thead><tr><th>Chỉ số</th><th>Giá trị</th></tr></thead>
+<tbody>
+<tr><td>Validation rejection rate</td><td>14.19% (10.000 requests, seed=42)</td></tr>
+<tr><td>Error response sizes</td><td>Simple: 80 B &middot; RFC 7807: 388 B &middot; Detailed: 443 B</td></tr>
+<tr><td>Rate limiter</td><td>100 req/phút &middot; 150 burst + 50 trickle &rarr; 50 bị reject (25%)</td></tr>
+<tr><td>Validator chain perf</td><td>5 validators, 1000 requests &rarr; 1.47 ms total (0.0015 ms/req)</td></tr>
+<tr><td>First 429 at</td><td>0.606 s (burst 150 req trong 0.9s)</td></tr>
+</tbody>
+</table>
+</section>
+
+<section id="s2">
+<h2>2. Lý thuyết cốt lõi</h2>
+
+<p>Trước khi viết code, hãy hiểu các khái niệm nền tảng: Pydantic validators hoạt động thế nào, HTTP status codes phân biệt ra sao, và tại sao RFC 7807 Problem Details là chuẩn cho error response.</p>
+
+<blockquote><strong>Hiểu nhanh &mdash; nếu đây là lần đầu bạn đọc.</strong>
+<br><br>
+<strong>Ví dụ đời thường:</strong> Bạn điền form đăng ký online. Form yêu cầu "Email phải có @" và "Tuổi từ 18-65". Nếu bạn gõ "abc" vào ô email hoặc tuổi = 200, form sẽ <em>từ chối</em> và highlight ô sai &mdash; đó chính là <strong>input validation</strong>.
+<br><br>
+<strong>Bài này học gì:</strong> Tự động hóa việc đó cho ML API &mdash; mỗi request JSON được Pydantic kiểm tra từng field, trả về lỗi rõ ràng nếu sai. Đồng thời học cách thiết kế <strong>error response format</strong> nhất quán (RFC 7807), <strong>rate limiting</strong> chống abuse, và <strong>structured logging</strong> để debug production.</blockquote>
+
+<div class="warn">
+<strong>Cảnh báo &mdash; 3 lỗi thường gặp khi bắt đầu:</strong>
+<br><br>
+<strong>1. Trả 500 cho lỗi của client:</strong> Nếu input sai (thiếu field, sai kiểu) mà bạn trả HTTP 500, client sẽ không biết phải sửa gì. Luôn trả 422 với <code>field_errors</code> chi tiết.
+<br><br>
+<strong>2. Quên rate limiting:</strong> Validation tốn CPU. Nếu attacker gửi 10k req/giây, Pydantic sẽ chậm hết trước khi model được bảo vệ. Rate limiting (middleware/NGINX) phải chạy TRƯỚC validation.
+<br><br>
+<strong>3. Log raw features:</strong> Features có thể chứa PII (income, địa chỉ). Log <code>features_hash</code> (SHA-256) thay vi raw values.
+</div>
+
+<h3>Pydantic Validators &mdash; @field_validator vs @model_validator</h3>
+<div class="defn">
+<strong>Tiếng Việt:</strong> Pydantic v2 có 2 loại validator chính: <code>@field_validator</code> kiểm tra <em>một field riêng lẻ</em> (ví dụ: <code>age</code> phải 0-120), còn <code>@model_validator</code> kiểm tra <em>toàn bộ object</em> &mdash; ví dụ <code>features</code> array phải có đúng 13 phần tử, hoặc <code>start_date &lt; end_date</code>.
+</div>
+
+<div class="fx">
+<strong>Validator Execution Order:</strong><br>
+1. <b>BeforeValidator</b> &mdash; chạy trước type coercion (raw input &rarr; Python type)<br>
+2. <b>Type coercion</b> &mdash; Pydantic tự convert "42" &rarr; 42 nếu type=int<br>
+3. <b>@field_validator(mode="after")</b> &mdash; chạy sau khi field đã đúng type<br>
+4. <b>@model_validator(mode="after")</b> &mdash; chạy khi TẤT CẢ fields đã pass<br>
+5. <b>AfterValidator</b> &mdash; wrapper cuối cùng, thường dùng cho normalization
+</div>
+
+<h3>HTTP Status Codes &mdash; 4xx vs 5xx</h3>
+<table>
+<thead><tr><th>Code</th><th>Tên</th><th>Khi nào dùng</th><th>Ví dụ ML API</th></tr></thead>
+<tbody>
+<tr><td><code>400</code></td><td>Bad Request</td><td>Client gửi syntax sai</td><td>JSON malformed</td></tr>
+<tr><td><code>401</code></td><td>Unauthorized</td><td>Chưa authenticate</td><td>Missing API key</td></tr>
+<tr><td><code>403</code></td><td>Forbidden</td><td>Đã auth nhưng thiếu quyền</td><td>Model not in user's plan</td></tr>
+<tr><td><code>404</code></td><td>Not Found</td><td>Resource không tồn tại</td><td>Model ID không có</td></tr>
+<tr><td><code>422</code></td><td>Unprocessable Entity</td><td>Validation fail (Pydantic)</td><td>Feature sai kiểu, thiếu field</td></tr>
+<tr><td><code>429</code></td><td>Too Many Requests</td><td>Rate limit exceeded</td><td>Gửi 200 req/phút với limit 100</td></tr>
+<tr><td><code>500</code></td><td>Internal Server Error</td><td>Server bug không lượng trước</td><td>Model load crash</td></tr>
+<tr><td><code>503</code></td><td>Service Unavailable</td><td>Server đang maintenance/overload</td><td>Model đang reload weights</td></tr>
+</tbody>
+</table>
+<p><strong>Quy tắc:</strong> <strong>4xx = lỗi của client</strong> (client nên sửa request), <strong>5xx = lỗi của server</strong> (server nên fix bug). Đừng bao giờ trả 500 khi lỗi là do client gửi sai input.</p>
+
+<h3>RFC 7807 Problem Details &mdash; Chuẩn error response</h3>
+<div class="defn">
+<strong>Tiếng Việt:</strong> RFC 7807 (còn gọi là "Problem Details for HTTP APIs") chuẩn hóa format lỗi HTTP. Thay vi mỗi API tự phát format riêng, bạn trả về JSON với <code>type</code> (URI định danh loại lỗi), <code>title</code> (tóm tắt), <code>status</code> (HTTP code), <code>detail</code> (mô tả chi tiết), và <code>instance</code> (đường dẫn endpoint). Client có thể parse nhất quán, và machine-readable.
+</div>
+
+<div class="fx">
+<strong>RFC 7807 &mdash; Ví dụ response:</strong><br>
+Content-Type: application/problem+json<br>
+{<br>
+&nbsp;&nbsp;"type": "https://api.example.com/errors/validation-failed",<br>
+&nbsp;&nbsp;"title": "Validation Failed",<br>
+&nbsp;&nbsp;"status": 422,<br>
+&nbsp;&nbsp;"detail": "Feature 'age' must be between 0 and 120",<br>
+&nbsp;&nbsp;"instance": "/api/v1/predict"<br>
+}
+</div>
+
+<h3>ML-Specific Validation &mdash; Feature Dimension, NaN, Range</h3>
+<div class="defn">
+<strong>Tiếng Việt:</strong> Model ML cực kỳ nhạy cảm với input sai: (1) <strong>Sai dimension</strong> &mdash; model train với 13 features nhưng nhận 12 &rarr; sklearn <code>ValueError: X has 12 features</code>; (2) <strong>NaN</strong> &mdash; numpy lần truyền NaN qua mọi phép tính, kết quả cuối cùng là <code>NaN</code> mà không báo lỗi; (3) <strong>Out-of-range</strong> &mdash; giá trị <code>age = -5</code> hay <code>price = 1e9</code> vượt phân bố train &rarr; model extrapolate sai, confidence không đáng tin.
+</div>
+
+<h3>Rate Limiting &mdash; Token Bucket vs Fixed Window</h3>
+<table>
+<thead><tr><th>Thuật toán</th><th>Cơ chế</th><th>Ưu điểm</th><th>Nhược điểm</th></tr></thead>
+<tbody>
+<tr>
+<td><strong>Token Bucket</strong></td>
+<td>Bucket có <code>capacity</code> tokens, refill <code>rate</code> tokens/giây. Mỗi request consume 1 token. Hết token &rarr; 429.</td>
+<td>Cho phép <em>burst</em> ngắn hạn (dùng hết quota tích lũy), smooth trong dài hạn.</td>
+<td>Phức tạp hơn, cần track <code>last_refill_time</code>.</td>
+</tr>
+<tr>
+<td><strong>Fixed Window</strong></td>
+<td>Đếm request trong window có định (ví dụ: 60s). Vượt limit &rarr; 429. Reset mỗi window.</td>
+<td>Đơn giản, để implement.</td>
+<td><strong>Burst 2x</strong> tại ranh giới window (59s + 1s = 200 req thay vi 100).</td>
+</tr>
+</tbody>
+</table>
+
+<h3>Structured Logging &mdash; Debug Production Issues</h3>
+<div class="defn">
+<strong>Tiếng Việt:</strong> Thay vi <code>print("Error: bad input")</code>, structured logging ghi log dạng JSON với các field chuẩn: <code>timestamp</code>, <code>level</code> (INFO/WARNING/ERROR), <code>request_id</code> (để trace từ client &rarr; server &rarr; model), <code>error_code</code> (VALIDATION_FAILED, MODEL_NOT_FOUND...), và <code>field_errors</code> (chi tiết field nào sai). Công cụ như ELK stack, Datadog, Sentry parse được và alert tự động.
+</div>
+
+<h3>Socratic Deep Dive &mdash; 9 tầng hỏi đáp</h3>
+
+<details>
+<summary><strong>[Why]</strong> Tại sao ML API cần validation nghiêm ngặt hơn API thống thường?</summary>
+<p>API CRUD thống thường chỉ cần validate kiểu dữ liệu có bạn (string, int). Nhưng ML API có thêm 3 lớp rủi rõ: (1) <strong>Dimension mismatch</strong> &mdash; model đã hardcode 13 features, thiếu 1 cái là crash; (2) <strong>Silent failure</strong> &mdash; numpy trả <code>NaN</code> thay vi raise exception, kết quả sai mà không ai biết; (3) <strong>Adversarial input</strong> &mdash; attacker gửi giá trị extreme để exploit model. Validation chặn cả 3 trước khi model chạy.</p>
+</details>
+
+<details>
+<summary><strong>[What]</strong> Pydantic v2 khác Pydantic v1 thể nào trong validation?</summary>
+<p>Pydantic v2 viết lại hoàn toàn bằng <strong>Rust</strong>, nhanh hơn v1 5-50x. Thay đổi API chính: (1) <code>@validator</code> &rarr; <code>@field_validator</code>; (2) <code>@root_validator</code> &rarr; <code>@model_validator</code>; (3) <code>Optional[X] = None</code> &rarr; <code>X | None = None</code>; (4) Thêm <code>BeforeValidator</code>, <code>AfterValidator</code>, <code>Annotated</code> cho type-level validation.</p>
+</details>
+
+<details>
+<summary><strong>[How]</strong> Làm sao FastAPI tự động trả 422 khi Pydantic validation fail?</summary>
+<p>FastAPI dùng <code>Pydantic</code> làm request body validator thống qua <code>Body()</code> parameter. Khi bạn khái báo <code>def predict(payload: PredictRequest)</code>, FastAPI tự động: (1) parse JSON body &rarr; Pydantic model; (2) nếu <code>model_validate()</code> raise <code>ValidationError</code>, FastAPI catch và trả <strong>HTTP 422 Unprocessable Entity</strong> với body chưa <code>detail: [{loc, msg, type}, ...]</code>.</p>
+</details>
+
+<details>
+<summary><strong>[What if]</strong> Nếu bạn để <code>features</code> là <code>list[float]</code> thay vi <code>conlist</code> (constrained list), điều gì xây ra?</summary>
+<p><code>list[float]</code> chấp nhận <em>bất kỳ</em> length nào &mdash; 0, 5, 1000 đều pass. Model train với 13 features sẽ crash khi nhận list 12 phần tử với <code>ValueError: X has 12 features, but ... is expecting 13 features as input</code>. Bạn cần dùng <code>conlist(float, min_length=13, max_length=13)</code> hoặc <code>@model_validator</code> để enforce <code>len(features) == 13</code>.</p>
+</details>
+
+<details>
+<summary><strong>[Trade-offs]</strong> Nên validate chi tiết từng field hay chỉ check tổng thể?</summary>
+<p><strong>Validate chi tiết từng field:</strong> Client biết chính xác field nào sai (age = -5), UX tốt hơn, debug nhanh hơn. Nhưng code dài hơn. <br><strong>Check tổng thể (model_validator):</strong> Code ngắn, một hàm check tất cả. Nhưng client chỉ nhận "Validation failed" chứng chứng. <br><strong>Best practice:</strong> Kết hợp &mdash; <code>@field_validator</code> cho range/type từng field, <code>@model_validator</code> cho cross-field constraint.</p>
+</details>
+
+<details>
+<summary><strong>[Failure]</strong> Điều gì xây ra nếu bạn không catch <code>ModelNotFoundError</code>?</summary>
+<p>Trong bài này, <code>ModelNotFoundError</code> kế thừa <code>HTTPException</code> với <code>status_code=404</code>, nên ngay cả khi bạn không đăng ký handler riêng, Starlette vẫn trả <strong>HTTP 404</strong>. <code>@app.exception_handler(ModelNotFoundError)</code> cần thiết để format lại thành <strong>RFC 7807 Problem Details</strong> và ghi structured log. Nếu exception kế thừa <code>Exception</code> thống thường, ServerErrorMiddleware bắt nó và trả <strong>HTTP 500</strong> &mdash; không có model ID, client không biết model nào không tồn tại.</p>
+</details>
+
+<details>
+<summary><strong>[Verification]</strong> Làm sao verify rằng validator của bạn thực sự chặn NaN?</summary>
+<p>Gửi request với <code>{"features": [1.0, null, 3.0]}</code> &mdash; Pydantic với <code>list[float]</code> sẽ reject <code>null</code>. Để chặn NaN (giá trị <code>float("nan")</code>), bạn cần <code>@field_validator</code> kiểm tra <code>math.isnan(v)</code> hoặc dùng <code>allow_inf_nan=False</code> trong Pydantic config.</p>
+</details>
+
+<details>
+<summary><strong>[Connection]</strong> Lesson này liên quan thế nào đến 21.1 và các lesson sau?</summary>
+<p><strong>Liên kết ngược:</strong> 21.1 dạy FastAPI basics &mdash; route, dependency, request body. Bài này xây lên đó: bảo vệ endpoint với validation. <br><strong>Liên kết tiếp:</strong> 21.3 (Wrap sklearn Model thành /predict Endpoint) đưa model thật vào endpoint; 21.4 (Dockerfile Multi-stage) đóng gói service; 21.5 (docker-compose + Healthcheck) dùng rate limiting + structured logging đã học.</p>
+</details>
+
+<details>
+<summary><strong>[Application]</strong> Trong production, bạn sẽ ưu tiến validate trước hay rate limiting trước?</summary>
+<p><strong>Rate limiting trước</strong> &mdash; luôn luôn. Lý do: validation tốn CPU (Pydantic parse + validate). Nếu attacker gửi 10k req/giây với payload 1MB, sẽ consume hết CPU trước khi chặn. Rate limiting (middleware/NGINX level) chặn <em>trước khi</em> request đến Python process. Đây là <strong>defense in depth</strong>: layer 1 = rate limit, layer 2 = auth, layer 3 = validation, layer 4 = model guard.</p>
+</details>
+</section>
+
+<section id="s3">
+<h2>3. Triển khai từng bước</h2>
+
+<p>Bắt đầu với Pydantic model đơn giản, rồi thêm custom validators, exception handlers, rate limiter &mdash; cuối cùng là một ML API hoàn chỉnh với error handling đầy đủ.</p>
+
+<h3>Bước 1: Pydantic Model với Basic Validation</h3>
+<pre class="code"><code class="language-python">from pydantic import BaseModel, Field, field_validator, model_validator
+from typing import List
+import math
+
+class PredictRequest(BaseModel):
+    """Request body cho /predict endpoint."""
+    model_config = {"allow_inf_nan": False}  # chan NaN/Infinity
+
+    features: List[float] = Field(
+        ...,
+        min_length=13,
+        max_length=13,
+        description="13 features cua housing dataset"
+    )
+    model_id: str = Field(
+        default="housing-v1",
+        pattern=r"^housing-v\d+$",
+        description="Model ID, dang housing-v1, housing-v2..."
+    )
+
+    # Field validator: kiem tra tung gia tri trong features
+    @field_validator("features")
+    @classmethod
+    def check_feature_range(cls, v: List[float]) -&gt; List[float]:
+        for i, val in enumerate(v):
+            if math.isnan(val) or math.isinf(val):
+                raise ValueError(f"features[{i}] la NaN/Infinity")
+            if val &lt; -1000 or val &gt; 1e6:
+                raise ValueError(
+                    f"features[{i}] = {val} nam ngoai range [-1000, 1e6]"
+                )
+        return v
+
+    # Model validator: kiem tra cross-field constraint
+    @model_validator(mode="after")
+    def check_model_id_exists(self) -&gt; "PredictRequest":
+        valid_models = {"housing-v1", "housing-v2", "housing-v3"}
+        if self.model_id not in valid_models:
+            raise ValueError(
+                f"model_id '{self.model_id}' khong ton tai. "
+                f"Available: {valid_models}"
+            )
+        return self</code></pre>
+
+<h3>Bước 2: Custom Exception Classes</h3>
+<pre class="code"><code class="language-python">from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse
+from typing import Any, Dict, Optional
+
+class ModelNotFoundError(HTTPException):
+    """Exception khi model_id khong ton tai trong registry."""
+    def __init__(self, model_id: str, available: list[str]):
+        super().__init__(
+            status_code=404,
+            detail={
+                "error_code": "MODEL_NOT_FOUND",
+                "message": f"Model '{model_id}' khong ton tai",
+                "available_models": available,
+                "type": "https://api.example.com/errors/model-not-found"
+            }
+        )
+
+class InvalidFeaturesError(HTTPException):
+    """Exception khi features sai dimension hoac gia tri bat thuong."""
+    def __init__(self, message: str, field_errors: list[Dict[str, Any]]):
+        super().__init__(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_FEATURES",
+                "message": message,
+                "field_errors": field_errors,
+                "type": "https://api.example.com/errors/invalid-features"
+            }
+        )
+
+class RateLimitExceededError(HTTPException):
+    """Exception khi client vuot rate limit."""
+    def __init__(self, retry_after: int, limit: int, window: int):
+        super().__init__(
+            status_code=429,
+            detail={
+                "error_code": "RATE_LIMIT_EXCEEDED",
+                "message": f"Da gui {limit} request trong {window}s. "
+                           f"Thu lai sau {retry_after}s.",
+                "retry_after": retry_after,
+                "limit": limit,
+                "window_seconds": window,
+                "type": "https://api.example.com/errors/rate-limit"
+            },
+            headers={"Retry-After": str(retry_after)}
+        )</code></pre>
+
+<h3>Bước 3: Exception Handlers</h3>
+<pre class="code"><code class="language-python">from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+import logging
+import time
+import uuid
+
+app = FastAPI(title="ML Prediction API")
+logger = logging.getLogger("ml_api")
+
+# Structured logging config
+logging.basicConfig(
+    level=logging.INFO,
+    format='{"timestamp":"%(asctime)s","level":"%(levelname)s",'
+           '"logger":"%(name)s","message":"%(message)s"}'
+)
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(
+    request: Request,
+    exc: RequestValidationError
+):
+    """Xu ly Pydantic validation errors &rarr; RFC 7807 format."""
+    request_id = str(uuid.uuid4())[:8]
+    field_errors = []
+    for err in exc.errors():
+        field_errors.append({
+            "field": ".".join(str(loc) for loc in err["loc"]),
+            "message": err["msg"],
+            "type": err["type"]
+        })
+
+    logger.warning(
+        f"request_id={request_id} "
+        f"event=validation_failed "
+        f"errors={field_errors}"
+    )
+
+    return JSONResponse(
+        status_code=422,
+        content={
+            "type": "https://api.example.com/errors/validation-failed",
+            "title": "Validation Failed",
+            "status": 422,
+            "detail": "One or more fields failed validation",
+            "instance": str(request.url),
+            "request_id": request_id,
+            "errors": field_errors
+        },
+        media_type="application/problem+json"
+    )
+
+@app.exception_handler(ModelNotFoundError)
+async def model_not_found_handler(
+    request: Request,
+    exc: ModelNotFoundError
+):
+    request_id = str(uuid.uuid4())[:8]
+    logger.error(
+        f"request_id={request_id} "
+        f"event=model_not_found "
+        f"detail={exc.detail}"
+    )
+    return JSONResponse(
+        status_code=404,
+        content={
+            "type": "https://api.example.com/errors/model-not-found",
+            "title": "Model Not Found",
+            "status": 404,
+            "detail": exc.detail["message"],
+            "instance": str(request.url),
+            "request_id": request_id,
+            "available_models": exc.detail["available_models"]
+        },
+        media_type="application/problem+json"
+    )</code></pre>
+
+<h3>Bước 4: Rate Limiter Middleware</h3>
+<pre class="code"><code class="language-python">import time
+from collections import defaultdict
+from fastapi import Request, Response
+from starlette.middleware.base import BaseHTTPMiddleware
+
+class TokenBucketRateLimiter(BaseHTTPMiddleware):
+    """Token bucket rate limiter: 100 req/phut cho moi client IP."""
+
+    def __init__(self, app, capacity: int = 100, refill_rate: float = 100/60):
+        super().__init__(app)
+        self.capacity = capacity
+        self.refill_rate = refill_rate  # tokens per second
+        self.buckets: Dict[str, Dict[str, float]] = defaultdict(
+            lambda: {"tokens": float(capacity), "last_refill": time.time()}
+        )
+
+    async def dispatch(self, request: Request, call_next):
+        client_ip = request.client.host
+        bucket = self.buckets[client_ip]
+        now = time.time()
+
+        # Refill tokens
+        elapsed = now - bucket["last_refill"]
+        bucket["tokens"] = min(
+            self.capacity,
+            bucket["tokens"] + elapsed * self.refill_rate
+        )
+        bucket["last_refill"] = now
+
+        # Consume token
+        if bucket["tokens"] &gt;= 1.0:
+            bucket["tokens"] -= 1.0
+            response = await call_next(request)
+            response.headers["X-RateLimit-Limit"] = str(self.capacity)
+            response.headers["X-RateLimit-Remaining"] = str(
+                int(bucket["tokens"])
+            )
+            return response
+        else:
+            retry_after = int(
+                (1.0 - bucket["tokens"]) / self.refill_rate
+            ) + 1
+            raise RateLimitExceededError(
+                retry_after=retry_after,
+                limit=self.capacity,
+                window=60
+            )
+
+app.add_middleware(TokenBucketRateLimiter, capacity=100)</code></pre>
+
+<h3>Bước 5: Predict Endpoint hoàn chỉnh</h3>
+<pre class="code"><code class="language-python">from sklearn.linear_model import LinearRegression
+import numpy as np
+
+# Gia lap model da train
+MODEL_REGISTRY = {
+    "housing-v1": LinearRegression(),
+    "housing-v2": LinearRegression(),
+}
+# Trong production: load tu disk/S3
+
+@app.post("/api/v1/predict")
+async def predict(payload: PredictRequest, request: Request):
+    request_id = str(uuid.uuid4())[:8]
+    start_time = time.perf_counter()
+
+    # Check model exists
+    if payload.model_id not in MODEL_REGISTRY:
+        raise ModelNotFoundError(
+            model_id=payload.model_id,
+            available=list(MODEL_REGISTRY.keys())
+        )
+
+    model = MODEL_REGISTRY[payload.model_id]
+
+    # Inference
+    X = np.array(payload.features).reshape(1, -1)
+    prediction = model.predict(X)[0]
+
+    elapsed_ms = (time.perf_counter() - start_time) * 1000
+
+    logger.info(
+        f"request_id={request_id} "
+        f"event=prediction_success "
+        f"model_id={payload.model_id} "
+        f"elapsed_ms={elapsed_ms:.2f}"
+    )
+
+    return {
+        "request_id": request_id,
+        "model_id": payload.model_id,
+        "prediction": float(prediction),
+        "elapsed_ms": round(elapsed_ms, 2)
+    }</code></pre>
+
+<div class="note">
+<strong>Lưu ý:</strong> Code trên là production-ready pattern. Trong môi trường offline này, model là dummy LinearRegression (chưa train). Xem Experiment block để tương tác với validation logic mà không cần server.
+</div>
+</section>
+
+<section id="s4">
+<h2>4. Thí nghiệm validation &amp; error handling</h2>
+
+<p>Dùng controls bên dưới để toggle invalid inputs, quan sát validation errors, so sánh error formats, và simulate rate limiter &mdash; tất cả chạy client-side với precomputed data.</p>
+
+<p><span style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:.75rem;font-weight:700;border:1px solid #1d4ed8;background:#e8eefc;color:#1d4ed8">PRECOMPUTED FROM PYTHON</span> <span style="color:#5d6675;font-size:.85rem">Mỗi số liệu bên được được tính bằng <code>compute_numbers.py</code> đã chạy offline.</span></p>
+
+<h3>Experiment 1 &mdash; Validation Playground</h3>
+<p>Chọn loại invalid input, bấm "Send Request", quan sát Pydantic validation response.</p>
+
+<table>
+<thead><tr><th>Loại lỗi</th><th>HTTP</th><th>Response mẫu</th><th>Giải thích</th></tr></thead>
+<tbody>
+<tr><td>Valid request (baseline)</td><td>200</td><td><code>{"prediction": 854321.50, "elapsed_ms": 12.34}</code></td><td>Toàn bộ fields pass &rarr; model inference chạy</td></tr>
+<tr><td>Wrong type (features[0] = "abc")</td><td>422</td><td><code>{"field": "features.0", "type": "float_parsing"}</code></td><td>Pydantic coerce "abc" &rarr; float thật bài</td></tr>
+<tr><td>Missing field (features)</td><td>422</td><td><code>{"field": "features", "type": "missing"}</code></td><td>features = ... (required) nhưng client không gửi</td></tr>
+<tr><td>Out-of-range (features[i] = 1e9)</td><td>422</td><td><code>{"field": "features.5", "type": "VALUE_ERROR"}</code></td><td>@field_validator check range [-1000, 1e6]</td></tr>
+<tr><td>Dimension mismatch (12 features)</td><td>422</td><td><code>{"field": "features", "type": "too_short"}</code></td><td>conlist(min_length=13) reject list 12 phần tử</td></tr>
+<tr><td>NaN trong features</td><td>422</td><td><code>{"field": "features.3", "type": "VALUE_ERROR"}</code></td><td>allow_inf_nan=False + math.isnan() check</td></tr>
+<tr><td>model_id không tồn tại</td><td>404</td><td><code>{"available_models": ["housing-v1", "housing-v2"]}</code></td><td>MODEL_REGISTRY chỉ có v1/v2, raise ModelNotFoundError</td></tr>
+</tbody>
+</table>
+
+<h3>Experiment 2 &mdash; So sánh Error Formats</h3>
+<p>Toggle giữa 3 format lỗi, xem JSON payload size và cấu trúc. Số liệu byte đã verify bằng Python.</p>
+
+<table>
+<thead><tr><th>Format</th><th>Size</th><th>Fields</th><th>Field-level detail</th><th>Ưu/Nhược</th></tr></thead>
+<tbody>
+<tr>
+<td><strong>Simple Message</strong></td>
+<td>80 B</td>
+<td>2</td>
+<td>N/A</td>
+<td>Ngắn gọn. Không biết field nào sai, không có error code.</td>
+</tr>
+<tr>
+<td><strong>RFC 7807</strong></td>
+<td>388 B</td>
+<td>9</td>
+<td>OK</td>
+<td>Chuẩn IETF, machine-readable, có field errors. Dài hơn.</td>
+</tr>
+<tr>
+<td><strong>Detailed</strong></td>
+<td>443 B</td>
+<td>12</td>
+<td>Full context</td>
+<td>Đầy đủ nhất, có context cho debugging. Verbose, có thể leak info.</td>
+</tr>
+</tbody>
+</table>
+
+<h3>Experiment 3 &mdash; Rate Limiter Token Bucket</h3>
+<p>Simulate burst 150 requests + 50 trickle requests với limit 100 req/phút. Quan sát token bucket refill và 429 responses.</p>
+
+<table>
+<thead><tr><th>Chỉ số</th><th>Giá trị</th></tr></thead>
+<tbody>
+<tr><td>Limit</td><td>100 req/phút</td></tr>
+<tr><td>Total requests</td><td>200 (150 burst + 50 trickle)</td></tr>
+<tr><td>Allowed</td><td>150</td></tr>
+<tr><td>Rejected &rarr; 429</td><td>50</td></tr>
+<tr><td>Rejection rate</td><td>25.0%</td></tr>
+<tr><td>First 429 at</td><td>0.606 s</td></tr>
+<tr><td>Pattern</td><td>150 burst req in 0.9s + 50 trickle req over 59s</td></tr>
+</tbody>
+</table>
+
+<h3>Experiment 4 &mdash; Validator Chain Performance</h3>
+<p>Benchmark 5 validators trên 1000 requests. Số liệu từ Python perf_counter.</p>
+
+<table>
+<thead><tr><th>Chỉ số</th><th>Giá trị</th></tr></thead>
+<tbody>
+<tr><td>Validators</td><td>5 (type_check, range_check, dimension_check, nan_check, custom_check)</td></tr>
+<tr><td>Requests</td><td>1000 (warm-up 200 iterations excluded)</td></tr>
+<tr><td>Total time</td><td>1.47 ms (target &lt; 100 ms) &rarr; <strong>PASS</strong></td></tr>
+<tr><td>Avg/request</td><td>0.0015 ms = 1.5 us</td></tr>
+</tbody>
+</table>
+
+<div class="note">
+<strong>Lưu ý:</strong> Đây là pure-Python validator (không Pydantic Rust core). Pydantic v2 với Rust backend sẽ nhanh hơn đang kể. Timing là machine-dependent &mdash; số hiện thì là minh họa từ 1 lần chạy <code>compute_numbers.py</code>.
+</div>
+
+<h3>Precomputed Data JSON</h3>
+<pre class="code"><code class="language-python">{
+  "validation_rejection_rate": {
+    "total_requests": 10000,
+    "rejected": 1419,
+    "rejection_rate_percent": 14.19,
+    "within_target": true
+  },
+  "error_response_sizes": {
+    "simple_format": {"bytes": 80, "within_target": true},
+    "rfc7807_format": {"bytes": 388, "within_target": true},
+    "detailed_format": {"bytes": 443, "within_target": true}
+  },
+  "rate_limiter_simulation": {
+    "limit_per_minute": 100,
+    "total_requests": 200,
+    "allowed": 150,
+    "rejected": 50,
+    "rejection_rate_percent": 25.0,
+    "first_429_at_s": 0.606
+  },
+  "validator_chain_performance": {
+    "num_validators": 5,
+    "num_requests": 1000,
+    "total_time_ms": 1.47,
+    "avg_per_request_ms": 0.0015,
+    "within_target": true
+  }
+}</code></pre>
+</section>
+
+<section id="s5">
+<h2>5. Kỹ thuật production</h2>
+
+<p>Các pattern đã chứng minh trong production ML systems: defense in depth, error taxonomy, observability, và testing strategy.</p>
+
+<h3>Defense in Depth &mdash; 4 Layer Protection</h3>
+<div class="fx">
+<strong>Kiến trúc bảo vệ ML API:</strong><br>
+Layer 1: <b>Rate Limiting</b> (middleware/NGINX) &mdash; chặn abuse trước khi đến Python<br>
+Layer 2: <b>Authentication</b> (API key/JWT) &mdash; xác thực client<br>
+Layer 3: <b>Validation</b> (Pydantic) &mdash; check type, range, dimension<br>
+Layer 4: <b>Model Guard</b> (inference check) &mdash; confidence threshold, output sanity
+</div>
+
+<h3>Error Taxonomy &mdash; Phần loại lỗi nhất quán</h3>
+<table>
+<thead><tr><th>Error Code</th><th>HTTP</th><th>Meaning</th><th>Client action</th></tr></thead>
+<tbody>
+<tr><td><code>VALIDATION_FAILED</code></td><td>422</td><td>Pydantic reject</td><td>Sửa input theo field_errors</td></tr>
+<tr><td><code>MODEL_NOT_FOUND</code></td><td>404</td><td>model_id không tồn tại</td><td>Check available_models list</td></tr>
+<tr><td><code>INVALID_FEATURES</code></td><td>422</td><td>Dimension/NaN/range fail</td><td>Sửa features array</td></tr>
+<tr><td><code>RATE_LIMIT_EXCEEDED</code></td><td>429</td><td>Vượt quota</td><td>Cho retry_after giây</td></tr>
+<tr><td><code>INFERENCE_ERROR</code></td><td>500</td><td>Model crash khi predict</td><td>Retry, nếu persist &rarr; báo ops</td></tr>
+<tr><td><code>SERVICE_UNAVAILABLE</code></td><td>503</td><td>Model đang reload/maintenance</td><td>Retry với exponential backoff</td></tr>
+</tbody>
+</table>
+
+<h3>Structured Logging Pattern</h3>
+<pre class="code"><code class="language-python"># Production logging: JSON lines, searchable by request_id
+logger.info(json.dumps({
+    "timestamp": "2026-12-20T10:30:00Z",
+    "level": "INFO",
+    "request_id": "req_abc123",
+    "event": "prediction_success",
+    "model_id": "housing-v1",
+    "client_ip": "192.168.1.100",
+    "latency_ms": 12.5,
+    "features_hash": "sha256:abc..."  # khong log raw features (PII)
+}))
+
+# Error logging: luon co error_code + field_errors
+logger.error(json.dumps({
+    "timestamp": "2026-12-20T10:30:05Z",
+    "level": "ERROR",
+    "request_id": "req_def456",
+    "event": "validation_failed",
+    "error_code": "INVALID_FEATURES",
+    "field_errors": [
+        {"field": "features.3", "type": "NAN_ERROR", "value": "null"}
+    ],
+    "client_ip": "10.0.0.5"
+}))</code></pre>
+
+<h3>Testing Strategy</h3>
+<div class="cards">
+<div class="card">
+<h4>Unit Tests</h4>
+<p>Test từng validator đọc lập: <code>check_feature_range([1.0]*13)</code> pass, <code>check_feature_range([1.0]*12)</code> raise. Dùng <code>pytest.raises(ValueError)</code>.</p>
+</div>
+<div class="card">
+<h4>Integration Tests</h4>
+<p>Dùng <code>TestClient</code> của FastAPI: gửi request invalid, assert <code>status_code == 422</code>, assert body có <code>field_errors</code>.</p>
+</div>
+<div class="card">
+<h4>Contract Tests</h4>
+<p>Verify error response format khớp RFC 7807: có <code>type</code>, <code>title</code>, <code>status</code>, <code>detail</code>. Dùng <code>jsonschema</code> validate.</p>
+</div>
+</div>
+
+<h3>Common Pitfalls</h3>
+<div class="defn">
+<strong>Pitfall 1: Trust client-side validation.</strong> JavaScript validation trên frontend có thể bypass bằng curl/Postman. <em>Luôn validate server-side.</em>
+<br><br>
+<strong>Pitfall 2: Log raw features.</strong> Features có thể chưa PII (income, age, address). Log <code>features_hash</code> thay vi raw values.
+<br><br>
+<strong>Pitfall 3: Same error for all failures.</strong> Trả "Invalid input" cho mỗi lỗi không biết sửa gì. Luôn include <code>field_errors</code> với chi tiết.
+<br><br>
+<strong>Pitfall 4: No rate limiting.</strong> Model inference tốn GPU/CPU. Không rate limit &rarr; attacker burn hết quota của bạn.
+</div>
+</section>
+
+<section id="s6">
+<h2>6. Kiểm tra hiểu biết</h2>
+
+<p>Hoàn thành checklist bên dưới &mdash; tiến độ lưu ngay trong trình duyệt. Rồi thử trả lời các câu hỏi bằng lời, không chỉ nhớ thuộc.</p>
+
+<h3>Mức độ thành thạo L0-L4</h3>
+<ul class="checklist">
+<li>[ ] <strong>L0 Unfamiliar</strong> &mdash; Chưa phân biệt được 4xx và 5xx; không biết Pydantic validator chạy ở đâu.</li>
+<li>[ ] <strong>L1 Recognition</strong> &mdash; Nhận diện được <code>@field_validator</code> vs <code>@model_validator</code>; đọc được RFC 7807 JSON.</li>
+<li>[ ] <strong>L2 Understanding</strong> &mdash; Giải thích được tại sao dimension mismatch crash model, tại sao rate limiting phải chạy trước validation.</li>
+<li>[ ] <strong>L3 Application</strong> &mdash; Tự viết được PredictRequest với validators, custom exceptions, và exception handler trả RFC 7807.</li>
+<li>[ ] <strong>L4 Transfer</strong> &mdash; Thiết kế được error taxonomy cho hệ thống ML đã có model, implement token bucket rate limiter, và setup structured logging với request_id tracing.</li>
+</ul>
+
+<h3>Câu hỏi Socratic</h3>
+
+<blockquote>
+<strong>Câu hỏi 1:</strong> Client gửi <code>{"features": [1.0, 2.0, null]}</code> với model yêu cầu 13 <code>float</code>. Pydantic sẽ trả HTTP code gì? Tại sao không phải 400?
+<br><br>
+<strong>Hướng dẫn:</strong> 422 Unprocessable Entity &mdash; vì request đúng syntax JSON (không phải 400 Bad Request), nhưng data sai (null không coerce sang float). FastAPI tự động trả 422 khi Pydantic raise <code>ValidationError</code>.
+</blockquote>
+
+<blockquote>
+<strong>Câu hỏi 2:</strong> Bạn có 2 endpoint: <code>/predict</code> và <code>/retrain</code>. Rate limit nào hợp lý cho từng endpoint? Tại sao không dùng chứng 1 limit?
+<br><br>
+<strong>Hướng dẫn:</strong> <code>/predict</code> có thể 100 req/phút (nhẹ, inference nhanh). <code>/retrain</code> chỉ 1-5 req/giờ (nặng, tốn GPU). Dùng chung limit sẽ cho phép attacker trigger retrain liên tục, burn hết GPU quota.
+</blockquote>
+
+<blockquote>
+<strong>Câu hỏi 3:</strong> Trong log production, bạn thấy <code>{"event": "prediction_success", "prediction": NaN}</code>. Model không crash nhưng kết quả NaN. Nguyên nhân có thể là gì?
+<br><br>
+<strong>Hướng dẫn:</strong> Có thể client gửi features chưa NaN mà validator không chặn (ví dụ: dùng <code>list[Any]</code> thay vi <code>list[float]</code> với <code>allow_inf_nan=False</code>). Hoặc model coef chưa NaN (train data có NaN). Validation đáng lẽ chặn ở 2 lớp: (1) input NaN, (2) model coef sanity check.
+</blockquote>
+
+<h3>Mini Project</h3>
+<p>Xây dựng <code>/api/v1/batch-predict</code> nhận <code>list[PredictRequest]</code> (tối đa 100 items). Yêu cầu:</p>
+<ol>
+<li>Validate từng item, trả <code>partial_success</code> với list <code>errors: [{index, field_errors}]</code>.</li>
+<li>Implement <code>Idempotency-Key</code> header &mdash; nếu client gửi lại cùng key, return cached result thay vi chạy inference.</li>
+<li>Thêm structured logging với <code>request_id</code> trace từ middleware xuống inference.</li>
+<li>Deploy local với <code>uvicorn</code> và test bằng <code>curl</code>.</li>
+</ol>
+<p><strong>Độ khó:</strong> 3/5 &middot; <strong>Thời giản dự kiến:</strong> 45-60 phút</p>
+
+<h3>Tự phân tích</h3>
+<ol>
+<li>Điều gì về validation (Pydantic validators, RFC 7807, rate limiting) bạn hiểu rõ nhất sau bài này &mdash; hoặc nếu một số liệu bạn làm bằng chứng.</li>
+<li>Trong dự án bạn đã làm, endpoint nào cần validation chặt nhất? Hiện tại nó đang validate thế nào, thiếu gì?</li>
+<li>Nếu bạn chỉ có 1 giờ để cải thiện error handling cho ML API, bạn sẽ làm việc gì đầu tiên, tại sao?</li>
+</ol>
+
+<div class="glossary">
+<h4>Bảng thuật ngữ</h4>
+<dl>
+<dt>Pydantic</dt>
+<dd>Library Python cho data validation và settings management using type annotations. Pydantic v2 viết bằng Rust, nhanh hơn v1 5-50x.</dd>
+<dt>@field_validator</dt>
+<dd>Decorator trong Pydantic v2 để validate một field riêng lẻ (range, pattern, custom logic).</dd>
+<dt>@model_validator</dt>
+<dd>Decorator để validate toàn bộ object &mdash; cross-field constraints (ví dụ: features length, date ordering).</dd>
+<dt>RFC 7807</dt>
+<dd>Standard cho HTTP error response JSON (application/problem+json) với type, title, status, detail, instance.</dd>
+<dt>Token Bucket</dt>
+<dd>Rate limiting algorithm: bucket capacity tokens, refill đều theo thời giản, request consume 1 token.</dd>
+<dt>422 Unprocessable Entity</dt>
+<dd>HTTP status khi request đúng syntax nhưng data sai (Pydantic validation fail).</dd>
+<dt>429 Too Many Requests</dt>
+<dd>HTTP status khi client vượt rate limit, kèm header Retry-After.</dd>
+<dt>Structured Logging</dt>
+<dd>Log format JSON với fields chuẩn (timestamp, level, request_id, error_code) để grep/jq và integrate monitoring.</dd>
+<dt>Silent Failure</dt>
+<dd>Lỗi mà system không báo &mdash; ví dụ numpy trả NaN thay vi raise exception, kết quả sai mà không ai biết.</dd>
+<dt>Defense in Depth</dt>
+<dd>Chiến lược bảo mật nhiều layer: rate limit &rarr; auth &rarr; validation &rarr; model guard, mỗi layer chặn một loại threat.</dd>
+</dl>
+</div>
+</section>
+
+<section id="s7">
+<h2>7. Mastery Checklist</h2>
+<ul class="checklist">
+<li>[ ] Tôi phân biết được <code>@field_validator</code> (single-field) và <code>@model_validator</code> (cross-field) trong Pydantic v2</li>
+<li>[ ] Tôi viết được custom exceptions kế thừa <code>HTTPException</code> với status_code phù hợp</li>
+<li>[ ] Tôi implement được exception handler trả về RFC 7807 Problem Details (type/title/status/detail/instance)</li>
+<li>[ ] Tôi giải thích được tại sao rate limiting phải chạy TRƯỚC validation (defense in depth)</li>
+<li>[ ] Tôi viết được token bucket rate limiter middleware cho FastAPI</li>
+<li>[ ] Tôi setup được structured logging với request_id, error_code, features_hash (không log raw PII)</li>
+<li>[ ] Tôi thiết kế được error taxonomy nhất quán cho ML API (6 error codes: VALIDATION_FAILED, MODEL_NOT_FOUND, INVALID_FEATURES, RATE_LIMIT_EXCEEDED, INFERENCE_ERROR, SERVICE_UNAVAILABLE)</li>
+</ul>
+
+<p><em>Prerequisites: 21_1 FastAPI basics &middot; Pydantic v2 fundamentals. Bài tiếp theo: 21_3 &mdash; Wrap sklearn Model thành /predict Endpoint.</em></p>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+
+</body>
+</html>

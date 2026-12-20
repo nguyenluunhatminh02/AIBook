@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bai 25.7 - Structured Outputs: JSON Schema &amp; Constrained Decoding</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+  <style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}code{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:0.9em}</style>
+</head>
+<body>
+  <header><h1>Bai 25.7 - Structured Outputs: JSON Schema &amp; Constrained Decoding</h1></header>
+
+  <section id="s1"><h2>1. Mục tiêu học tập</h2>
+    <p>Bài này dựng pipeline <strong>structured output</strong> (output có cấu trúc) cho LLM: viết <strong>JSON Schema</strong>, so sánh 3 cách ép output <em>đo được</em> (prompt-only · schema-in-prompt · constrained decoding), mô phỏng mask token theo grammar, và validate bằng <strong>Pydantic</strong>.</p>
+    <p><strong>Vấn đề thực tế:</strong> Bạn cho LLM một prompt "trích xuất đơn hàng thành JSON" và nhận về <code>{"order_id": "ORD-1234", ...}</code> — nhưng có hôm thiếu field <code>total</code>, có hôm <code>status</code> là <code>"processing"</code> không nằm trong enum, có hôm bị bọc trong <code>```json</code> kèm câu "Chắc chắn rồi!". Pipeline phía sau <code>json.loads</code> gãy, và job xử lý đơn hàng dừng nửa chừng.</p>
+    <p><strong>Vì sao cần kiến thức này:</strong> Không hệ thống production nào dùng LLM trực tiếp mà bỏ qua structured output: extraction, function calling của agent, RAG có citation, MCP tools — tất cả đều đòi JSON đúng schema. Hiểu JSON Schema + 3 phương pháp ép output + constrained decoding giúp bạn chọn đúng công cụ, đo được % hợp lệ và latency, thay vì "hy vọng model tuân lời".</p>
+    <p><strong>Sau bài này bạn sẽ:</strong> tự chọn phương pháp structured output cho use case, viết schema đúng (type/required/enum/nested), giải thích được vì sao constrained decoding "không bao giờ" sinh JSON vỡ cú pháp — và biết đâu là hạn chế (semantic errors vẫn có thể lọt).</p>
+    <blockquote>Mọi con số trong bài: script Python chạy thật (Pydantic 2.13.5 + jsonschema, seed 20251219). Mô phỏng sinh output là <strong>deterministic simulation</strong> — không gọi API LLM thật; latency Pydantic đo thật trên máy này. Run label: <strong>PRECOMPUTED FROM PYTHON</strong>.</blockquote>
+    <p><strong>Các mục tiêu cụ thể:</strong></p>
+    <ol>
+      <li>Hiểu vì sao LLM hay output JSON sai (sampling từng token, không có "object JSON" trong đầu).</li>
+      <li>Viết và đọc JSON Schema: type, required, enum, nested, additionalProperties:false.</li>
+      <li>So sánh 3 phương pháp: prompt-only (67.0%), schema-in-prompt (81.0%), constrained decoding (97.5%).</li>
+      <li>Hiểu cơ chế mask token theo grammar: 96.5% vocab bị loại mỗi bước.</li>
+      <li>Validate và repair bằng Pydantic v2 + jsonschema, đo latency (0.005 ms/lần).</li>
+      <li>Đo % hợp lệ, retry, latency — và biết chọn gì cho production.</li>
+    </ol>
+  </section>
+
+  <section id="s2"><h2>2. Lý thuyết: cấu trúc ép output</h2>
+    <p>Bắt đầu từ lỗi thực tế, rồi tới JSON Schema, 3 phương pháp, mask theo grammar, và validation/repair.</p>
+
+    <h3>2.1. Vì sao LLM hay output JSON sai</h3>
+    <p>Mô hình ngôn ngữ <strong>autoregressive</strong> (tự hồi quy): sinh output bằng cách lấy mẫu (sample) <strong>từng token một</strong> từ phân bố:</p>
+    <div class="math-block">$$p(x_t \mid x_{&lt;t}) = p(\text{token} \mid \text{token trước đó})$$</div>
+    <p>Nó không có "đối tượng JSON" trong đầu để in ra — chỉ có chuỗi token có xác suất cao tiếp theo. Hệ quả:</p>
+    <ul>
+      <li><strong>Không có ràng buộc cấu trúc:</strong> sau <code>{"total":</code> model có thể sinh <code>"100"</code> (string) thay vì <code>100</code> (number) — cả hai đều "trông giống JSON".</li>
+      <li><strong>Đường dẫn lỗi tích lũy:</strong> một token sai ở giữa (thiếu dấu phẩy, đóng ngoặc sai) làm <em>mọi</em> token sau đó lệch — lỗi <code>json_parse</code> của prompt-only trong bài lên tới <strong>31/200</strong> mẫu.</li>
+      <li><strong>Văn phong lấn sang:</strong> training data đầy markdown fences (<code>```json</code>) và câu dẫn ("Chắc chắn rồi!") — model học theo, dù bạn chỉ muốn object trần.</li>
+      <li><strong>Sampling có nhiệt (temperature):</strong> nhiệt &gt; 0 làm mẫu token thỉnh thoảng "đi chơi" khỏi mode chính — đúng hướng, sai giá trị (enum sai: <code>"processing"</code> thay vì <code>"pending"</code>).</li>
+    </ul>
+
+    <h3>2.2. JSON Schema: type, required, enum, nested</h3>
+    <p><strong>JSON Schema</strong> là ngôn ngữ khai báo (declarative) mô tả cấu trúc dữ liệu JSON — như "TypeScript của JSON". Bốn khóa chính trong bài:</p>
+    <pre class="code language-python"><code>order_schema.json · 6 field đơn hàng
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["order_id", "customer", "items",
+                "total", "status", "created_at"],
+  "properties": {
+    "order_id":  { "type": "string", "pattern": "^ORD-[0-9]{4}$" },
+    "customer": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "items": {                       // nested: array of object
+      "type": "array", "minItems": 1, "maxItems": 5,
+      "items": {
+        "type": "object",
+        "required": ["sku", "qty", "price"],
+        "properties": {
+          "sku":   { "type": "string" },
+          "qty":   { "type": "integer", "minimum": 1 },
+          "price": { "type": "number",  "minimum": 0 }
+        }
+      }
+    },
+    "total":      { "type": "number", "minimum": 0 },
+    "status":     { "enum": ["pending", "paid", "shipped", "cancelled"] },
+    "created_at": { "type": "string" }
+  }
+}</code></pre>
+    <p><strong>Đọc nhanh:</strong> <code>type</code> = kiểu dữ liệu; <code>required</code> = field bắt buộc (thiếu là lỗi); <code>enum</code> = tập giá trị cho phép (chỉ 4 trạng thái); <code>nested</code> = object/array lồng nhau (<code>items[]</code> có schema riêng cho mỗi phần tử); <code>additionalProperties: false</code> = cấm field lạ — đây là "chốt chặn" khiến model không "thêm hành" tùy tiện.</p>
+
+    <h3>2.3. Ba phương pháp đo trong lab + function calling (định tính)</h3>
+    <p><strong>A · Prompt-only:</strong> Chỉ nhắc trong prompt "trả JSON đúng format" — không dán schema đầy đủ, không can thiệp tầng token. <strong>Ưu:</strong> mọi model đều dùng được, linh hoạt. <strong>Nhược:</strong> không ép được gì — kết quả 67.0% hợp lệ (mô phỏng 200 mẫu), retry TB 1.48.</p>
+    <p><strong>B · Schema-in-prompt:</strong> Dán toàn bộ JSON Schema (kèm 1–2 ví dụ đúng format) vào prompt. Vẫn sampling tự do từng token — schema chỉ "nói" chứ không "chặn". <strong>Ưu:</strong> không cần API đặc biệt. <strong>Nhược:</strong> 81.0% hợp lệ, retry TB 1.24 — cải thiện nhưng vẫn ~19% lỗi.</p>
+    <p><strong>C · Constrained decoding:</strong> Ở mỗi bước decode, build mask từ grammar/schema: token nào không thể tiếp tục chuỗi hợp lệ → logit = −∞. <strong>Ưu:</strong> 97.5% hợp lệ, JSON parse 100%. <strong>Nhược:</strong> cần runtime hỗ trợ (outlines, llama.cpp grammars, vLLM xgrammar…), mask tính tốn O(vocab), và <em>semantic</em> lỗi (enum sai logic) vẫn có thể lọt nếu grammar không bao hết.</p>
+    <p><strong>Thảo luận định tính — không đo trong lab:</strong> <strong>Function / tool calling</strong> khai báo schema ở mức API (<code>tools[].function.parameters</code>), model trả <code>tool_calls</code> được parse sẵn — Ưu: API quen thuộc, một số provider có JSON/strict mode; Nhược: độ chặt phụ thuộc provider, không phải lúc nào cũng enforce. Bài 25.6 đi sâu dạng này; lab bài này chỉ đo 3 arm A/B/C ở trên.</p>
+
+    <h3>2.4. Constrained decoding: mask token theo grammar</h3>
+    <pre class="code language-python"><code># Trước: lấy mẫu từ phân bố đầy đủ vocab
+logits_t = model(prefix)                  # shape [vocab]
+
+# Sau: mask token không hợp grammar/schema
+allowed_t = grammar.all_next_tokens(prefix) # tập token hợp lệ
+logits_t[~allowed_t] = -inf                # loại khỏi phân bố
+next = sample(softmax(logits_t))           # chỉ chọn trong allowed_t
+
+# Hệ quả (mô phỏng vocab=50000, 140 bước của bài):
+#   bước mở ngoặc: 99.7% token bị mask
+#   phần thân giá trị: 94.7% bị mask
+#   bước đóng ngoặc: 99.9% bị mask
+#   bình quân: 96.5% vocab bị loại mỗi bước</code></pre>
+    <div class="math-block">$$\ell_t[i] = \begin{cases} \text{logits}_t[i] & \text{if } i \in \text{allowed}_t \\ -\infty & \text{otherwise} \end{cases}$$</div>
+    <div class="math-block">$$\text{mask\%} = \frac{|\text{vocab}| - |\text{allowed}_t|}{|\text{vocab}|} \times 100\%$$</div>
+
+    <h3>2.5. Validation và repair: Pydantic, partial JSON</h3>
+    <p>Kể cả với constrained decoding, bạn vẫn <strong>luôn validate</strong> ở biên đầu ra (output boundary) — vì grammar chỉ đảm bảo <em>cú pháp</em>, không đảm bảo <em>ngữ nghĩa</em>:</p>
+    <ul>
+      <li><strong>json.loads</strong> — bước 1: parse được cú pháp JSON không? (prompt-only của bài: 31/200 lỗi ở bước này).</li>
+      <li><strong>jsonschema / Pydantic</strong> — bước 2: đúng schema không? Pydantic v2 (<code>model_validate</code>) cho object typed + message lỗi rõ ràng (<code>status</code> không thuộc Literal…); đo thật trong bài: <strong>0.005 ms</strong>/lần với object 6 field (1000 lần = 4.7 ms).</li>
+      <li><strong>Partial JSON parsing</strong> — khi output bị cắt giữa chừng (max_tokens), parser kiểu <code>json.JSONDecoder().raw_decode</code> hoặc thư viện partial-json có thể "cứu" phần đã có; repair tự động (thêm ngoặc đóng, điền default) là fallback cuối — luôn log lại để theo dõi tỉ lệ.</li>
+    </ul>
+
+    <h3>2.6. Trade-off: linh hoạt vs ràng buộc, latency</h3>
+    <p>Không có phương pháp "miễn phí":</p>
+    <ul>
+      <li><strong>Prompt-only</strong> — linh hoạt nhất (model tự diễn giải), nhưng % hợp lệ thấp nhất (67.0%) và retry làm <em>median latency</em> tăng theo cấp số nhân với độ phức tạp schema.</li>
+      <li><strong>Schema-in-prompt</strong> — dán schema + few-shot, không cần API đặc biệt: 81.0% hợp lệ (retry 1.24) — khá hơn hẳn nhưng vẫn ~19% lỗi.</li>
+      <li><strong>Function calling</strong> (định tính, không đo trong lab) — API quen thuộc, độ chặt phụ thuộc provider (strict mode không phải lúc nào cũng bật).</li>
+      <li><strong>Constrained decoding</strong> — % hợp lệ cao nhất (97.5% hợp lệ ngữ nghĩa, 100% parse được), retry ~1.02; đổi lại: mỗi bước mask tốn compute (O(vocab)), grammar phải viết đúng, và model <em>không được "lách"</em> sang định dạng sáng tạo hơn schema cho phép.</li>
+    </ul>
+  </section>
+
+  <section id="s3"><h2>3. Setup và code đi qua (Implementation)</h2>
+    <p>Số liệu của bài là <strong>PRECOMPUTED FROM PYTHON</strong>: 5 thí nghiệm đã chạy trước (Pydantic + jsonschema, seed 20251219) và kết quả được nhúng nguyên vẹn vào JSON <code>#lesson-data</code> của trang — gồm 200 mẫu × 3 phương pháp, mô phỏng mask token, retry, lỗi theo độ sâu schema và benchmark Pydantic. Cài dependency nếu bạn muốn tự validate JSON của riêng mình bằng Pydantic thật; các đoạn code dưới đây là pipeline đã sinh ra số liệu nhúng đó.</p>
+    <pre class="code language-python"><code>cd chapter25_7
+
+python3 -m venv .venv
+source .venv/bin/activate
+
+pip install -r requirements.txt   # pydantic, jsonschema — tự validate JSON
+
+# Số liệu 5 thí nghiệm đã chạy trước (PRECOMPUTED FROM PYTHON),
+# nhúng trong #lesson-data — verify hands-on bằng Tab 4 của trang.
+python -m http.server 8000        # rồi mở interactive_lesson_25_7.html</code></pre>
+    <p><strong>Các file trong bài:</strong></p>
+    <ul>
+      <li><code>interactive_lesson_25_7.html</code> — Trang tương tác — 3 tab lab + validator chạy client-side</li>
+      <li><code>order_schema.json</code> — JSON Schema 6 field "đơn hàng" — cùng schema mà Tab 4 validate</li>
+      <li><code>requirements.txt</code> — pydantic&gt;=2, jsonschema&gt;=4</li>
+      <li><code>lesson.yaml</code> — Metadata bài học: assets, runtime, run_label</li>
+      <li><code>README.md</code> — Mục tiêu, cách mở file, run_label, prerequisite</li>
+    </ul>
+    <p><strong>Nói bằng lời (chưa cần code):</strong> LLM sinh text từng token — không sinh "một object JSON" nguyên khối. Các cách ép output khác nhau ở <em>mức can thiệp</em>: prompt chỉ <em>nhắc</em> (prompt-only → schema-in-prompt dán schema đầy đủ), tool calling <em>định dạng lại ở khâu API</em> (định tính, không đo trong lab), constrained decoding <em>chặn tại từng bước sampling</em>. Code bên dưới dựng schema 6 field, sinh 200 output giả theo 3 mô hình lỗi khác nhau, và validate cả bằng <code>json.loads</code> lẫn Pydantic — đúng pipeline production.</p>
+
+    <h3>3.1. Bước 1 · Schema 6 field "đơn hàng"</h3>
+    <pre class="code language-python"><code>ORDER_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["order_id", "customer", "items",
+                "total", "status", "created_at"],
+    "properties": {
+        "order_id":  {"type": "string", "pattern": "^ORD-[0-9]{4}$"},
+        "customer": {"type": "string", "minLength": 1, "maxLength": 80},
+        "items": {  # nested: array of {sku, qty, price}
+            "type": "array", "minItems": 1, "maxItems": 5,
+            "items": {"type": "object",
+                      "required": ["sku", "qty", "price"],
+                      "properties": {
+                          "sku": {"type": "string"},
+                          "qty": {"type": "integer", "minimum": 1},
+                          "price": {"type": "number", "minimum": 0}}}},
+        "total":      {"type": "number", "minimum": 0},
+        "status":     {"enum": ["pending", "paid", "shipped", "cancelled"]},
+        "created_at": {"type": "string"},
+    },
+}</code></pre>
+    <p><strong>Pydantic model tương ứng</strong> (<code>Order</code>) khai báo <em>cùng</em> ràng buộc bằng Python type + <code>Field(pattern=..., ge=...)</code> + <code>Literal["pending","paid","shipped","cancelled"]</code> cho enum. Hai định nghĩa này phải <strong>khớp nhau</strong> — lệch là bug kinh điển: schema JSON nói "paid" nhưng model lại cho phép "done".</p>
+
+    <h3>3.2. Bước 2 · Mô phỏng 3 phương pháp sinh 200 output</h3>
+    <pre class="code language-python"><code># Mỗi phương pháp có mô hình lỗi riêng (deterministic, seed cố định)
+def corrupt_prompt_only(order, rng):
+    """prompt-only: hay bọc ```json, thiếu field, sai kiểu, enum bừa"""
+    r = rng.random()
+    if r &lt; 0.10:  # markdown fence + câu dẫn
+        return "Chắc chắn rồi!\\n```json\\n" + dumps(order) + "\\n```"
+    if r &lt; 0.18:  # thiếu required field
+        order.pop(rng.choice(["status", "created_at", "total"])); return dumps(order)
+    if r &lt; 0.24:  # total là string thay vì number
+        order["total"] = str(order["total"]); return dumps(order)
+    if r &lt; 0.28:  # enum sai ("processing", "DONE", ...)
+        order["status"] = rng.choice(["processing","DONE","hoàn thành"]); return dumps(order)
+    if r &lt; 0.31:  # output bị cắt giữa chừng (max_tokens)
+        s = dumps(order); return s[:int(len(s)*rng.uniform(0.5,0.9))]
+    return dumps(order)   # còn lại: JSON hợp lệ
+
+# schema-in-prompt: chỉ còn lỗi nhẹ (2% parse + 17% schema = 19% lỗi → 81.0% hợp lệ)
+# constrained: grammar chặn mọi lỗi cú pháp → chỉ 5 lỗi semantic (2.5% → 97.5% hợp lệ)</code></pre>
+
+    <h3>3.3. Bước 3 · Validate: json.loads + jsonschema + Pydantic</h3>
+    <pre class="code language-python"><code>from pydantic import BaseModel, Field, ValidationError
+from typing import List, Literal
+from jsonschema import Draft202012Validator
+import json, re
+
+class Order(BaseModel):
+    order_id: str = Field(pattern=r"^ORD-[0-9]{4}$")
+    customer: str = Field(min_length=1, max_length=80)
+    items: List[Item] = Field(min_length=1, max_length=5)
+    total: float = Field(ge=0)
+    status: Literal["pending", "paid", "shipped", "cancelled"]
+    created_at: str
+
+def validate_text(text):
+    t = text.strip()
+    m = re.match(r"^```(?:json)?\\s*(.*?)\\s*```$", t, re.S)  # gỡ fence
+    if m: t = m.group(1)
+    try:
+        obj = json.loads(t)                  # bước 1: cú pháp
+    except Exception:
+        return False, False, "json_parse"
+    Draft202012Validator(ORDER_SCHEMA).validate(obj)   # bước 2a: schema
+    try:
+        Order.model_validate(obj)            # bước 2b: Pydantic typed
+        return True, True, "ok"
+    except ValidationError as e:
+        return True, False, "semantic"</code></pre>
+
+    <h3>3.4. Bước 4 · Mô phỏng mask token theo grammar</h3>
+    <pre class="code language-python"><code>VOCAB = 50000          # kích thước vocab mô phỏng
+STEPS = 140            # số token trung bình cho 1 đơn hàng JSON
+
+def legal_tokens_at(step, total):
+    """Tập token hợp lệ theo vị trí trong chuỗi JSON"""
+    frac = step / total
+    if frac &lt; 0.15:  # mở ngoặc, key đầu → rất ít token hợp lệ
+        return rng.randint(20, 300)
+    elif frac &lt; 0.55: # key/giá trị chuỗi, số
+        return rng.randint(150, 4000)
+    elif frac &lt; 0.80: # giá trị sâu hơn (items[], nested)
+        return rng.randint(300, 6000)
+    else:              # đóng ngoặc → gần như mọi token bị mask
+        return rng.randint(5, 60)
+
+masked_per_step = [VOCAB - legal_tokens_at(i, STEPS) for i in range(STEPS)]
+# Kết quả: bình quân 48.234 / 50.000 token bị loại mỗi bước (96.5%)</code></pre>
+
+    <h3>3.5. Bước 5 · Benchmark Pydantic (object 6 field × 1000)</h3>
+    <pre class="code language-python"><code>order_sample = make_valid_order(random.Random(5))
+
+for _ in range(100):            # warmup — JIT/cache ổn định
+    Order.model_validate(order_sample)
+
+t0 = time.perf_counter()
+for _ in range(1000):
+    Order.model_validate(order_sample)
+pyd_ms = (time.perf_counter() - t0) * 1000
+
+# Đo trên máy này (Python 3, Pydantic 2.13.5):
+#   Pydantic   : 4.7 ms / 1000 lần = 0.005 ms/lần
+#   json.loads : 0.0046 ms/lần
+#   jsonschema : 0.113 ms/lần (chậm hơn Pydantic ~20×)</code></pre>
+    <p><strong>Đọc output:</strong> validate bằng Pydantic gần như miễn phí so với network call tới LLM (vài trăm ms). Đừng vì "sợ tốn" mà bỏ qua bước validate — chi phí thật nằm ở <em>retry</em>, không nằm ở validator.</p>
+  </section>
+
+  <section id="s4"><h2>4. Kết quả thí nghiệm (Experiment)</h2>
+    <p>Tất cả số liệu dưới đây chạy thật bằng script Python, seed 20251219, nhúng nguyên vẹn vào <code>#lesson-data</code>. 4 tab lab trên trang tương tác đọc cùng nguồn dữ liệu này.</p>
+
+    <h3>4.1. Tab 1 · So sánh 3 phương pháp (200 mẫu mỗi arm)</h3>
+    <p>200 output mẫu cho mỗi phương pháp (mô phỏng deterministic seed 42/20251219). "Hợp lệ" = json.loads OK <em>và</em> jsonschema OK <em>và</em> Pydantic OK.</p>
+    <table>
+      <thead><tr><th>Phương pháp</th><th>JSON ok</th><th>Hợp lệ</th><th>Lỗi parse</th><th>Lỗi schema</th><th>Retry TB</th></tr></thead>
+      <tbody>
+        <tr><td>A · prompt-only</td><td>169 / 200 (84.5%)</td><td>134 / 200 (67.0%)</td><td>31</td><td>35</td><td>1.48</td></tr>
+        <tr><td>B · schema-in-prompt</td><td>196 / 200 (98.0%)</td><td>162 / 200 (81.0%)</td><td>4</td><td>34</td><td>1.24</td></tr>
+        <tr><td>C · constrained decoding</td><td>200 / 200 (100%)</td><td>195 / 200 (97.5%)</td><td>0</td><td>5</td><td>1.02</td></tr>
+      </tbody>
+    </table>
+    <p><strong>Retry mô phỏng</strong> bằng phân bố geometric với p = tỉ lệ hợp lệ đo được (5000 lần thử, seed 99). Lý thuyết 1/p — số retry kỳ vọng nếu mỗi lần thử độc lập.</p>
+
+    <h3>4.2. Tab 2 · Mask token theo grammar (vocab 50 000, 140 bước)</h3>
+    <p>Mô phỏng constrained decoding với vocab = 50 000 token, 140 bước sinh 1 đơn hàng JSON. Mỗi bước, tập token hợp lệ phụ thuộc vị trí trong chuỗi — theo dõi % token bị mask theo từng giai đoạn.</p>
+    <table>
+      <thead><tr><th>Giai đoạn</th><th>Bước</th><th>TB token bị mask</th><th>TB % bị loại</th></tr></thead>
+      <tbody>
+        <tr><td>Mở ngoặc / key đầu</td><td>1–21</td><td>49 859</td><td>99.7%</td></tr>
+        <tr><td>Thân giá trị</td><td>22–112</td><td>47 326</td><td>94.7%</td></tr>
+        <tr><td>Đóng ngoặc</td><td>113–140</td><td>49 967</td><td>99.9%</td></tr>
+        <tr><td><strong>Tổng thể</strong></td><td>1–140</td><td><strong>48 234</strong></td><td><strong>96.5%</strong></td></tr>
+      </tbody>
+    </table>
+    <p>Mask = đưa logit của token không hợp lệ về −∞ trước khi softmax — sampling không thể chọn chúng. Đây là <em>mô phỏng</em> số token hợp lệ theo vị trí; engine thật (outlines, xgrammar) tính tập allowed bằng automaton trên grammar.</p>
+    <div class="math-block">$$E[\text{retry}] = \frac{1}{p}$$</div>
+    <p>Ví dụ: p = 0.67 → E[retry] ≈ 1.49 (đo được 1.48); p = 0.975 → E[retry] ≈ 1.03 (đo được 1.02).</p>
+
+    <h3>4.3. Tab 3 · Lỗi theo độ sâu schema (300 mẫu/depth, seed 1234)</h3>
+    <p>Schema càng sâu (nested array/object lồng nhau) thì tỉ lệ output lỗi càng tăng — mỗi cấp lồng thêm nhiều trường phải đúng đồng thời.</p>
+    <table>
+      <thead><tr><th>Độ sâu</th><th>Mô tả</th><th>OK / 300</th><th>Tỉ lệ lỗi</th></tr></thead>
+      <tbody>
+        <tr><td>Depth 1</td><td>Phẳng — 6 field scalar: order_id, customer, n_items, total, status, created_at</td><td>279 / 300</td><td>7.0%</td></tr>
+        <tr><td>Depth 2</td><td>+ nested array items[] (sku/qty/price — như schema chính của bài)</td><td>273 / 300</td><td>9.0%</td></tr>
+        <tr><td>Depth 3</td><td>+ nested object meta + bin: mỗi item có meta {warehouse, fragile, bin{aisle, shelf}}</td><td>243 / 300</td><td>19.0%</td></tr>
+      </tbody>
+    </table>
+    <p>Lỗi tăng không tuyến tính: mỗi cấp nested nhân thêm số field phải khớp đồng thời. Đây là lý do production thường "phẳng hóa" (flatten) schema khi có thể.</p>
+
+    <h3>4.4. Tab 4 · Validator JSON trực tiếp (client-side)</h3>
+    <p>Trang tương tác có validator chạy ngay trong trình duyệt: paste JSON bất kỳ, trang tự check schema 6 field của bài — đúng pipeline <code>json.loads → schema → Pydantic-style check</code> đang chạy trong Python ở Bước 3, nhưng bản này viết bằng vanilla JS nên chạy ngay không cần backend. Ba nút mẫu: Mẫu hợp lệ, Mẫu lỗi parse, Mẫu lỗi schema.</p>
+    <p><strong>Dữ liệu mẫu của Tab 4:</strong></p>
+    <pre class="code language-python"><code># Mẫu hợp lệ (good):
+{"order_id": "ORD-1234", "customer": "Nguyen Van A",
+ "items": [{"sku": "SKU-101", "qty": 2, "price": 49.5}],
+ "total": 99.0, "status": "pending", "created_at": "2026-03-15T10:30:00Z"}
+
+# Mẫu lỗi parse (badParse) — thiếu ngoặc đóng:
+{"order_id": "ORD-1234", "customer": "A",
+ "items": [{"sku": "X", "qty": 1, "price": 10}],
+ "total": 10.0, "status": "pending", "created_at": "2026-01-01T00:00:00Z"
+
+# Mẫu lỗi schema (badSchema) — nhiều lỗi cùng lúc:
+{"order_id": "X-1", "customer": "", "items": [],
+ "total": -5, "status": "processing", "created_at": "2026-01-01"}
+# → order_id không khớp ^ORD-[0-9]{4}$, customer rỗng (minLength 1),
+#   items rỗng (minItems 1), total âm (minimum 0),
+#   status "processing" không thuộc enum 4 trạng thái</code></pre>
+    <p>Kết quả validator hiển thị bảng kiểm tra chi tiết từng dòng: JSON parse, Là object, required từng field, order_id pattern, customer length, items count, total ≥ 0, status enum, created_at type — mỗi dòng OK hoặc lỗi cụ thể.</p>
+
+    <h3>4.5. Chi tiết trace mask token (Tab 2)</h3>
+    <p>Dưới đây là trace đầy đủ 37 điểm dữ liệu của Tab 2 — mỗi điểm ghi bước decode, số token hợp lệ, số token bị mask, và % bị loại. Điểm đầu (bước 1) có 117 token hợp lệ (99.8% bị mask); điểm cuối (bước 140) có 59 token hợp lệ (99.9% bị mask). Giai đoạn thân giá trị (bước 22–112) có nhiều token hợp lệ nhất — đỉnh tại bước 101 với 5 281 token allowed (89.4% bị mask).</p>
+    <table>
+      <thead><tr><th>Bước</th><th>Token hợp lệ</th><th>Token bị mask</th><th>% bị loại</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>117</td><td>49 883</td><td>99.8%</td></tr>
+        <tr><td>5</td><td>202</td><td>49 798</td><td>99.6%</td></tr>
+        <tr><td>9</td><td>58</td><td>49 942</td><td>99.9%</td></tr>
+        <tr><td>13</td><td>289</td><td>49 711</td><td>99.4%</td></tr>
+        <tr><td>17</td><td>241</td><td>49 759</td><td>99.5%</td></tr>
+        <tr><td>21</td><td>85</td><td>49 915</td><td>99.8%</td></tr>
+        <tr><td>25</td><td>3 782</td><td>46 218</td><td>92.4%</td></tr>
+        <tr><td>29</td><td>1 841</td><td>48 159</td><td>96.3%</td></tr>
+        <tr><td>33</td><td>3 216</td><td>46 784</td><td>93.6%</td></tr>
+        <tr><td>37</td><td>2 296</td><td>47 704</td><td>95.4%</td></tr>
+        <tr><td>41</td><td>2 484</td><td>47 516</td><td>95.0%</td></tr>
+        <tr><td>45</td><td>2 391</td><td>47 609</td><td>95.2%</td></tr>
+        <tr><td>49</td><td>1 498</td><td>48 502</td><td>97.0%</td></tr>
+        <tr><td>53</td><td>2 099</td><td>47 901</td><td>95.8%</td></tr>
+        <tr><td>57</td><td>3 254</td><td>46 746</td><td>93.5%</td></tr>
+        <tr><td>61</td><td>3 870</td><td>46 130</td><td>92.3%</td></tr>
+        <tr><td>65</td><td>3 228</td><td>46 772</td><td>93.5%</td></tr>
+        <tr><td>69</td><td>1 354</td><td>48 646</td><td>97.3%</td></tr>
+        <tr><td>73</td><td>1 653</td><td>48 347</td><td>96.7%</td></tr>
+        <tr><td>77</td><td>680</td><td>49 320</td><td>98.6%</td></tr>
+        <tr><td>81</td><td>3 367</td><td>46 633</td><td>93.3%</td></tr>
+        <tr><td>85</td><td>5 887</td><td>44 113</td><td>88.2%</td></tr>
+        <tr><td>89</td><td>965</td><td>49 035</td><td>98.1%</td></tr>
+        <tr><td>93</td><td>1 758</td><td>48 242</td><td>96.5%</td></tr>
+        <tr><td>97</td><td>3 709</td><td>46 291</td><td>92.6%</td></tr>
+        <tr><td>101</td><td>5 281</td><td>44 719</td><td>89.4%</td></tr>
+        <tr><td>105</td><td>2 443</td><td>47 557</td><td>95.1%</td></tr>
+        <tr><td>109</td><td>3 338</td><td>46 662</td><td>93.3%</td></tr>
+        <tr><td>113</td><td>29</td><td>49 971</td><td>99.9%</td></tr>
+        <tr><td>117</td><td>11</td><td>49 989</td><td>100.0%</td></tr>
+        <tr><td>121</td><td>58</td><td>49 942</td><td>99.9%</td></tr>
+        <tr><td>125</td><td>47</td><td>49 953</td><td>99.9%</td></tr>
+        <tr><td>129</td><td>36</td><td>49 964</td><td>99.9%</td></tr>
+        <tr><td>133</td><td>14</td><td>49 986</td><td>100.0%</td></tr>
+        <tr><td>137</td><td>29</td><td>49 971</td><td>99.9%</td></tr>
+        <tr><td>140</td><td>59</td><td>49 941</td><td>99.9%</td></tr>
+      </tbody>
+    </table>
+
+    <h3>4.6. Phân bố retry (histogram, seed 99, 5000 lượt)</h3>
+    <p>Retry mô phỏng bằng phân bố geometric. Phân bố cụ thể cho từng phương pháp:</p>
+    <table>
+      <thead><tr><th>Số retry</th><th>prompt-only</th><th>schema-in-prompt</th><th>constrained</th></tr></thead>
+      <tbody>
+        <tr><td>1 (hợp lệ ngay)</td><td>3 379</td><td>4 052</td><td>4 879</td></tr>
+        <tr><td>2</td><td>1 095</td><td>761</td><td>120</td></tr>
+        <tr><td>3</td><td>353</td><td>139</td><td>1</td></tr>
+        <tr><td>4</td><td>122</td><td>38</td><td>—</td></tr>
+        <tr><td>5</td><td>32</td><td>10</td><td>—</td></tr>
+        <tr><td>6</td><td>13</td><td>—</td><td>—</td></tr>
+        <tr><td>7</td><td>5</td><td>—</td><td>—</td></tr>
+        <tr><td>8</td><td>1</td><td>—</td><td>—</td></tr>
+        <tr><td><strong>TB / lý thuyết</strong></td><td><strong>1.48 / 1.49</strong></td><td><strong>1.24 / 1.23</strong></td><td><strong>1.02 / 1.03</strong></td></tr>
+      </tbody>
+    </table>
+
+    <h3>4.7. Bảng tổng hợp — 5 số liệu của bài</h3>
+    <table>
+      <thead><tr><th>#</th><th>Số liệu</th><th>Kết quả (chạy thật)</th><th>Ghi chú</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>% JSON hợp lệ / 200 mẫu</td><td>prompt-only <strong>67.0%</strong> · schema-in-prompt <strong>81.0%</strong> · constrained <strong>97.5%</strong></td><td>mô phỏng seed 42 + validate thật</td></tr>
+        <tr><td>2</td><td>Token bị loại TB / bước (constrained)</td><td><strong>48 234</strong> / 50 000 = <strong>96.5%</strong></td><td>140 bước, seed 7</td></tr>
+        <tr><td>3</td><td>Retry TB để có 1 output hợp lệ</td><td>prompt-only <strong>1.48</strong> · schema <strong>1.24</strong> · constrained <strong>1.02</strong></td><td>geometric, seed 99, 5000 lượt</td></tr>
+        <tr><td>4</td><td>% lỗi theo độ sâu (1/2/3)</td><td><strong>7.0%</strong> → <strong>9.0%</strong> → <strong>19.0%</strong></td><td>300 mẫu/depth, seed 1234</td></tr>
+        <tr><td>5</td><td>Thời gian validate Pydantic</td><td><strong>0.005 ms</strong>/lần · 1000 lần = <strong>4.7 ms</strong></td><td>Pydantic 2.13.5, object 6 field, máy này</td></tr>
+      </tbody>
+    </table>
+    <blockquote><strong>Run label:</strong> PRECOMPUTED FROM PYTHON. Mọi con số đều đến từ script Python đã chạy trước trong môi trường này (Pydantic 2.13.5 + jsonschema, seed 20251219) và được nhúng nguyên vẹn vào <code>#lesson-data</code>. Phần "sinh output LLM" là mô phỏng deterministic với seed cố định — <strong>không gọi API LLM thật</strong>; tỉ lệ lỗi mô phỏng phản ánh mô hình lỗi đã mô tả ở Bước 2, không phải benchmark của model cụ thể nào.</blockquote>
+  </section>
+
+  <section id="s5"><h2>5. Dùng structured output trong dự án thật (Engineering)</h2>
+    <p>Structured output không phải "thêm một prompt cho đẹp" — nó là contract (hợp đồng) giữa LLM và code phía sau. Dưới đây là khi nào dùng phương pháp nào, giới hạn, và pipeline production chuẩn.</p>
+
+    <h3>5.1. Khi nào dùng gì</h3>
+    <ul>
+      <li><strong>Prompt-only:</strong> prototype nhanh, output không quan trọng (brainstorm, text tự do có kèm JSON lẻ).</li>
+      <li><strong>Tool calling:</strong> agent cần gọi API, schema vừa phải, provider có strict mode.</li>
+      <li><strong>Constrained decoding:</strong> output phải luôn parse được — extraction hàng loạt, pipeline financial/medical, nơi mỗi retry là tiền thật.</li>
+    </ul>
+
+    <h3>5.2. Giới hạn</h3>
+    <ul>
+      <li>Constrained decoding <strong>chặn cú pháp, không chặn ngữ nghĩa</strong>: <code>status: "cancelled"</code> hợp enum nhưng sai business logic với đơn đã ship.</li>
+      <li>Grammar phức tạp làm mask tính tốn hơn.</li>
+      <li>Schema quá chặt (pattern lạ) có thể khiến model "đứng im" vì không còn token hợp lệ — cần fallback.</li>
+      <li>Prompt-only: retry làm tail latency tăng gấp 1.48×.</li>
+    </ul>
+
+    <h3>5.3. Pipeline production</h3>
+    <p>Generate (kèm schema/tool) → <strong>validate</strong> (json.loads + jsonschema/Pydantic) → <strong>repair</strong> (gỡ fence, điền default, retry với error message) → <strong>log</strong> tỉ lệ lỗi theo version schema. Đặt alert khi % lỗi vượt ngưỡng (ví dụ &gt; 2%). Validator tốn 0.005 ms — không bao giờ được bỏ qua vì "chậm".</p>
+
+    <h3>5.4. Prompt engineering cho JSON</h3>
+    <p>Dán schema đầy đủ + <em>1–2 ví dụ</em> (few-shot) đúng format; nói rõ "không giải thích, chỉ trả object JSON trần"; bật <strong>JSON mode / response_format</strong> nếu provider hỗ trợ; đặt temperature thấp (0–0.2) cho extraction. Đây là cách "schema-in-prompt" trong bài — cải thiện 67.0% → 81.0% hợp lệ, nhưng vẫn dưới constrained decoding (97.5%).</p>
+
+    <h3>5.5. Repair strategy</h3>
+    <p>Thứ tự repair tăng dần chi phí: (1) gỡ <code>```json</code> fences; (2) partial JSON parser cho output bị cắt; (3) retry 1 lần với message lỗi cụ thể ("thiếu field total, status phải thuộc enum…"); (4) fallback về giá trị default + đánh dấu <code>needs_review</code>. Đo tỉ lệ rơi vào từng bước — nếu repair (3) hay chạy, schema của bạn đang "đòi hỏi" quá mức so với model.</p>
+
+    <h3>5.6. Liên hệ MCP (Model Context Protocol)</h3>
+    <p>MCP — giao thức chuẩn để LLM gọi tools/resources — dùng chính <strong>JSON Schema</strong> để mô tả <code>inputSchema</code> của mỗi tool. Khi bạn khai báo tool trong MCP server, bạn đang viết đúng loại schema trong bài này: <code>type</code>, <code>required</code>, <code>enum</code>, <code>nested properties</code>. Client (Claude, IDE…) sẽ validate arguments theo schema <em>trước khi</em> gửi — constrained decoding / validation ở tầng protocol, cùng triết lý với bài học. Tham khảo specification của MCP để xem ví dụ schema tool đầy đủ.</p>
+  </section>
+
+  <section id="s6"><h2>6. Kiểm tra hiểu biết (Assessment)</h2>
+    <p>Trả lời 9 câu Socratic bên dưới bằng lời, không chỉ nhớ thuật ngữ. Mỗi câu có tier (Why / What / How / What if / Trade-offs / Failure / Verification / Connection / Application).</p>
+
+    <h3>6.1. Câu hỏi Socratic</h3>
+
+    <p><strong>[Why] Vì sao LLM "hay" output JSON sai, ngay cả khi bạn đã dán schema vào prompt?</strong></p>
+    <p>Vì LLM sinh <strong>từng token một</strong> bằng sampling từ phân bố <code>p(token | prefix)</code> — không có khái niệm "object JSON hoàn chỉnh" để in ra. Schema trong prompt chỉ là <strong>text</strong>, model có thể hiểu nhưng không <em>buộc</em> được sampling. Một token sai ở giữa (thiếu phẩy, sai kiểu) làm lệch mọi token sau → <code>json_parse</code> lỗi. Training data đầy markdown fences và câu dẫn ("Chắc chắn rồi!") nên model hay "kèm hành". Nhiệt độ &gt; 0 làm token thỉnh thoảng đi khỏi mode chính (enum sai: <code>"processing"</code>). Bằng chứng trong bài: prompt-only chỉ <strong>67.0%</strong> hợp lệ, 31/200 lỗi parse + 35/200 lỗi schema.</p>
+
+    <p><strong>[What] JSON Schema dùng những khóa nào để ràng buộc output, và mỗi khóa chặn loại lỗi nào?</strong></p>
+    <p><strong>type</strong> — chặn sai kiểu (string thay number: <code>total: "99"</code>); <strong>required</strong> — chặn thiếu field (<code>status</code> bị bỏ); <strong>enum</strong> — chặn giá trị ngoài tập cho phép (<code>"processing"</code> không thuộc 4 trạng thái); <strong>nested properties/array items</strong> — áp cùng luật cho phần tử lồng (<code>items[]</code> mỗi phần tử phải có sku/qty/price); <strong>pattern/minLength/maxLength/minimum</strong> — chặn format chi tiết (<code>^ORD-[0-9]{4}$</code>); <strong>additionalProperties:false</strong> — chặn field lạ không khai báo. Mỗi khóa tương ứng một lớp lỗi Pydantic báo ra trong Tab 4.</p>
+
+    <p><strong>[How] Constrained decoding "mask" token như thế nào ở mỗi bước, và vì sao JSON vỡ cú pháp gần như biến mất?</strong></p>
+    <p>Ở bước <code>t</code>, có prefix đã sinh, engine grammar (automaton) tính tập <code>allowed_t</code> = các token có thể tiếp tục chuỗi hợp lệ. Mọi token ngoài tập này được đặt <code>logit = −∞</code> trước softmax → xác suất sampling = 0, sampling <em>không thể</em> chọn chúng. Hệ quả: chuỗi sinh ra luôn thuộc ngôn ngữ của grammar (JSON đúng cú pháp theo schema). Trong mô phỏng 140 bước của bài: bình quân <strong>48 234 / 50 000</strong> token bị loại mỗi bước (96.5%) — bước đóng ngoặc mask 99.9%, bước mở 99.7%, thân giá trị 94.7%. JSON parse được 100% (200/200).</p>
+
+    <p><strong>[What if] Nếu grammar chặn đúng cú pháp nhưng model vẫn sinh <code>status: "cancelled"</code> cho đơn đã ship — constrained decoding có cứu được không?</strong></p>
+    <p><strong>Không.</strong> Constrained decoding chỉ đảm bảo <em>cú pháp</em> (thuộc ngôn ngữ grammar), không đảm bảo <em>ngữ nghĩa</em> (giá trị đúng business logic). <code>"cancelled"</code> thuộc enum nên grammar cho qua; nhưng với đơn đã ship thì sai logic. Đây là lý do bài luôn tách 2 lớp validate: json.loads/schema (cú pháp + structure) và Pydantic typed + logic check (ngữ nghĩa). Mô phỏng constrained trong bài vẫn có 5/200 lỗi "semantic" (1.5%) — đúng hiện tượng này. Cách xử lý: validation tầng application (đối chiếu trạng thái đơn trong DB) + có thể phạt model bằng retry với error message.</p>
+
+    <p><strong>[Trade-offs] So sánh % hợp lệ, retry, và chi phí compute: 67.0% (1.48 retry) vs 81.0% (1.24) vs 97.5% (1.02) — nên chọn gì cho extraction 10 000 đơn hàng/đêm?</strong></p>
+    <p>Prompt-only: rẻ compute mask (không mask), nhưng ~33% mẫu phải retry → với 10k mẫu, kỳ vọng <strong>~4 800 lần gọi thừa</strong>, tail latency cao, khó dự báo. Schema-in-prompt: cải thiện nhưng vẫn ~19% lỗi. Constrained: compute mỗi bước tốn hơn (mask O(vocab) — 96.5% bị loại nghĩa là gần như toàn vocab bị xử lý), nhưng retry ~1.02 → gần đúng 10k gọi. Với batch lớn, chi phí retry + parse-failure + monitoring vượt chi phí mask; <strong>chọn constrained</strong> nếu runtime hỗ trợ (xgrammar/outlines). Nếu chỉ prototype vài chục mẫu/ngày, prompt-only + few-shot đủ — đừng over-engineer.</p>
+
+    <p><strong>[Failure] Điều gì xảy ra nếu schema quá chặt khiến ở một bước <em>không còn token nào</em> hợp lệ? Làm sao phát hiện và xử lý?</strong></p>
+    <p>Engine sẽ gặp <strong>dead end</strong>: tập allowed rỗng → không sampling được, có thể crash, loop, hoặc trả lỗi. Nguyên nhân thường gặp: <code>pattern</code> quá cụ thể model không "biết" sinh theo (ví dụ mã GUID format lạ), <code>minLength</code> mâu thuẫn với <code>maxLength</code>, enum rỗng, hoặc grammar implement sai. Phát hiện: log số bước có allowed=0, đặt timeout. Xử lý: nới lỏng pattern (validate bằng code thay vì grammar), chuyển constraint từ grammar sang <em>post-validation</em>, hoặc fallback sang retry không constrained. Đây là lý do "constrained decoding có giới hạn" — ràng buộc mạnh đi kèm rủi ro deadlock.</p>
+
+    <p><strong>[Verification] Bạn khẳng định "97.5% hợp lệ" — làm sao verify con số này không phải hallucination của script?</strong></p>
+    <p>Trong bài: (1) mọi số liệu nằm trong JSON nhúng <code>#lesson-data</code> (run_label <strong>PRECOMPUTED FROM PYTHON</strong>, seed 42/7/99/1234) — cùng nguồn mà mọi tab và bảng tổng hợp đều đọc, nên tab và bảng không thể lệch nhau; (2) validate bằng <strong>2 thư viện độc lập</strong> (jsonschema Draft202012Validator + Pydantic model_validate) — cùng object phải qua cả hai; (3) benchmark Pydantic đo bằng <code>time.perf_counter()</code> với warmup, không phải số bịa; (4) mỗi con số có ghi seed và n (200/300/1000). Bạn tự verify: paste JSON lỗi vào Tab 4 và so sánh thông báo lỗi với Pydantic thật (<code>pip install -r requirements.txt</code> rồi tự chạy model_validate), hoặc tự tính lại % hợp lệ trực tiếp từ <code>#lesson-data</code> (134/200 = 67.0%, 162/200 = 81.0%, 195/200 = 97.5%). Nếu bảng và <code>#lesson-data</code> lệch nhau → trang bị sửa ngoài luồng.</p>
+
+    <p><strong>[Connection] Structured output liên quan thế nào đến các bài trước (tool use, agents) và MCP?</strong></p>
+    <p><strong>Liên kết ngược:</strong> Bài 25.6 (tool registry, budgets, retries) — tool calling cần structured output để parse response. Bài 25.5 (FastMCP) và 25.4 (MCP Protocol) dùng JSON Schema cho <code>inputSchema</code> của tool. Trước nữa, chapter 16 (NLP/RNNs/Attention) đặt nền: prompt engineering, few-shot format — schema-in-prompt là sự nâng cấp direct.</p>
+    <p><strong>Liên kết tiếp:</strong> MCP (Model Context Protocol) dùng JSON Schema cho <code>inputSchema</code> của tool — mỗi MCP server bạn viết đều cần skill bài này. Layer strict/constrained sống ở hạ tầng: provider API có strict/JSON mode (OpenAI structured outputs, Anthropic tool use), runtime inference có constrained decoding (vLLM + xgrammar, outlines, llama.cpp) — agent framework chỉ gọi các layer đó chứ không tự sinh ra chúng. Chapter 26 (Tracing &amp; Observability) sẽ dùng % hợp lệ này làm metric để monitor retrieval/extraction pipelines trong production.</p>
+
+    <p><strong>[Application] Bạn đang build pipeline trích xuất hóa đơn PDF → JSON cho kế toán. Thiết kế: chọn phương pháp nào, viết schema ra sao, và đặt ngưỡng alert nào?</strong></p>
+    <p><strong>Thiết kế:</strong> (1) <strong>Schema</strong> — invoice: seller/buyer (nested party), line_items[] (sku, qty, unit_price, tax_rate enum), totals (subtotal/tax/grand, number ≥ 0), currency (enum VND/USD…), invoice_no (pattern). (2) <strong>Phương pháp</strong> — constrained decoding nếu provider hỗ trợ (batch lớn, mỗi lỗi = tiền sai); nếu không, tool calling strict + few-shot 2–3 hóa đơn mẫu. (3) <strong>Validate</strong> — Pydantic model + business rule (subtotal+tax ≈ grand ± 0.01). (4) <strong>Repair</strong> — retry 1 lần với message lỗi cụ thể, rồi route vào hàng chờ review người. (5) <strong>Alert</strong> — % lỗi &gt; 2% trong 1 giờ, hoặc retry TB &gt; 1.3 → báo đội. (6) <strong>Log</strong> — mỗi lỗi kèm schema version để trace regression khi đổi schema.</p>
+
+    <h3>6.2. Tóm tắt</h3>
+    <ul>
+      <li><strong>LLM sinh token, không sinh object</strong> — JSON sai là bản chất sampling tự do; schema trong prompt chỉ "nhắc", không "chặn".</li>
+      <li><strong>JSON Schema = contract</strong> — type/required/enum/nested/additionalProperties chặn từng lớp lỗi; phải khớp với Pydantic model.</li>
+      <li><strong>3 phương pháp, 3 đánh đổi</strong> — prompt-only 67.0% (1.48 retry) · schema-in-prompt 81.0% (1.24) · constrained 97.5% (1.02, JSON parse 100%).</li>
+      <li><strong>Constrained decoding mask 96.5% vocab/bước</strong> — chặn cú pháp triệt để, nhưng ngữ nghĩa ("cancelled" cho đơn ship) vẫn cần validate + business rule.</li>
+      <li><strong>Validate gần như miễn phí</strong> — Pydantic 0.005 ms/lần; chi phí thật nằm ở retry. Luôn validate, log % lỗi, alert khi vượt ngưỡng.</li>
+    </ul>
+
+    <h3>6.3. Bảng thuật ngữ (Glossary)</h3>
+    <table>
+      <thead><tr><th>Thuật ngữ</th><th>Định nghĩa</th></tr></thead>
+      <tbody>
+        <tr><td>structured output</td><td>Ép LLM trả JSON/đối tượng đúng schema — contract giữa model và code phía sau.</td></tr>
+        <tr><td>JSON Schema</td><td>Ngôn ngữ khai báo cấu trúc JSON: type, required, enum, nested properties, pattern.</td></tr>
+        <tr><td>constrained decoding</td><td>Mỗi bước mask (logit=−∞) token không hợp grammar/schema — sampling chỉ chọn token allowed.</td></tr>
+        <tr><td>grammar mask</td><td>Tập token hợp lệ theo prefix; compute O(vocab) mỗi bước, 96.5% bị loại trong mô phỏng bài.</td></tr>
+        <tr><td>tool / function calling</td><td>Khai báo schema ở API, model trả tool_calls parse sẵn — cân bằng giữa prompt và constrained.</td></tr>
+        <tr><td>Pydantic</td><td>Library Python validate data bằng type + Field — model_validate trả lỗi chi tiết, 0.005 ms/object 6 field.</td></tr>
+        <tr><td>partial JSON parsing</td><td>Parser cứu output bị cắt giữa chừng (thiếu ngoặc đóng) — fallback trước khi retry.</td></tr>
+        <tr><td>retry rate</td><td>Số lần gọi trung bình để có 1 output hợp lệ — geometric với p = % hợp lệ, kỳ vọng 1/p.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6.4. Mini project</h3>
+    <blockquote><strong>Mini project:</strong> Xây "invoice extractor" — viết JSON Schema cho hóa đơn (seller, buyer, line_items[], totals, currency, invoice_no), sinh 100 output mô phỏng theo 3 phương pháp (dùng lại corruption models của bài), validate bằng Pydantic, đo % hợp lệ + retry. Sau đó bật constrained-style check (viết validator "chặn" từng field theo thứ tự) và so sánh % lỗi trước/sau. Deliverable: bảng số liệu 3 phương pháp + 1 đoạn phân tích trade-off choose constrained hay không cho use case của bạn.</blockquote>
+  </section>
+
+  <section id="s7"><h2>7. Mastery Checklist</h2>
+    <p>Đánh dấu mức độ thành thạo hiện tại của bạn — từ L0 (chưa biết) đến L4 (chuyển đổi được vào project thật).</p>
+    <ul>
+      <li><strong>L0 Unfamiliar</strong> — Chưa phân biệt được JSON Schema với JSON object; không biết constrained decoding là gì.</li>
+      <li><strong>L1 Recognition</strong> — Nhận diện được required/enum/nested trong schema mẫu và gọi tên 3 phương pháp structured output.</li>
+      <li><strong>L2 Understanding</strong> — Giải thích được mask token (−∞ logit), % hợp lệ 67/81/97.5, retry 1.48/1.24/1.02, và vì sao lỗi ngữ nghĩa vẫn lọt.</li>
+      <li><strong>L3 Application</strong> — Tự viết schema invoice 6+ field theo mẫu order_schema.json, validate bằng Pydantic thật, đọc lỗi và repair.</li>
+      <li><strong>L4 Transfer</strong> — Thiết kế pipeline production: chọn phương pháp theo % lỗi/latency, đặt alert, viết grammar MCP tool schema, phân tích trade-off mask compute vs retry.</li>
+    </ul>
+    <p><strong>Checklist hoàn thành bài:</strong></p>
+    <ol>
+      <li>Đọc schema 6 field và tự giải thích role của <code>required</code>, <code>enum</code>, <code>additionalProperties:false</code></li>
+      <li>Ở Tab 1, chọn lần lượt 3 arm và khớp % hợp lệ 67.0 / 81.0 / 97.5 với Bảng tổng hợp số liệu</li>
+      <li>Ở Tab 2, kéo thanh trượt qua 140 bước và giải thích vì sao % mask đổi theo giai đoạn</li>
+      <li>Ở Tab 4, paste JSON lỗi và đọc từng dòng lỗi Pydantic-style mà validator trả về</li>
+      <li>Giải thích được retry 1.48 vs 1.02 nghĩa là gì cho latency production</li>
+      <li>Tự viết 1 schema depth 3 và dự đoán % lỗi trước khi chạy Tab 3</li>
+    </ol>
+    <blockquote>Chapter 25 · Lesson 25.7 — Structured Outputs · seed 20251219 · Pydantic 2.13.5 + jsonschema · PRECOMPUTED FROM PYTHON</blockquote>
+  </section>
+
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bài 21.6 - Testing ML API với pytest: Mock, Coverage &amp; Fixture Scope</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+  <style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}code{background:#eef1f6;padding:2px 5px;border-radius:4px;font-family:ui-monospace,Menlo,monospace;font-size:0.9em}pre code{background:none;padding:0;font-size:0.86em}.math-block{margin:14px 0;text-align:center}.note{border-left:4px solid #ff7f0e;padding:8px 16px;background:#fff7ee;margin:14px 0}.easybox{border:1px solid #dfe4ec;border-left:4px solid #2f6fed;background:#f8faff;padding:14px 18px;border-radius:8px;margin:16px 0}.intro{color:#5d6675}</style>
+</head>
+<body>
+  <header><h1>Bài 21.6 - Testing ML API với pytest: Mock, Coverage &amp; Fixture Scope</h1></header>
+  <p class="intro">Chapter 21 — Deployment &amp; MLOps. Viết test suite cho FastAPI ML service bằng pytest + TestClient: unit test, mock model heavy, đo line coverage bằng tracer stdlib, và chọn fixture scope đúng để 50 test chạy dưới 5 giây. Run label: <strong>PRECOMPUTED FROM PYTHON</strong> — mọi số liệu trong bài đến từ verified_numbers.json (measure_all.py, measure_scope.py, measure_coverage.py).</p>
+
+  <section id="s1"><h2>1. Mục tiêu học tập</h2>
+    <p>Sau khi hoàn thành bài này, bạn có thể:</p>
+    <ol>
+      <li>Viết unit test cho FastAPI ML service bằng <code>pytest</code> + <code>TestClient</code>: valid input, invalid input (422), nhánh lỗi model (503) — không cần server thật, không mở port.</li>
+      <li>Dùng <code>MagicMock</code> + <code>patch.object</code> để tách test khỏi model heavy (fit RandomForest 300 cây): <code>return_value</code>, <code>side_effect</code>, <code>call_args</code>.</li>
+      <li>Viết contract test: mock và model thật phải thỏa cùng assertion — mock không được "nói dối".</li>
+      <li>Hiểu 4 fixture scope (<code>function</code>, <code>class</code>, <code>module</code>, <code>session</code>) và chọn đúng cho model / client / store.</li>
+      <li>Đo line coverage bằng stdlib tracer khi không có <code>pytest-cov</code>, và biết bẫy threading (main-thread-only ra 77,3% thay vì 98,9%).</li>
+      <li>Giải thích được gotcha cache: naive 1,78x vs rebuild 20,46x.</li>
+      <li>Giữ suite nhanh: session-scope model, tách benchmark speed, ngân sách 50 test &lt; 5s (median).</li>
+      <li>Nối suite với CI pipeline bài 21.7 bằng <code>--cov-fail-under=80</code>.</li>
+    </ol>
+
+    <h3>Điều kiện tiên quyết</h3>
+    <ul>
+      <li>21_5: docker-compose + healthcheck + smoke test</li>
+      <li>21_3: wrap sklearn model thành FastAPI service (<code>ml_api.py</code>)</li>
+      <li>pytest basics (<code>assert</code>, fixtures)</li>
+    </ul>
+
+    <h3>Bản đồ kiến thức</h3>
+    <blockquote>
+      21.3 wrap model thành API → 21.4/21.5 deploy bằng Docker + smoke test → <strong>21.6 pytest suite (bài này)</strong> → 21.7 CI pipeline.<br>
+      Smoke test 21.5 = "nó còn sống không?" (runtime, sau deploy)<br>
+      pytest 21.6 = "nó làm đúng không?" (pre-deploy, mỗi commit)<br>
+      CI 21.7 = "ai cũng phải trả lời 2 câu trên trước khi merge"
+    </blockquote>
+
+    <div class="easybox">
+      <strong>Chip nhận diện bài:</strong> pytest + TestClient · Mock &amp; MagicMock · Line coverage (stdlib tracer) · Fixture scope: function vs session · Run label: PRECOMPUTED FROM PYTHON
+    </div>
+  </section>
+
+  <section id="s2"><h2>2. Vấn đề thực tế</h2>
+    <p><strong>Vấn đề thực tế:</strong> Bạn đã wrap model Iris thành FastAPI service (bài 21.3) và deploy bằng Docker (21.4, 21.5). Nhưng mỗi lần sửa một dòng trong <code>ml_api.py</code>, không ai dám merge: không có test tự động, kiểm tra thủ công bằng curl từng endpoint, và không ai biết endpoint nào chưa từng được gọi thử.</p>
+    <p><strong>Vì sao cần kiến thức này:</strong> <code>pytest</code> + <code>TestClient</code> cho phép test API mà không cần server thật; <code>mock</code> tách test khỏi model heavy (fit 300 cây rừng); <code>coverage</code> chỉ ra dòng code chưa ai chạm tới; <code>fixture scope</code> quyết định suite chạy 1,68 giây hay 11 giây. Đây chính là gate mà pipeline CI (bài 21.7) sẽ gọi trên mỗi <code>git push</code>.</p>
+    <p><strong>Trước đây giải quyết thế nào:</strong> Test thủ công: khởi động server bằng <code>uvicorn</code>, bắn <code>curl</code> từng endpoint, nhìn mắt output JSON. Mỗi developer một kiểu, không ai tái lập được, không có regression protection — bug cũ có thể quay lại mà không ai hay.</p>
+    <p><strong>Hạn chế cách cũ:</strong> Cách thủ công không đo được 3 thứ:</p>
+    <ol>
+      <li><em>Độ phủ</em> — code nào chưa được test (endpoint <code>/model/info</code> từng không có test nào gọi);</li>
+      <li><em>Tốc độ</em> — nếu fixture fit lại model cho mỗi test thì 20 test tốn 7,62 giây chỉ cho setup;</li>
+      <li><em>Độ tin cậy</em> — mock và model thật có cho cùng kết quả không.</li>
+    </ol>
+    <p>Bài này đo cả ba bằng số liệu chạy thật.</p>
+  </section>
+
+  <section id="s3"><h2>3. Lý thuyết — Pytest, Mock, Coverage, Fixture Scope</h2>
+    <p class="intro">Hiểu bốn khái niệm cột trụ của test suite cho ML API: TestClient, mock, line coverage, và fixture scope.</p>
+
+    <h3>3.1. Pytest + TestClient — test API không cần server</h3>
+    <p><em>FastAPI TestClient sends requests directly to the ASGI app in-process — no port, no network, no uvicorn.</em></p>
+    <p><code>TestClient</code> (từ <code>fastapi.testclient</code>, dựa trên Starlette) gọi thẳng vào ứng dụng ASGI trong cùng process Python: không mở port, không qua network, không cần <code>uvicorn</code>. Mỗi request đi qua đúng pipeline thật — routing, Pydantic validation, endpoint function, response model — nên test gần như 100% trung thực với hành vi production, nhưng nhanh hơn nhiều vì bỏ qua HTTP server.</p>
+    <pre class="code"><code class="language-python">client = TestClient(ml_api.app)
+r = client.post("/predict", json={"features": [5.1, 3.5, 1.4, 0.2]})
+assert r.status_code == 200
+assert r.json()["label"] == "setosa"</code></pre>
+
+    <h3>3.2. Ba tầng test trong suite này</h3>
+    <p><em>Unit tests validate pure functions; integration tests exercise the full request lifecycle; contract tests guarantee mock and real model agree.</em></p>
+    <table>
+      <thead><tr><th>Tầng</th><th>File</th><th>Số test</th><th>Test gì</th><th>Mock?</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Unit</strong></td><td><code>test_predict.py</code></td><td>27</td><td>Valid input, invalid input (422), nhánh lỗi model (503), parametrize</td><td>Có (nhóm lỗi)</td></tr>
+        <tr><td><strong>Mock / unit</strong></td><td><code>test_mock.py</code></td><td>8</td><td>Mock <code>predict_proba</code>, determinism, speed benchmark, contract</td><td>Yes — toàn bộ</td></tr>
+        <tr><td><strong>Integration</strong></td><td><code>test_integration.py</code></td><td>15</td><td>Full lifecycle, cache behavior, file I/O, in-memory store</td><td>Không (trừ 2 test ghi rõ)</td></tr>
+      </tbody>
+    </table>
+    <div class="math-block">$$27 + 8 + 15 = 50\ \text{test}$$</div>
+    <p>Tổng: 27 + 8 + 15 = <strong>50 test</strong> — đúng bằng số pytest báo trong mỗi lần chạy.</p>
+
+    <div class="easybox">
+      <strong>Hiểu nhanh — nếu đây là lần đầu bạn đọc:</strong>
+      <pre><code class="code">Test suite = bài kiểm tra cuối kỳ của môn "API"
+Mock = diễn tập với mô hình thay thế cho model nặng
+Coverage = đánh dấu câu nào trong sách giáo khoa đã được ôn
+Fixture scope = "làm 1 bài mẫu rồi photo" vs "làm lại từ đầu mỗi câu"</code></pre>
+      <p><strong>Test thủ công</strong> giống bạn tự đọc lại code rồi tự chấm: nhanh lúc đầu nhưng quên kiểm tra câu 12 mỗi lần đổi sách.</p>
+      <p><strong>Mock</strong> giống diễn tập: không cần mang cả con voi thật (fit RandomForest 300 cây) vào phòng thi — chỉ cần mô hình trả lời đúng hình dạng.</p>
+      <p><strong>Coverage</strong> giống bảng checkmark: 88 dòng code = 88 câu; bài 21.6 đánh dấu được 87 câu (98,9%), câu còn lại là câu hỏi phụ không ai hỏi (dead code).</p>
+      <p><strong>Fixture scope</strong>: mỗi test fit lại model = làm lại bài mẫu 20 lần (7,62 giây); fit một lần cho cả phiên = photo 20 lần (0,37 giây).</p>
+    </div>
+
+    <h3>3.3. Mock — tách test khỏi model heavy</h3>
+    <p><em>MagicMock replaces a dependency with a double that records calls and returns canned values — tests stay fast and deterministic.</em></p>
+    <p><code>MagicMock</code> thay object thật bằng "bản sao ghi âm": bạn dán trước kết quả muốn thấy (<code>return_value</code>), ép nó ném lỗi (<code>side_effect</code>), và đọc lại nó đã được gọi thế nào (<code>call_args</code>, <code>call_count</code>). Trong bài này, mock được gắn vào cache model bằng <code>patch.object(ml_api, "_MODEL_CACHE", ...)</code> — không đụng vào file, không fit model, không tốn RAM.</p>
+    <table>
+      <thead><tr><th>Kỹ thuật</th><th>Câu hỏi test trả lời</th><th>Ví dụ trong bài</th></tr></thead>
+      <tbody>
+        <tr><td><code>return_value</code></td><td>"Nếu model trả X thì API trả gì?"</td><td><code>predict_proba</code> → <code>[[0.1, 0.8, 0.1]]</code></td></tr>
+        <tr><td><code>side_effect</code></td><td>"Nếu model ném lỗi thì API xử lý ra sao?"</td><td><code>ValueError</code> → HTTP 422</td></tr>
+        <tr><td><code>call_args</code></td><td>"API có gọi model đúng format không?"</td><td>shape <code>(1, 4)</code> — 1 sample, 4 features</td></tr>
+        <tr><td><code>wraps=...</code></td><td>"Đếm lời gọi mà vẫn chạy logic thật"</td><td><code>predict_proba</code> được gọi đúng 1 lần/request</td></tr>
+      </tbody>
+    </table>
+    <div class="note"><strong>Bẫy:</strong> mock quá mức sẽ test "code bạn muốn có" chứ không phải code đang chạy. Ngược lại, không mock gì sẽ khiến mỗi test phải chờ fit model. Bài này giữ cân bằng: mock cho unit test, model thật cho integration/contract test.</div>
+
+    <h3>3.4. Fixture &amp; scope — linh hồn của tốc độ suite</h3>
+    <p><em>A fixture is setup code pytest runs for tests that request it; scope decides how many times it re-runs.</em></p>
+    <p><strong>Fixture</strong> là đoạn setup mà test "mượn" bằng cách ghi tên tham số. <strong>Scope</strong> quyết định đối tượng được tái sử dụng bao nhiêu lần:</p>
+    <table>
+      <thead><tr><th>Scope</th><th>Tái sử dụng</th><th>Trong bài này</th></tr></thead>
+      <tbody>
+        <tr><td><code>function</code> (mặc định)</td><td>Mới cho mỗi test</td><td><code>client</code>, <code>valid_payload</code>, <code>store</code> — state sạch, rẻ</td></tr>
+        <tr><td><code>class</code></td><td>Một lần cho mỗi class test</td><td>Không dùng</td></tr>
+        <tr><td><code>module</code></td><td>Một lần cho mỗi file test</td><td>Không dùng</td></tr>
+        <tr><td><code>session</code></td><td>Một lần cho toàn bộ phiên pytest</td><td><code>model</code> — fit RandomForest MỘT lần</td></tr>
+      </tbody>
+    </table>
+    <pre class="code"><code class="language-python">@pytest.fixture(scope="session")
+def model():
+    """Session scope: fit model MỘT lần cho cả phiên pytest."""
+    return ml_api.get_model()</code></pre>
+    <div class="note"><strong>Gotcha được đo trong bài:</strong> <code>get_model()</code> có cache ở module level. Nếu fixture session chỉ gọi <code>get_model()</code> mà không <code>clear_cache()</code>, thì fixture function-scope cũng hưởng cache sẵn — hai scope chỉ khác <strong>1,78x</strong>. Phải <code>clear_cache()</code> trước mỗi lần setup mới thấy được "lãnh đạo" thật sự của session scope: <strong>20,46x</strong>.</div>
+
+    <h3>3.5. Line coverage — đo phần code chưa được test</h3>
+    <p><em>Coverage = executed lines / total executable lines. High coverage is necessary but not sufficient for test quality.</em></p>
+    <p><strong>Line coverage</strong> = số dòng statement thực thi được khi chạy test / tổng số dòng statement có thể thực thi. Mục tiêu của bài: <strong>&gt; 80%</strong>. Nhưng coverage cao không đồng nghĩa test tốt — 100% dòng chạy vẫn có thể cho kết quả sai nếu assertion sai. Coverage trả lời đúng một câu: <em>"dòng nào chưa từng được chạy?"</em>.</p>
+    <div class="math-block">$$\text{Line coverage} = \frac{\text{dòng đã execute}}{\text{tổng dòng thực thi được}} = \frac{87}{88} \approx 98{,}9\%$$</div>
+    <table>
+      <thead><tr><th>Khái niệm</th><th>Ý nghĩa</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Covered line</strong></td><td>Dòng được execute ít nhất 1 lần trong suite</td></tr>
+        <tr><td><strong>Missing line</strong></td><td>Dòng không bao giờ chạy — có thể là dead code hoặc test còn thiếu</td></tr>
+        <tr><td><strong>Dead code</strong></td><td>Hàm không ai gọi (ví dụ <code>find_untested_endpoint()</code> ở dòng 136)</td></tr>
+        <tr><td><strong>Branch coverage</strong></td><td>Mức sâu hơn: mỗi nhánh if/else đều đi qua (không đo trong bài này)</td></tr>
+      </tbody>
+    </table>
+    <div class="note"><strong>Ghi chú môi trường:</strong> <code>pytest-cov</code>/<code>coverage</code> không có offline. Bài tự đo bằng <code>sys.settrace</code> + <code>threading.settrace</code> (stdlib). Phát hiện quan trọng: FastAPI chạy endpoint trong <em>thread riêng</em> — chỉ trace main thread thì coverage ra 77,3% (thiếu hết endpoint), trace cả threading mới ra 98,9%.</div>
+  </section>
+
+  <section id="s4"><h2>4. Triển khai — Test Suite cho Iris API</h2>
+    <p class="intro">Cấu trúc file test, fixture trong conftest.py, ba nhóm unit test, mock pattern, và script đo coverage bằng stdlib.</p>
+
+    <h3>4.1. Cấu trúc thư mục test</h3>
+    <p><em>Code under test (ml_api.py) sits next to tests; conftest.py shares fixtures; measure scripts produce verified_numbers.json.</em></p>
+    <pre><code class="code">chapter21_6/
+├── ml_api.py            # code under test (FastAPI + RandomForest)
+├── conftest.py          # fixtures: model (session), client, payloads
+├── test_predict.py      # 27 unit tests: valid / invalid / model error
+├── test_mock.py         # 8 tests: mock + speed benchmark + contract
+├── test_integration.py  # 15 tests: lifecycle, cache, file I/O, store
+├── measure_scope.py     # đo function vs session scope
+├── measure_coverage.py  # đo line coverage bằng stdlib tracer
+├── measure_all.py       # chạy tất cả, ghi verified_numbers.json
+└── verified_numbers.json</code></pre>
+
+    <h3>4.2. conftest.py — fixtures dùng chung</h3>
+    <p><em>Session-scope model fixture fits once; function-scope client gives each test a clean TestClient.</em></p>
+    <pre class="code"><code class="language-python"># conftest.py
+import time
+import pytest
+from fastapi.testclient import TestClient
+import ml_api
+
+
+@pytest.fixture(scope="session")
+def model():
+    """Session scope: fit model MỘT lần cho cả phiên pytest."""
+    return ml_api.get_model()
+
+
+@pytest.fixture()
+def client(model):
+    """Function scope: TestClient mới cho mỗi test (state sạch, rẻ)."""
+    with TestClient(ml_api.app) as c:
+        yield c
+
+
+@pytest.fixture()
+def valid_payload():
+    return {"features": [5.1, 3.5, 1.4, 0.2]}
+
+
+@pytest.fixture()
+def invalid_payload():
+    return {"features": [5.1, 3.5, 1.4]}</code></pre>
+    <p><em>Note the dependency: client depends on model. pytest resolves model first (session), then creates a fresh client per test (function).</em></p>
+    <p><strong>Chuỗi phụ thuộc:</strong> <code>client</code> phụ thuộc <code>model</code> → pytest dựng <code>model</code> trước (session: fit 1 lần), rồi dựng <code>client</code> mới cho mỗi test. Nhờ vậy 50 test dùng chung MỘT instance RandomForest nhưng mỗi test có TestClient sạch.</p>
+
+    <h3>4.3. test_predict.py — ba nhóm unit test</h3>
+    <p><em>Group 1: valid input happy path. Group 2: invalid input must yield 422. Group 3: model errors are mocked so one crash cannot sink the suite.</em></p>
+    <pre class="code"><code class="language-python"># -- Nhom 1: valid input --
+def test_predict_proba_sums_to_one(client, valid_payload):
+    body = client.post("/predict", json=valid_payload).json()
+    assert abs(sum(body["probabilities"]) - 1.0) &lt; 1e-9
+
+def test_setosa_is_class_zero():
+    proba = ml_api.predict_proba([5.1, 3.5, 1.4, 0.2])
+    assert int(np.argmax(proba)) == 0
+
+# -- Nhom 2: invalid input --
+def test_too_few_features_is_422(client, invalid_payload):
+    r = client.post("/predict", json=invalid_payload)
+    assert r.status_code == 422
+
+def test_nan_features_rejected():
+    with pytest.raises(ValueError, match="finite"):
+        ml_api.predict_proba([np.nan, 1.0, 2.0, 3.0])
+
+# -- Nhom 3: model error (mocked) --
+def test_model_crash_returns_503(client, valid_payload):
+    # Khong mock thi khong ai muon test nay lam sap ca suite.
+    with patch.object(ml_api, "get_model",
+                      side_effect=RuntimeError("model file corrupt")):
+        r = client.post("/predict", json=valid_payload)
+    assert r.status_code in (500, 503)</code></pre>
+    <div class="note"><strong>Parametrize:</strong> 5 vector setosa được viết dưới dạng 1 test <code>@pytest.mark.parametrize</code> — pytest biến nó thành 5 test riêng biệt, mỗi cái có ID riêng trong report. Đó là cách viết DRY cho trường hợp test lặp cấu trúc.</div>
+
+    <h3>4.4. test_mock.py — mock, benchmark, contract</h3>
+    <p><em>Patch the model cache with a MagicMock; time 100 real predict_proba calls vs 100 mock calls; assert both paths satisfy the same contract.</em></p>
+    <pre class="code"><code class="language-python"># -- Mock model.predict --
+def test_mocked_predict_returns_fixed(client, valid_payload):
+    mock_model = MagicMock()
+    mock_model.predict_proba.return_value = [[0.1, 0.8, 0.1]]
+    with patch.object(ml_api, "_MODEL_CACHE",
+                      {"model": mock_model}):
+        body = client.post("/predict", json=valid_payload).json()
+    assert body["prediction"] == 1
+    assert body["probabilities"] == pytest.approx([0.1, 0.8, 0.1])
+
+def test_mock_force_error_path(client, valid_payload):
+    mock_model = MagicMock()
+    mock_model.predict_proba.side_effect = ValueError("expected 4 features")
+    with patch.object(ml_api, "_MODEL_CACHE", {"model": mock_model}):
+        r = client.post("/predict", json=valid_payload)
+    assert r.status_code == 422
+
+# -- Speed: mock vs real (100 calls x 3 runs) --
+def test_mock_vs_real_speed(capsys):
+    real = _time_real(N_CALLS)   # sklearn RandomForest that
+    mock = _time_mock(N_CALLS)   # MagicMock
+    speedup = real / mock
+    assert speedup &gt; 100, f"mock chi nhanh {speedup:.1f}x, can &gt;100x"
+
+# -- Contract: mock va model that cung shape ket qua --
+def test_mock_and_real_same_contract():
+    # ... mock tra 3 so, model that cung tra 3 so
+    assert len(out_mock) == len(out_real) == 3</code></pre>
+
+    <div class="easybox">
+      <strong>Giải thích các con số:</strong>
+      <pre><code class="code">3.72s  -- median thoi gian pytest bao cho 50 test (5 lan chay)
+98.9%  -- line coverage sau khi co du 3 file test (87/88 dong)
+20.46x -- session setup nhanh hon function setup (kich ban rebuild)
+1560x  -- mock nhanh hon model.predict that (median 3 lan do)</code></pre>
+      <p><strong>3.72s</strong>: trung vị của 5 số pytest tự báo (3,48 / 3,61 / 4,15 / 3,72 / 5,18) — không gồm thời gian import numpy/sklearn (wall time trung vị 7,347s). Target &lt;5s đạt trên median; run 5 chạm 5,18s và được báo trung thực.</p>
+      <p><strong>98.9%</strong>: 1 dòng duy nhất chưa cover = dòng 136 <code>find_untested_endpoint()</code> — dead code, không test nào gọi.</p>
+      <p><strong>20.46x</strong>: 20 test × fit lại mỗi test (7,622s) vs fit 1 lần (0,372s). Target ≥10x đạt.</p>
+      <p><strong>1560x</strong>: 100 lần gọi thật (2205,49ms) vs 100 lần MagicMock (1,41ms); nhanh nhất 1585x, chậm nhất 1166x — cả 3 lần đều vượt target 100x.</p>
+    </div>
+
+    <h3>4.5. measure_coverage.py — tracer stdlib</h3>
+    <p><em>No pytest-cov offline: hook sys.settrace and threading.settrace, count executed lines against dis-derived executable lines.</em></p>
+    <pre class="code"><code class="language-python"># measure_coverage.py (trich)
+_executed: set = set()
+
+def _tracer(frame, event, arg):
+    if event == "line":
+        if Path(frame.f_code.co_filename).name in TARGETS:
+            _executed.add(frame.f_lineno)
+    return _tracer
+
+def run_tests(test_names) -&gt; dict:
+    _executed.clear()
+    sys.settrace(_tracer)
+    threading.settrace(_tracer)  # bat endpoint chay trong thread phu
+    try:
+        pytest.main(["-q", "-p", "no:cacheprovider"] + list(test_names))
+    finally:
+        sys.settrace(None)
+        threading.settrace(None)
+    # ... dem _executed &amp; total (tinh bang dis.get_instructions)</code></pre>
+    <p><em>Executable lines are derived from the code object via dis, not by naive line scanning — blank lines and comments never count against coverage.</em></p>
+    <p><strong>Tổng dòng thực thi được</strong> (88) tính bằng <code>dis.get_instructions</code> trên code object — dòng trắng, comment, docstring không bị tính. Cách này chính xác hơn đếm dòng text, và chính là lý do con số 88 chứ không phải 137 (số dòng file).</p>
+
+    <h3>4.6. Chạy cả suite</h3>
+    <pre><code class="code"># 50 test, pytest tu bao thoi gian
+python3 -m pytest -q
+  -&gt; 50 passed in 3.20s
+
+# Tach benchmark speed ra (49 test con lai)
+python3 -m pytest -q -k "not test_mock_vs_real_speed"
+  -&gt; 49 passed, 1 deselected in 1.68s
+
+# Toan bo so lieu trong bai
+python3 measure_all.py
+  -&gt; ghi verified_numbers.json</code></pre>
+  </section>
+
+  <section id="s5"><h2>5. Thực nghiệm — Lab đo lường 4 chỉ số</h2>
+    <p class="intro">4 khối số liệu precomputed từ Python: thời gian suite, line coverage, fixture scope, và mock vs real. Mọi số đọc từ verified_numbers.json.</p>
+
+    <h3>5.1. Experiment 1: Thời gian 50 test — 5 lần chạy</h3>
+    <p><em>Five pytest-reported runs: median 3.72s vs target under 5s; wall time including Python startup is reported honestly alongside.</em></p>
+    <div class="math-block">$$\text{median}(3{,}48;\ 3{,}61;\ 4{,}15;\ 3{,}72;\ 5{,}18) = 3{,}72\ \text{s} &lt; 5\ \text{s}$$</div>
+    <table>
+      <thead><tr><th>Chỉ số</th><th>Giá trị</th><th>Ghi chú</th></tr></thead>
+      <tbody>
+        <tr><td>Median pytest-reported (5 runs)</td><td><strong>3.72s</strong></td><td>Target &lt; 5s — <strong>ĐẠT</strong></td></tr>
+        <tr><td>Mean pytest-reported</td><td>4.028s</td><td>Trung bình cộng 5 lần</td></tr>
+        <tr><td>Wall median</td><td>7.347s</td><td>Gồm import numpy/sklearn</td></tr>
+        <tr><td>5 lần chạy chi tiết</td><td>3,48 / 3,61 / 4,15 / 3,72 / 5,18</td><td>Run 5 <em>vượt</em> 5s — trung thực</td></tr>
+        <tr><td>49 test (bỏ benchmark speed)</td><td>1,68s</td><td>49 passed, 1 deselected</td></tr>
+      </tbody>
+    </table>
+    <div class="note"><strong>Trung thực:</strong> Run 5 <em>vượt</em> 5s — target đạt trên median (3,72s), không phải trên từng run. Wall time (7,347s trung vị) gồm import numpy/sklearn; pytest không tự tính phần này. Ở chế độ 49 test (bỏ benchmark), suite chỉ còn 1,68s.</div>
+
+    <h3>5.2. Experiment 2: Line coverage — trước và sau</h3>
+    <p><em>Before: mock-only tests reach 65/88 lines (73.9%). After: all three test files reach 87/88 (98.9%), missing only dead-code line 136.</em></p>
+    <div class="math-block">$$\text{Trước} = \frac{65}{88} = 73{,}9\% \quad &lt; 80\% \qquad \text{Sau} = \frac{87}{88} = 98{,}9\% \quad &gt; 80\%$$</div>
+    <table>
+      <thead><tr><th>Chế độ</th><th>Coverage</th><th>Đã cover / tổng</th><th>Chưa cover</th><th>Target &gt;80%</th></tr></thead>
+      <tbody>
+        <tr><td>Trước — chỉ <code>test_mock.py</code> (7 tests)</td><td><strong>73,9%</strong></td><td>65/88</td><td>23 dòng</td><td>DƯỚI 80%</td></tr>
+        <tr><td>Sau — 3 file test (50 tests, bỏ benchmark)</td><td><strong>98,9%</strong></td><td>87/88</td><td>1 dòng (136)</td><td>MET &gt;80%</td></tr>
+        <tr><td>Chỉ trace main thread</td><td>77,3%</td><td>—</td><td>Thiếu hết endpoint</td><td>—</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      <strong>Chế độ "Trước":</strong> chỉ mock test → các endpoint <code>/health</code>, <code>/predict</code>, <code>/predict/batch</code>, <code>/model/info</code> không được gọi thật nên 23 dòng chưa cover (73,9% — dưới target).<br>
+      <strong>Chế độ "Sau":</strong> đủ 3 file → 87/88 = 98,9%. Dòng duy nhất còn lại: <strong>136</strong> <code>find_untested_endpoint()</code> — dead code cố ý minh họa, coverage report chỉ ra đúng "untested code path" này.<br>
+      <strong>Công cụ:</strong> <code>sys.settrace</code> + <code>threading.settrace</code> (pytest-cov offline không có). Chỉ trace main thread → 77,3% (miss hết endpoint chạy trong worker thread của Starlette).
+    </div>
+
+    <h3>5.3. Experiment 3: Fixture scope — function vs session</h3>
+    <p><em>Two scenarios: naive (warm module cache) shows only 1.78x; rebuild (clear_cache each setup) shows the true 20.46x setup ratio.</em></p>
+    <div class="math-block">$$\text{Kịch bản rebuild:}\quad \frac{T_{\text{function}}}{T_{\text{session}}} = \frac{7{,}622\ \text{s}}{0{,}372\ \text{s}} \approx 20{,}46\times \quad (\text{target} \ge 10\times)$$</div>
+    <table>
+      <thead><tr><th>Kịch bản</th><th>Scope</th><th>Số setup</th><th>Tổng setup</th><th>TB mỗi setup</th><th>Wall 20 test</th></tr></thead>
+      <tbody>
+        <tr><td rowspan="2"><strong>Rebuild</strong> (<code>clear_cache()</code> mỗi test)</td><td>function</td><td>20</td><td>7,622s</td><td>381,11ms</td><td>11,336s</td></tr>
+        <tr><td>session</td><td>1</td><td>0,372s</td><td>372,49ms</td><td>4,190s</td></tr>
+        <tr><td rowspan="2"><strong>Naive</strong> (<code>get_model()</code> có cache sẵn)</td><td>function</td><td>20</td><td>0,677s</td><td>—</td><td>—</td></tr>
+        <tr><td>session</td><td>1</td><td>0,381s</td><td>—</td><td>—</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Tỉ lệ</th><th>Rebuild</th><th>Naive</th><th>Target</th></tr></thead>
+      <tbody>
+        <tr><td>Setup: function / session</td><td><strong>20,46x</strong></td><td>1,78x (gotcha)</td><td>≥10x — <strong>ĐẠT</strong> (rebuild)</td></tr>
+        <tr><td>Wall time</td><td>2,71x</td><td>—</td><td>Wall bão hòa vì phần còn lại không đổi</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      <strong>Kịch bản Naive (gotcha):</strong> fixture chỉ gọi <code>get_model()</code> — cache module giữ model cũ nên function scope cũng gần như free: 0,677s vs 0,381s → chỉ <strong>1,78x</strong>. Bài dùng scenario này để dạy: đo scope mà không kiểm soát cache thì kết quả đo sai.<br>
+      <strong>Kịch bản Rebuild:</strong> <code>clear_cache()</code> trước mỗi setup → function fit 20 lần (7,622s, TB 381,11ms/test), session fit 1 lần (0,372s) → <strong>20,46x</strong> trên setup, <strong>2,71x</strong> trên wall (wall bão hòa vì phần còn lại — chạy assertion, TestClient — không đổi). Target ≥10x <strong>đạt</strong>.
+    </div>
+
+    <h3>5.4. Experiment 4: Mock vs model thật — 100 calls</h3>
+    <p><em>Three timed runs of 100 predict_proba calls: real RandomForest vs MagicMock; speedups 1560x, 1585x, 1166x — all above the 100x target.</em></p>
+    <div class="math-block">$$\text{Speedup} = \frac{t_{\text{real}}}{t_{\text{mock}}};\quad \text{run 1: } \frac{2205{,}49}{1{,}41} = 1560\times \ (\text{median 3 runs})$$</div>
+    <table>
+      <thead><tr><th>Lần đo</th><th>100 calls — RandomForest thật</th><th>100 calls — MagicMock</th><th>Speedup</th><th>Target ≥100x</th></tr></thead>
+      <tbody>
+        <tr><td>Run 1</td><td>2205,49ms</td><td>1,41ms</td><td><strong>1560x</strong></td><td>MET</td></tr>
+        <tr><td>Run 2</td><td>2039,41ms</td><td>1,29ms</td><td><strong>1585x</strong></td><td>MET</td></tr>
+        <tr><td>Run 3</td><td>2845,94ms</td><td>2,44ms</td><td><strong>1166x</strong></td><td>MET</td></tr>
+        <tr><td>Median / Min</td><td>—</td><td>—</td><td>median <strong>1560x</strong>, min <strong>1166x</strong></td><td>MET ≥100x</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      <strong>Cùng kết quả test:</strong> cả đường real và mock đều pass cùng bộ assertion (contract tests chạy ở cả 2 chế độ) — mock đổi "môi trường thi hành", không đổi "bài toán kiểm tra".<br>
+      <strong>Cách đo:</strong> 100 lần <code>predict_proba</code> thật (sklearn) so với 100 lần <code>MagicMock.predict_proba</code>; overhead TestClient/Pydantic không đưa vào con số đối chiếu này. Kết quả 3 run: 1560x / 1585x / 1166x — median <strong>1560x</strong>, thấp nhất vẫn <strong>1166x</strong> ≫ target 100x.
+    </div>
+    <p class="intro">Run label: PRECOMPUTED FROM PYTHON — 5 runs measured by measure_all.py; coverage measured by measure_coverage.py; scope measured by measure_scope.py (20 tests per variant); test_mock_vs_real_speed measured 3 times by measure_all.py.</p>
+  </section>
+
+  <section id="s6"><h2>6. Kỹ thuật — Best Practices cho test suite ML</h2>
+    <p class="intro">Quyết định mock hay thật, chọn fixture scope, interpret coverage, giữ suite nhanh, và sẵn sàng cho CI (bài 21.7).</p>
+
+    <h3>6.1. Bao giờ mock, bao giờ dùng model thật</h3>
+    <p><em>Mock for speed and isolation; real model for contract and integration confidence.</em></p>
+    <table>
+      <thead><tr><th>Tình huống</th><th>Dùng</th><th>Lý do</th></tr></thead>
+      <tbody>
+        <tr><td>Unit test logic xử lý kết quả</td><td><strong>Mock</strong></td><td>Kết quả cố định, không phụ thuộc model</td></tr>
+        <tr><td>Test nhánh lỗi model</td><td><strong>Mock</strong> (<code>side_effect</code>)</td><td>Không ai muốn test này làm sập suite</td></tr>
+        <tr><td>Benchmark tốc độ</td><td><strong>Cả hai</strong></td><td>Đo chính xác tỉ lệ 1560x</td></tr>
+        <tr><td>Contract: shape/số lớp</td><td><strong>Cả hai</strong></td><td>Mock và thật phải thỏa cùng assertion</td></tr>
+        <tr><td>Đúng-kết-quả-cho-Iris (setosa?)</td><td><strong>Model thật</strong></td><td>Ground truth của dataset</td></tr>
+        <tr><td>Integration lifecycle, cache, file</td><td><strong>Model thật</strong></td><td>Phát hiện bug tích hợp mà mock che mất</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6.2. Chọn fixture scope — bảng quyết định</h3>
+    <p><em>Rule: expensive and immutable setup goes session; anything with per-test state stays function.</em></p>
+    <table>
+      <thead><tr><th>Đối tượng</th><th>Scope đề xuất</th><th>Trong bài này</th></tr></thead>
+      <tbody>
+        <tr><td>Fit model / load pretrained weights</td><td><code>session</code></td><td><code>model</code> — 381ms/setup, tránh lặp</td></tr>
+        <tr><td>TestClient, HTTP connection</td><td><code>function</code></td><td><code>client</code> — state sạch, rẻ</td></tr>
+        <tr><td>Database trong RAM / store</td><td><code>function</code></td><td><code>store</code> — mỗi test 1 store riêng</td></tr>
+        <tr><td>Payload dữ liệu bất biến</td><td><code>function</code> (hoặc constant)</td><td><code>valid_payload</code></td></tr>
+        <tr><td>File tạm / tmp_path</td><td><code>function</code></td><td>pytest tự cấp <code>tmp_path</code></td></tr>
+      </tbody>
+    </table>
+    <div class="note"><strong>Nguyên tắc:</strong> object session-scope phải <em>immutable</em> trong suốt phiên — nếu test nào đó mutate model chung, các test sau bị "dính state" khó debug. Fixture function-scope có <code>clear_cache()</code> là cách rebuild sạch mỗi khi cần isolation thật.</div>
+
+    <h3>6.3. Đọc coverage report — 3 cạm bẫy</h3>
+    <p><em>Coverage is a floor, not a ceiling; thread-aware tracing matters; dead code should be deleted, not chased.</em></p>
+    <table>
+      <thead><tr><th>Cạm bẫy</th><th>Triệu chứng</th><th>Trong bài này</th></tr></thead>
+      <tbody>
+        <tr><td>Coverage cao nhưng test yếu</td><td>100% dòng chạy, assertion sai/missing</td><td>Contract test + assertion chặt bù lại</td></tr>
+        <tr><td>Trace thiếu thread</td><td>Số coverage "đẹp bất thường" hoặc thấp oan</td><td>Main-thread only: 77,3% → cả threading: 98,9%</td></tr>
+        <tr><td>Dead code bị coi là "test thiếu"</td><td>Đốt giờ viết test cho code không ai gọi</td><td>Dòng 136 — đúng ra nên <em>xóa</em> hàm, không viết test</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6.4. Giữ suite nhanh — checklist</h3>
+    <p><em>A fast suite is a suite people actually run: keep it under the CI budget.</em></p>
+    <ul>
+      <li>Fit model tối đa 1 lần/phiên (fixture <code>scope="session"</code>)</li>
+      <li>Mock phần nặng trong unit test; giữ model thật cho integration</li>
+      <li>Tách benchmark tốc độ khỏi suite chính (<code>-k "not test_mock_vs_real_speed"</code>) — riêng nó đã nuốt ~2s</li>
+      <li>Không sleep/thời gian chờ thừa trong test</li>
+      <li>Dùng <code>tmp_path</code> của pytest thay vì file tạm toàn cục</li>
+      <li>Chạy <code>-q -p no:cacheprovider</code> khi đo để kết quả sạch, tái lập</li>
+      <li>Đặt ngân sách: 50 test &lt; 5s (median) — vượt ngưỡng là tín hiệu suite đang phình</li>
+    </ul>
+
+    <h3>6.5. Troubleshooting</h3>
+    <p><em>Common failures when writing API tests with fixtures and mocks.</em></p>
+    <table>
+      <thead><tr><th>Triệu chứng</th><th>Nguyên nhân</th><th>Fix</th></tr></thead>
+      <tbody>
+        <tr><td>Test "xanh" nhưng API thật lỗi</td><td>Mock nuốt mất logic thật</td><td>Thêm contract test chạy model thật</td></tr>
+        <tr><td>Test sau dính state của test trước</td><td>Object dùng chung bị mutate</td><td>Scope <code>function</code> + <code>clear_cache()</code></td></tr>
+        <tr><td>422 dù body nhìn đúng</td><td>Pydantic reject: sai length/type</td><td>Đúng 4 features, type float</td></tr>
+        <tr><td>Coverage thấp bất thường</td><td>Chỉ trace main thread, endpoint chạy trong thread</td><td>Thêm <code>threading.settrace</code></td></tr>
+        <tr><td>Suite chậm dần theo thời gian</td><td>Fixture function fit lại model mỗi test</td><td>Session scope cho model, đo lại tỉ lệ</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6.6. Chuẩn bị cho CI (xem trước bài 21.7)</h3>
+    <p><em>The suite built here is the gate GitHub Actions will run on every push.</em></p>
+    <pre><code class="code"># Local — chay truoc khi push
+python3 -m pytest -q               # 50 passed in ~3.2s
+python3 measure_all.py             # ghi lai verified_numbers.json
+
+# CI (bai 21.7) — moi git push
+pytest -v --cov=. --cov-report=term-missing --cov-fail-under=80</code></pre>
+    <div class="note"><strong>Ghi chú môi trường offline:</strong> <code>pytest-cov</code>/<code>coverage</code> không cài được trong môi trường build này — phần <code>--cov</code> ở trên là minh họa cấu hình CI chuẩn, <em>chưa chạy</em> ở đây. Tương ứng, coverage 98,9% trong bài được đo bằng tracer stdlib thay thế và được ghi nhãn PRECOMPUTED FROM PYTHON.</div>
+  </section>
+
+  <section id="s7"><h2>7. Đánh giá — Socratic Learning 9 Tiers</h2>
+    <p class="intro">Mỗi tier dò một chiều khác nhau: từ "tại sao cần test" đến phân tích lỗi và ứng dụng CI.</p>
+
+    <h3>7.1. Why — Tại sao ML API cần test suite riêng thay vì test như web app thường?</h3>
+    <p>Web app test quan tâm response code và body. ML API có thêm 2 lớp đặc thù: <strong>model là dependency nặng</strong> (fit mất hàng trăm ms, cần RAM) và <strong>đầu ra là xác suất</strong> (không cố định tuyệt đối, phụ thuộc random_state).</p>
+    <p><strong>Cụ thể:</strong> nếu mỗi test đều fit RandomForest 300 cây thì 20 test chỉ tốn setup đã 7,62 giây. Nếu không mock, test lỗi model sẽ kéo sập cả suite. Nếu không có contract test, bạn không biết mock có "nói dối" so với model thật hay không.</p>
+    <p><strong>Kết quả:</strong> test suite ML = test logic API (giống web) + kiểm soát model lifecycle (fixture scope) + xác minh mock trung thực (contract) — cả ba đều được đo bằng số trong bài này.</p>
+
+    <h3>7.2. What — TestClient hoạt động như thế nào bên trong?</h3>
+    <p><code>TestClient</code> (Starlette) dựng một <strong>ASGI transport in-process</strong>: request được đóng gói thành scope/message ASGI rồi truyền thẳng vào <code>app</code> — không qua socket, không qua uvicorn, không qua network.</p>
+    <p><strong>Chi tiết:</strong> response trả về vẫn đi qua đúng router → dependency → Pydantic validation → endpoint → <code>response_model</code> serialize. Vì vậy <code>r.status_code == 422</code> trong test = 422 thật khi deploy. Phần duy nhất bị bỏ qua: TLS, HTTP/1.1 framing, worker process — những thứ không thuộc logic API.</p>
+    <p><strong>Khác biệt với gọi hàm trực tiếp:</strong> <code>ml_api.predict(...)</code> bỏ qua validation phía FastAPI; <code>client.post("/predict", ...)</code> phủ đủ pipeline — đó là lý do phần lớn test trong bài dùng TestClient.</p>
+
+    <h3>7.3. How — Viết fixture model session-scope đúng cách?</h3>
+    <p>Bước 1 — định nghĩa fixture session trong <code>conftest.py</code>:</p>
+    <pre class="code"><code class="language-python">@pytest.fixture(scope="session")
+def model():
+    return ml_api.get_model()</code></pre>
+    <p>Bước 2 — cho test mượn qua tham số; pytest tự resolve dependency trước:</p>
+    <pre class="code"><code class="language-python">def test_model_info_reports_true(model):
+    assert model.trained is True</code></pre>
+    <p>Bước 3 — nếu cần isolation thật, fixture function-scope phải xóa cache trước khi lấy lại:</p>
+    <pre class="code"><code class="language-python">@pytest.fixture()
+def fresh_model():
+    ml_api.clear_cache()
+    return ml_api.get_model()</code></pre>
+    <p><strong>Kiểm chứng:</strong> đo <code>n_model_setups</code> — session phải ra đúng 1 setup cho 20 test (như số liệu 0,372s trong Experiment 3).</p>
+
+    <h3>7.4. What if — Nếu fixture function-scope không clear_cache thì gì xảy ra?</h3>
+    <p><strong>Kịch bản đo được:</strong> fixture chỉ gọi <code>get_model()</code> — module cache giữ model từ test đầu tiên, các test sau được dùng lại không mất đồng nào. Kết quả: function 0,677s vs session 0,381s → chỉ <strong>1,78x</strong>, trông như "scope chẳng quan trọng".</p>
+    <p><strong>Hệ quả:</strong></p>
+    <ul>
+      <li>Bạn kết luận sai "session scope không đáng giá" → sau này đổi sang model nặng (fit 30s) thì suite phình không kiểm soát</li>
+      <li>Test không còn cô lập: state model dàn trải giữa các test (test 2 có thể thấy thay đổi của test 1)</li>
+      <li>Số đo "tốt đẹp" là số đo của cache, không phải của scope</li>
+    </ul>
+    <p><strong>Fix:</strong> luôn <code>clear_cache()</code> trước mỗi setup khi muốn đo/làm sạch — đúng như kịch bản rebuild cho ra 20,46x.</p>
+
+    <h3>7.5. Trade-offs — Mock nhanh nhưng "nói dối" vs thật chậm nhưng tin cậy?</h3>
+    <p><strong>Mock:</strong> 1560x nhanh hơn (1,41ms vs 2205,49ms cho 100 calls), deterministic, không tốn RAM. Nhưng mock chỉ trả lời đúng câu bạn hỏi — nếu API gọi model sai format, mock <code>return_value</code> vẫn vui vẻ trả lời và test vẫn xanh.</p>
+    <p><strong>Model thật:</strong> chậm, phụ thuộc environment, nhưng bắt được bug tích hợp (ví dụ shape <code>(1,4)</code> bị sai, dtype không đúng).</p>
+    <p><strong>Cách bài này cân bằng:</strong></p>
+    <ul>
+      <li>Unit test → mock (nhanh, cô lập)</li>
+      <li>Integration + contract test → model thật (tin cậy)</li>
+      <li>Benchmark → đo cả hai để có số đối chiếu trung thực</li>
+    </ul>
+    <p><strong>Quy tắc vàng:</strong> mock cho <em>logic quanh</em> model; model thật cho <em>hợp đồng với</em> model. Không bao giờ mock đi thứ duy nhất bạn đang muốn kiểm chứng.</p>
+
+    <h3>7.6. Failure — Tại sao trace main-thread-only ra 77,3% thay vì 98,9%?</h3>
+    <p><strong>Root cause:</strong> Starlette/FastAPI chạy endpoint function trong <strong>thread pool riêng</strong> (anyio worker). <code>sys.settrace()</code> chỉ gắn tracer cho thread đang gọi — main thread. Endpoint chạy trong worker thread nên dòng <code>/health</code>, <code>/predict</code>... không bao giờ bị ghi nhận.</p>
+    <p><strong>Timeline lỗi:</strong></p>
+    <pre><code class="code">pytest.main() chay trong main thread
+sys.settrace(_tracer) -> main thread duoc trace
+TestClient goi endpoint -> Starlette day sang worker thread
+worker thread KHONG co tracer -> dong endpoint khong ghi
+-> ket qua 77,3% (thieu toan bo endpoint)</code></pre>
+    <p><strong>Fix:</strong> <code>threading.settrace(_tracer)</code> — mọi thread mới sinh ra đều kế thừa tracer. Kết quả đúng: 87/88 = 98,9%.</p>
+    <p><strong>Bài học:</strong> coverage tool thật (pytest-cov/coverage.py) đã xử lý việc này; khi tự viết tracer stdlib, đây chính là cái bẫy lớn nhất — và nó thay đổi kết quả tới 21,6 điểm phần trăm.</p>
+
+    <h3>7.7. Verification — Làm sao verify suite &lt;5s, coverage &gt;80%, mock đúng contract?</h3>
+    <p><strong>Tốc độ:</strong></p>
+    <pre><code class="code">python3 -m pytest -q  -> "50 passed in 3.20s"
+# Lap 5 lan, lay median — tranh ket luan tu 1 lan do may man
+# 3,48 / 3,61 / 4,15 / 3,72 / 5,18 -> median 3,72s &lt; 5s OK</code></pre>
+    <p><strong>Coverage:</strong></p>
+    <pre><code class="code">python3 measure_coverage.py
+# -> 87/88 = 98,9% &gt; 80% OK, missing = [136] (dead code)</code></pre>
+    <p><strong>Mock đúng contract:</strong> chạy cùng assertion ở cả 2 chế độ — <code>test_mock_and_real_same_contract</code> assert mock và thật cùng trả 3 số; contract tests pass ở cả đường real lẫn mock.</p>
+    <p><strong>Fixture scope:</strong> <code>measure_scope.py</code> ghi <code>n_model_setups</code> — session phải = 1, function = 20; tỉ lệ setup 20,46x ≥ 10x ✓.</p>
+
+    <h3>7.8. Connection — Suite này nối với 21.5 smoke test và 21.7 CI như thế nào?</h3>
+    <p><strong>Bài trước (21.5):</strong> healthcheck + smoke test xác minh service <em>đang chạy</em> sau deploy (curl /health từ ngoài). <strong>Bài này (21.6):</strong> pytest xác minh service <em>đúng logic</em> trước khi deploy — chạy trong vài giây, không cần container.</p>
+    <p><strong>Bài kế tiếp (21.7):</strong> GitHub Actions gọi đúng suite này trên mỗi <code>git push</code>: checkout → setup Python → <code>pytest -v --cov=. --cov-fail-under=80</code>. Gate coverage 80% trong CI chính là target mà bài này đã đạt (98,9%).</p>
+    <pre><code class="code">21.5 smoke test = "no con song khong?" (runtime, sau deploy)
+21.6 pytest     = "no lam dung khong?" (pre-deploy, moi commit)
+21.7 CI         = "ai cung phai tra loi 2 cau tren truoc khi merge"</code></pre>
+    <p><strong>Mapping:</strong> <code>conftest.py</code> fixtures → CI dùng lại nguyên; <code>verified_numbers.json</code> → artifact số liệu; target &lt;5s + &gt;80% → ngân sách CI.</p>
+
+    <h3>7.9. Application — Thiết kế test strategy cho team ML 5 người?</h3>
+    <p><strong>Yêu cầu:</strong> 3 service API, 2 notebook training, 1 tuần release, 5 engineer khác nhau trình độ test khác nhau.</p>
+    <p><strong>Chiến lược đề xuất:</strong></p>
+    <pre><code class="code">Lop 1 -- Unit + mock (moi PR): test_predict/test_mock style, &lt;2s
+Lop 2 -- Integration (moi PR): TestClient lifecycle, cache, contract
+Lop 3 -- Smoke (sau deploy): 21.5 healthcheck + curl
+Lop 4 -- Nightly: retrain check, data drift, benchmark speed rieng
+Coverage gate: &gt;80% dong moi, khong truy duoi dead code</code></pre>
+    <p><strong>Quy ước team:</strong> (1) test đi kèm PR bắt buộc cho code đổi; (2) model đổi → cập nhật contract test; (3) benchmark speed chạy nightly, không chặn PR; (4) fixture đắt tiền luôn session-scope + ghi chú trong conftest.</p>
+    <p><strong>Chống pattern:</strong> viết test cho 100% dòng kể cả dead code (dòng 136 là ví dụ nên <em>xóa</em>, không nên phủ thêm); mock toàn bộ rồi tự chúc mừng coverage.</p>
+  </section>
+
+  <section id="s8"><h2>8. Mastery Checklist</h2>
+    <p class="intro">Đánh giá mức độ thành thạo sau khi hoàn thành lesson.</p>
+    <ul>
+      <li>Viết unit test bằng TestClient: valid input, invalid input (422), nhánh lỗi model (503)</li>
+      <li>Dùng MagicMock + <code>patch.object</code>: <code>return_value</code>, <code>side_effect</code>, <code>call_args</code></li>
+      <li>Viết contract test: mock và model thật thỏa cùng assertion</li>
+      <li>Hiểu 4 fixture scope và chọn đúng cho model / client / store</li>
+      <li>Giải thích được gotcha cache: naive 1,78x vs rebuild 20,46x</li>
+      <li>Đo line coverage bằng stdlib khi không có pytest-cov, biết bẫy threading</li>
+      <li>Đọc coverage: phân biệt dead code vs test còn thiếu</li>
+      <li>Giữ suite nhanh: session-scope model, tách benchmark speed, ngân sách &lt;5s</li>
+      <li>Chạy <code>measure_all.py</code> tái lập toàn bộ số liệu trong bài</li>
+      <li>Nối suite với CI: <code>--cov-fail-under=80</code> cho pipeline 21.7</li>
+    </ul>
+  </section>
+
+  <section id="s9"><h2>9. Mini Project</h2>
+    <p class="intro">Xây dựng test suite hoàn chỉnh cho một endpoint mới, kèm đo lường.</p>
+    <h3>Project: Test suite cho endpoint /predict/slow</h3>
+    <p><strong>Mục tiêu:</strong> thêm endpoint mới vào <code>ml_api.py</code> và chứng minh nó được test đúng bằng số liệu.</p>
+    <p><strong>Requirements:</strong></p>
+    <ol>
+      <li>Endpoint <code>POST /predict/slow</code> trả prediction kèm <code>latency_ms</code> (mô phỏng bằng <code>time.perf_counter</code>, không sleep thật)</li>
+      <li>Ít nhất 6 test: happy path, 422 sai input, response shape, batch-like invariant, contract với model thật, nhánh lỗi mock</li>
+      <li>Fixture phù hợp: không fit lại model cho mỗi test</li>
+      <li>Đo coverage trước/sau bằng <code>measure_coverage.py</code> — dòng mới phải được cover</li>
+      <li>Đo thời gian suite trước/sau — phải giữ median &lt; 5s</li>
+    </ol>
+    <p><strong>Deliverables:</strong></p>
+    <ul>
+      <li><code>ml_api.py</code> (endpoint mới) + <code>test_slow_predict.py</code></li>
+      <li>Output <code>measure_coverage.py</code> trước/sau (JSON)</li>
+      <li>Bảng so sánh: số test, coverage %, thời gian suite</li>
+      <li>README ghi cách chạy và cách tái lập</li>
+    </ul>
+    <p><strong>Acceptance criteria:</strong></p>
+    <ul>
+      <li><code>python3 -m pytest -q</code> → toàn bộ pass, median &lt; 5s trên 5 lần chạy</li>
+      <li>Coverage dòng mới = 100% (dòng cũ không giảm)</li>
+      <li>Endpoint lỗi mock trả đúng mã lỗi đã định, không lộ chi tiết nội bộ</li>
+      <li>Không có số liệu nào trong README lấy tay — đều từ script đo</li>
+    </ul>
+    <div class="note"><strong>Run label:</strong> các benchmark trong mini project do bạn chạy trong môi trường của mình — ghi rõ máy, số lần đo, và trung vị; không copy số của bài này.</div>
+    <p class="intro">Run label: PRECOMPUTED FROM PYTHON — mọi số liệu trong lesson đến từ verified_numbers.json (measure_all.py, measure_scope.py, measure_coverage.py).</p>
+  </section>
+
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

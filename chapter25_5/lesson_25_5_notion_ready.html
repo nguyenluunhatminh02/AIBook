@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 25.5 - Xây MCP server với FastMCP</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+<style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}code{background:#f4f4f8;padding:2px 6px;border-radius:4px;font-size:0.9em}pre code{background:none;padding:0}.math-block{margin:16px 0;padding:12px;background:#fafbff;border-radius:8px;overflow-x:auto}.note{background:#fff8e1;border-left:4px solid #ff9800;padding:12px 16px;margin:16px 0;border-radius:0 8px 8px 0}.checklist{background:#f0f9ff;border:1px solid #0ea5e9;border-radius:8px;padding:16px 20px;margin:16px 0}.checklist ul{list-style:none;padding:0;margin:0}.checklist li{padding:6px 0;border-bottom:1px dashed #cbd5e1}.checklist li:last-child{border-bottom:none}.checklist li::before{content:"[ ] ";color:#0ea5e9;font-weight:700}.mini-project{background:#fef3c7;border:1px solid #f59e0b;border-radius:8px;padding:16px 20px;margin:16px 0}details{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;margin:8px 0}summary{cursor:pointer;font-weight:600}.soc-tier{display:inline-block;font-size:0.75rem;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#b45309;background:#fef3c7;border-radius:4px;padding:2px 8px;margin-right:8px}</style>
+</head>
+<body>
+<header><h1>Bài 25.5 - Xây MCP server với FastMCP</h1></header>
+
+<section id="s1">
+<h2>1. Mục tiêu học tập</h2>
+<p>Model Context Protocol (MCP) là chuẩn giao tiếp giữa LLM và các công cụ bên ngoài. FastMCP là Python SDK giúp bạn xây dựng MCP server nhanh chóng: chỉ cần decorate function bằng <code>@mcp.tool</code>, <code>@mcp.resource</code>, <code>@mcp.prompt</code> là có ngay một server với JSON Schema tự động, resource template, và prompt renderer.</p>
+<p><strong>Chip chính:</strong> FastMCP, Model Context Protocol, JSON Schema, stdio transport, streamable HTTP, resource template, prompt template.</p>
+<p><strong>Mục tiêu cụ thể:</strong></p>
+<ul>
+<li>Hiểu MCP server là gì, FastMCP giải quyết vấn đề gì, và tại sao nó khác với việc viết API REST truyền thống.</li>
+<li>Triển khai MCP server hoàn chỉnh với 3 tool, 2 resource, 1 prompt template.</li>
+<li>Mô phỏng thao tác nội bộ: schema extraction, validation, SQLite query, thread pool, template render.</li>
+<li>Áp dụng best practices production: error handling, logging, security, chọn transport.</li>
+<li>Debug lỗi schema và kiểm chứng JSON Schema từ type hints.</li>
+</ul>
+</section>
+
+<section id="s2">
+<h2>2. Theory — Lý thuyết nền</h2>
+<p>Trước khi code, cần hiểu: MCP server là gì, FastMCP giải quyết vấn đề gì, và tại sao nó khác với việc viết API REST truyền thống.</p>
+
+<h3>Vấn đề thực tế</h3>
+<p>Bạn có một LLM (Claude, GPT) và muốn nó truy cập dữ liệu từ SQLite, gọi hàm tính toán, đọc file — nhưng mỗi LLM có một cách tích hợp tool khác nhau. Đây là vấn đề <strong>fragmentation</strong> (phân mảnh) giao diện tool.</p>
+
+<h3>Vì sao cần kiến thức này</h3>
+<p>MCP là chuẩn hóa. <strong>FastMCP</strong> là Python SDK chính thức, tự động sinh JSON Schema từ type hints — không cần thủ công viết schema. Bài này thực hành: 3 decorator chính, resource template, prompt renderer.</p>
+
+<h3>Trước đây giải quyết thế nào</h3>
+<p>Mỗi LLM provider có một định dạng tool riêng (OpenAI function, LangChain Tool, Anthropic tool_use) — phải viết 3-4 wrapper cho cùng một function.</p>
+
+<h3>Hạn chế cách cũ</h3>
+<p>Wrapper thủ công không có schema validation, không có resource discovery, không có prompt template có tham số. MCP giải quyết; FastMCP tiết kiệm thời gian bằng auto-generated schema.</p>
+
+<h3>FastMCP API — 3 decorator chính</h3>
+<p>FastMCP cung cấp 3 decorator để biến một Python function thành MCP capability:</p>
+<ul>
+<li><code>@mcp.tool</code> — biến function thành <strong>tool</strong> (hàm LLM gọi để thực hiện tác vụ). Type hints &rarr; JSON Schema tự động. Docstring &rarr; mô tả tool.</li>
+<li><code>@mcp.resource</code> — expose dữ liệu tĩnh (file, config) hoặc động (template URI như <code>sqlite:///{db}/query/{id}</code>). LLM đọc resource để lấy context.</li>
+<li><code>@mcp.prompt</code> — đăng ký prompt template có tham số. Trả về <code>PromptMessage</code> với role (user/assistant) và content.</li>
+</ul>
+
+<blockquote>
+<strong>Hiểu nhanh — nếu đây là lần đầu bạn đọc:</strong><br>
+<strong>MCP = USB-C cho AI</strong>. Cứ như USB-C chuẩn hóa cổng kết nối cho laptop, phone, tai nghe — MCP chuẩn hóa giao diện giữa LLM và tool. FastMCP là bộ kit giúp bạn xây dựng &quot;thiết bị USB-C&quot; (MCP server) chỉ với 3 dòng decorate. LLM chỉ cần biết &quot;có cổng USB-C&quot; là gọi được bất kỳ tool nào mà không cần biết chi tiết triển khai.
+</blockquote>
+
+<h3>Type hints &rarr; JSON Schema tự động</h3>
+<p>Khi bạn viết <code>def add(a: int, b: int) -&gt; int</code>, FastMCP dùng <code>inspect.signature</code> và <code>typing.get_type_hints</code> để sinh JSON Schema:</p>
+<pre class="code"><code class="language-python">{
+  "type": "object",
+  "properties": {
+    "a": {"type": "integer"},
+    "b": {"type": "integer"}
+  },
+  "required": ["a", "b"]
+}</code></pre>
+<p>Đây là lý do tại sao type hints bắt buộc: không có type hint, FastMCP không thể sinh schema, và LLM sẽ không biết truyền argument đúng kiểu.</p>
+
+<h3>Transport: stdio vs streamable HTTP</h3>
+<ul>
+<li><strong>stdio</strong> — server chạy như một subprocess, giao tiếp qua stdin/stdout. Dùng khi LLM và server chạy trên cùng máy (local Claude Desktop, Claude Code).</li>
+<li><strong>streamable HTTP</strong> — server chạy như web server (mặc định port 8000), giao tiếp qua HTTP + SSE. Dùng khi LLM và server ở khác máy, hoặc cần nhiều client kết nối đồng thời.</li>
+</ul>
+</section>
+
+<section id="s3">
+<h2>3. Implementation — Triển khai code</h2>
+<p>Xây dựng một MCP server hoàn chỉnh với 3 tool, 2 resource, 1 prompt template. Mỗi bước có code chạy được và giải thích cơ chế bên trong.</p>
+
+<h3>Bước 1: Khởi tạo FastMCP server</h3>
+<pre class="code"><code class="language-python">from fastmcp import FastMCP
+
+# Tao server voi ten va version
+mcp = FastMCP(
+    name="AIBook Tools",
+    version="1.0.0"
+)
+
+# Chay server voi stdio transport (cho Claude Desktop)
+if __name__ == "__main__":
+    mcp.run(transport="stdio")</code></pre>
+<p><strong>Cơ chế:</strong> <code>FastMCP()</code> tạo một registry rỗng. Mỗi decorator <code>@mcp.tool</code>, <code>@mcp.resource</code>, <code>@mcp.prompt</code> thêm entry vào registry. Khi <code>mcp.run()</code> được gọi, server bắt đầu lắng nghe transport (stdio hoặc HTTP) và trả về danh sách tool/resource/prompt khi client gọi <code>initialize</code>.</p>
+
+<h3>Bước 2: Decorate function thành tool</h3>
+<pre class="code"><code class="language-python">from typing import Literal
+
+# Tool 1: Tinh toan co ban
+@mcp.tool()
+def calculate(
+    expression: str,
+    precision: int = 2
+) -&gt; str:
+    """Tinh toan bieu thuc so hoc.
+
+    Args:
+        expression: Bieu thuc nhu "2 + 3 * 4"
+        precision: So chu so thap phan (mac dinh 2)
+
+    Returns:
+        Ket qua duoi dang chuoi
+    """
+    # Chi cho phep toan tu an toan
+    allowed = "0123456789+-*/.() "
+    if not all(c in allowed for c in expression):
+        raise ValueError("Ky tu khong hop le")
+    result = eval(expression)
+    return str(round(result, precision))
+
+# Tool 2: Tim kiem trong SQLite
+@mcp.tool()
+def search_items(
+    query: str,
+    limit: int = 10
+) -&gt; list[dict]:
+    """Tim kiem items trong database SQLite.
+
+    Args:
+        query: Tu khoa tim kiem (search ten item)
+        limit: So ket qua toi da (mac dinh 10)
+
+    Returns:
+        Danh sach dict voi keys: id, name, value, category
+    """
+    import sqlite3
+    conn = sqlite3.connect("data.db")
+    conn.row_factory = sqlite3.Row
+    cur = conn.execute(
+        "SELECT * FROM items WHERE name LIKE ? LIMIT ?",
+        (f"%{query}%", limit)
+    )
+    return [dict(row) for row in cur.fetchall()]
+
+# Tool 3: Transform du lieu
+@mcp.tool()
+def transform(
+    data: list[float],
+    operation: Literal["normalize", "log", "sqrt"]
+) -&gt; list[float]:
+    """Bien doi du lieu so.
+
+    Args:
+        data: Danh sach so thuc
+        operation: Phep bien doi - normalize (0-1), log, hoac sqrt
+
+    Returns:
+        Danh sach da bien doi
+    """
+    import math
+    if operation == "normalize":
+        mn, mx = min(data), max(data)
+        return [(x - mn) / (mx - mn) for x in data]
+    elif operation == "log":
+        return [math.log(x) for x in data if x &gt; 0]
+    else:
+        return [math.sqrt(x) for x in data if x &gt;= 0]</code></pre>
+
+<p><strong>Điểm quan trọng:</strong></p>
+<ul>
+<li>Type hints (<code>str</code>, <code>int</code>, <code>list[float]</code>, <code>Literal</code>) &rarr; JSON Schema. <code>Literal["a", "b"]</code> &rarr; enum trong schema.</li>
+<li>Docstring &rarr; mô tả tool. LLM đọc docstring để biết khi nào nên gọi tool này.</li>
+<li>Return type &rarr; schema của kết quả. <code>list[dict]</code> &rarr; array of objects.</li>
+<li>Exception &rarr; FastMCP tự động bắt và trả về error message cho LLM.</li>
+</ul>
+
+<h3>Bước 3: Expose resource tĩnh và động</h3>
+<pre class="code"><code class="language-python"># Resource tinh: tra ve noi dung co dinh
+@mcp.resource("config://app")
+def get_config() -&gt; str:
+    """Cau hinh ung dung hien tai."""
+    import json
+    return json.dumps({
+        "version": "1.0.0",
+        "max_items": 1000,
+        "features": ["search", "transform"]
+    })
+
+# Resource dong: template URI voi tham so
+@mcp.resource("sqlite:///{db_name}/query/{item_id}")
+def get_item(db_name: str, item_id: int) -&gt; str:
+    """Doc mot item cu the tu database.
+
+    Args:
+        db_name: Ten database (khong co .db)
+        item_id: ID cua item can doc
+    """
+    import sqlite3
+    conn = sqlite3.connect(f"{db_name}.db")
+    cur = conn.execute(
+        "SELECT * FROM items WHERE id = ?",
+        (item_id,)
+    )
+    row = cur.fetchone()
+    if row:
+        return str(dict(row))
+    return "Khong tim thay item"</code></pre>
+
+<p><strong>Template URI:</strong> <code>sqlite:///{db_name}/query/{item_id}</code> cho phép LLM gọi <code>read_resource("sqlite:///mydata/query/42")</code> và FastMCP tự động extract <code>db_name="mydata"</code>, <code>item_id=42</code> rồi truyền vào function.</p>
+
+<h3>Bước 4: Đăng ký prompt template</h3>
+<pre class="code"><code class="language-python">from fastmcp.prompts import PromptMessage
+
+@mcp.prompt()
+def analyze_data(
+    dataset_name: str,
+    focus: Literal["schema", "statistics", "anomalies"] = "statistics"
+) -&gt; list[PromptMessage]:
+    """Tao prompt phan tich dataset.
+
+    Args:
+        dataset_name: Ten dataset can phan tich
+        focus: Loai phan tich - schema, statistics, hoac anomalies
+    """
+    return [
+        PromptMessage(
+            role="user",
+            content=f"Hay phan tich dataset '{dataset_name}' voi focus vao {focus}."
+        ),
+        PromptMessage(
+            role="assistant",
+            content=f"Toi se phan tich {dataset_name} tap trung vao {focus}."
+        )
+    ]</code></pre>
+
+<p><strong>PromptMessage:</strong> mỗi message có <code>role</code> (user/assistant/system) và <code>content</code> (string). FastMCP tự động validate role và trả về list message cho LLM.</p>
+
+<h3>Bước 5: Chạy server</h3>
+<pre class="code"><code class="language-python"># Stdio transport (local, 1 client)
+mcp.run(transport="stdio")
+
+# Streamable HTTP transport (network, nhieu client)
+mcp.run(
+    transport="streamable-http",
+    host="0.0.0.0",
+    port=8000
+)</code></pre>
+
+<blockquote>
+<strong>Tổng kết 5 bước:</strong> 1. <code>FastMCP(name, version)</code> &rarr; tạo registry. 2. <code>@mcp.tool</code> &rarr; đăng ký tool với type hints. 3. <code>@mcp.resource</code> &rarr; expose dữ liệu (tĩnh hoặc template). 4. <code>@mcp.prompt</code> &rarr; template prompt. 5. <code>mcp.run(transport)</code> &rarr; chạy server. Toàn bộ quá trình chỉ cần ~30 dòng code cho một server có 3 tool + 2 resource + 1 prompt.
+</blockquote>
+</section>
+
+<section id="s4">
+<h2>4. Experiment — Thí nghiệm tương tác</h2>
+<p>Mô phỏng MCP server trong trình duyệt: gọi tool, xem schema validation, đo latency. Tất cả số liệu được tính từ Python script thực tế chạy offline.</p>
+
+<div class="note">
+<strong>Run label:</strong> PRECOMPUTED FROM PYTHON — MÔ PHỎNG THAO TÁC NỘI BỘ<br>
+FastMCP không có sẵn trong môi trường này. Các số liệu dưới đây là đo lường của các thao tác cơ bản (schema extraction, validation, SQLite query, thread pool, template render) — là những gì FastMCP thực hiện nội bộ. Để chạy FastMCP thật, cần <code>pip install fastmcp</code>.
+</div>
+
+<h3>Lab 1: Tool Call Simulator</h3>
+<p>Chọn tool, nhập argument, xem schema validation và kết quả. Mô phỏng quá trình FastMCP nhận request, validate schema, gọi function.</p>
+<p><strong>Các tool có sẵn:</strong></p>
+<ul>
+<li><code>calculate(expression, precision)</code></li>
+<li><code>search_items(query, limit)</code></li>
+<li><code>transform(data, operation)</code></li>
+</ul>
+
+<h3>Lab 2: Performance Benchmark</h3>
+<p>Đo latency của các thao tác: startup (đăng ký 10 tool), validation mỗi call, SQLite query 1000 vs 10000 dòng, throughput 50 calls/10 threads, prompt render 10 params.</p>
+
+<table>
+<thead>
+<tr><th>Metri</th><th>Mean</th><th>Median</th><th>P95</th><th>Đơn vị</th></tr>
+</thead>
+<tbody>
+<tr><td>Startup (10 tools)</td><td>0.474</td><td>0.232</td><td>0.263</td><td>ms</td></tr>
+<tr><td>Validate mỗi call</td><td>0.0024</td><td>0.0021</td><td>0.0031</td><td>ms</td></tr>
+<tr><td>SQLite 1000 dòng</td><td>1.875</td><td>1.863</td><td>2.334</td><td>ms</td></tr>
+<tr><td>SQLite 10000 dòng</td><td>8.895</td><td>7.632</td><td>15.327</td><td>ms</td></tr>
+<tr><td>Throughput</td><td>23897.9</td><td>24647.2</td><td>29523.3</td><td>calls/sec</td></tr>
+<tr><td>Prompt render (10 params)</td><td>0.0034</td><td>0.0031</td><td>0.005</td><td>ms</td></tr>
+</tbody>
+</table>
+
+<h3>Lab 3: Schema Validation Debug</h3>
+<p>Test các input sai để xem FastMCP báo lỗi như thế nào. Schema yêu cầu <code>expression: str</code> (required) — thử truyền integer, thiếu field, thêm field lạ.</p>
+
+<h3>Lab 4: Resource Template Explorer</h3>
+<p>Thử resource template <code>sqlite:///{db}/query/{id}</code>. Nhập URI, xem FastMCP extract tham số và trả về kết quả.</p>
+<p><strong>Ví dụ:</strong> URI <code>sqlite:///mydata/query/42</code> &rarr; extract <code>db="mydata"</code>, <code>id=42</code> &rarr; gọi <code>get_item(db="mydata", id=42)</code>.</p>
+</section>
+
+<section id="s5">
+<h2>5. Engineering — Triển khai production</h2>
+<p>Từ prototype đến production: cần xử lý lỗi, logging, security, và chọn transport phù hợp.</p>
+
+<h3>1. Error handling và logging</h3>
+<pre class="code"><code class="language-python">import logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+@mcp.tool()
+def safe_divide(a: float, b: float) -&gt; float:
+    """Chia a cho b, xu ly loi chia cho 0."""
+    try:
+        logger.info(f"safe_divide called: a={a}, b={b}")
+        if b == 0:
+            raise ValueError("Khong the chia cho 0")
+        return a / b
+    except Exception as e:
+        logger.error(f"safe_divide failed: {e}")
+        raise  # FastMCP se bat va tra ve error cho LLM</code></pre>
+<p><strong>Best practice:</strong> log input/output để debug, nhưng không log sensitive data (password, API key). FastMCP tự động bắt exception và trả về error message cho LLM — LLM sẽ biết tool thất bại và thử cách khác.</p>
+
+<h3>2. Security: validate input kỹ lưỡng</h3>
+<pre class="code"><code class="language-python">import re
+
+@mcp.tool()
+def query_database(sql: str) -&gt; list[dict]:
+    """Chay SQL query (CHI SELECT)."""
+    # Chan SQL injection: chi cho phep SELECT
+    if not re.match(r"^\s*SELECT\s", sql, re.IGNORECASE):
+        raise ValueError("Chi cho phep SELECT queries")
+    # Chan cac tu khoa nguy hiem
+    forbidden = ["DROP", "DELETE", "INSERT", "UPDATE", "--"]
+    if any(kw in sql.upper() for kw in forbidden):
+        raise ValueError("Tu khoa bi cam")
+    # Dung parameterized query
+    import sqlite3
+    conn = sqlite3.connect("data.db")
+    conn.row_factory = sqlite3.Row
+    return [dict(r) for r in conn.execute(sql).fetchall()]</code></pre>
+<p><strong>Nguy hiểm:</strong> LLM có thể bị prompt injection để gọi tool với input độc hại. Luôn validate input ở phía server, không tin tưởng LLM.</p>
+
+<h3>3. Chọn transport: stdio vs HTTP</h3>
+<table>
+<thead>
+<tr><th>Tiêu chí</th><th>stdio</th><th>streamable HTTP</th></tr>
+</thead>
+<tbody>
+<tr><td>Số client</td><td>1 (subprocess)</td><td>Nhiều (network)</td></tr>
+<tr><td>Latency</td><td>Thấp nhất (không network)</td><td>Cao hơn (HTTP overhead)</td></tr>
+<tr><td>Deploy</td><td>Cần chạy cùng máy với LLM</td><td>Chạy độc lập, truy cập qua URL</td></tr>
+<tr><td>Use case</td><td>Claude Desktop, Claude Code</td><td>Web app, nhiều user, cloud</td></tr>
+<tr><td>Auth</td><td>Không cần (local)</td><td>Cần API key / OAuth</td></tr>
+</tbody>
+</table>
+
+<h3>4. Performance tuning</h3>
+<ul>
+<li><strong>Connection pooling:</strong> nếu tool truy cập database, dùng connection pool (như <code>sqlite3</code> đã có sẵn, hoặc <code>psycopg2.pool</code> cho PostgreSQL).</li>
+<li><strong>Async tools:</strong> nếu tool gọi API bên ngoài, dùng <code>async def</code> để không block event loop:</li>
+</ul>
+<pre class="code"><code class="language-python">import aiohttp
+
+@mcp.tool()
+async def fetch_weather(city: str) -&gt; str:
+    """Lay thoi tiet tu API (async)."""
+    async with aiohttp.ClientSession() as session:
+        url = f"https://api.weather.com/{city}"
+        async with session.get(url) as resp:
+            return await resp.text()</code></pre>
+
+<h3>5. Debug lỗi schema</h3>
+<p>Khi LLM gọi tool sai schema (thiếu field, sai kiểu), FastMCP trả về lỗi chi tiết:</p>
+<pre class="code"><code class="language-python"># LLM goi: calculate({"expression": "2+2"})  # thieu precision
+# FastMCP tra ve:
+{
+  "error": "Invalid arguments",
+  "details": "Missing required field: precision"
+}
+
+# LLM goi: calculate({"expression": 123})  # sai kieu
+{
+  "error": "Invalid arguments",
+  "details": "Field 'expression' expected string, got integer"
+}</code></pre>
+<p><strong>Debug tip:</strong> bật logging <code>DEBUG</code> để xem full request/response:</p>
+<pre class="code"><code class="language-python">import logging
+logging.basicConfig(level=logging.DEBUG)
+# Se thay toan bo JSON-RPC request/response</code></pre>
+
+<div class="checklist">
+<h4>Checklist production</h4>
+<ul>
+<li>Validate input (không tin LLM)</li>
+<li>Log input/output (không log sensitive data)</li>
+<li>Xử lý exception, trả về error message rõ ràng</li>
+<li>Chọn transport phù hợp (stdio cho local, HTTP cho network)</li>
+<li>Dùng async cho I/O-bound tools</li>
+<li>Test với input sai (thiếu field, sai kiểu, SQL injection)</li>
+<li>Monitor throughput và latency (dùng benchmark lab trên)</li>
+</ul>
+</div>
+</section>
+
+<section id="s6">
+<h2>6. Assessment — Đánh giá hiểu biết</h2>
+<p>9 tầng Socratic: từ Why (tại sao) đến Application (ứng dụng).</p>
+
+<details>
+<summary><span class="soc-tier">Why</span>Tại sao MCP cần JSON Schema tự động từ type hints, thay vì để dev viết schema thủ công?</summary>
+<p>JSON Schema thủ công dễ bị sai (quên thêm field vào <code>required</code>, sai kiểu <code>string</code> thay vì <code>integer</code>). Khi schema sai, LLM gọi tool sai và server trả về lỗi. Type hints là &quot;single source of truth&quot;: bạn viết một lần (<code>def add(a: int, b: int)</code>), FastMCP sinh schema tự động. Nếu bạn sửa type hint, schema tự động cập nhật — không có chuyện schema và code không khớp.</p>
+</details>
+
+<details>
+<summary><span class="soc-tier">What</span>FastMCP có 3 decorator chính: <code>@mcp.tool</code>, <code>@mcp.resource</code>, <code>@mcp.prompt</code>. Mỗi loại phục vụ mục đích gì?</summary>
+<p><strong>Tool:</strong> hàm LLM gọi để thực hiện tác vụ (tính toán, query database, gọi API). Có input/output rõ ràng.<br>
+<strong>Resource:</strong> dữ liệu LLM đọc để lấy context (file config, database record). Có thể tĩnh (URI cố định) hoặc động (template URI với tham số).<br>
+<strong>Prompt:</strong> template tin nhắn LLM dùng để bắt đầu cuộc trò chuyện. Có tham số để tùy chỉnh theo tình huống.</p>
+</details>
+
+<details>
+<summary><span class="soc-tier">How</span>Làm sao FastMCP extract tham số từ template URI như <code>sqlite:///{db}/query/{id}</code>?</summary>
+<p>FastMCP dùng regex để match URI với template. Khi LLM gọi <code>read_resource("sqlite:///mydata/query/42")</code>, FastMCP so sánh với template <code>sqlite:///{db}/query/{id}</code>, extract <code>db="mydata"</code> và <code>id="42"</code>, convert <code>id</code> sang int (theo type hint), rồi gọi function <code>get_item(db="mydata", id=42)</code>. Nếu URI không match bất kỳ template nào, trả về lỗi &quot;Resource not found&quot;.</p>
+</details>
+
+<details>
+<summary><span class="soc-tier">What if</span>Nếu bạn không ghi type hint cho một parameter, FastMCP sẽ xử lý thế nào?</summary>
+<p>FastMCP sẽ mặc định kiểu là <code>string</code> trong JSON Schema. LLM sẽ truyền string, và function nhận string. Nếu function mong đợi int (như <code>def add(a, b)</code> không có type hint) và LLM truyền <code>"5"</code> thay vì <code>5</code>, function sẽ fail khi thực hiện <code>a + b</code> (string concatenation thay vì int addition). Đây là lý do type hints bắt buộc: không có chúng, schema không chính xác và tool hoạt động sai.</p>
+</details>
+
+<details>
+<summary><span class="soc-tier">Trade-offs</span>Stdio transport có latency thấp nhất, nhưng chỉ hỗ trợ 1 client. HTTP transport hỗ trợ nhiều client nhưng có overhead. Khi nào nên chọn loại nào?</summary>
+<p><strong>Stdio:</strong> dùng khi LLM và server chạy trên cùng máy (Claude Desktop, Claude Code). Latency thấp nhất vì không có network stack. Đơn giản nhất vì không cần config port, auth, firewall.<br>
+<strong>HTTP:</strong> dùng khi server chạy trên cloud hoặc server riêng, nhiều client (nhiều user, nhiều LLM) cần truy cập. Cần thêm auth (API key, OAuth) và có thể cần load balancer. Overhead HTTP thêm ~1-5ms mỗi request, nhưng cho phép scale ra nhiều máy.</p>
+</details>
+
+<details>
+<summary><span class="soc-tier">Failure</span>Điều gì xảy ra nếu tool raise exception mà không có try/except? LLM có biết tool thất bại không?</summary>
+<p>FastMCP tự động bắt mọi exception (kể cả unhandled) và trả về JSON-RPC error response cho LLM. LLM nhận được error message (vd: <code>"ValueError: Khong the chia cho 0"</code>) và có thể quyết định: (1) thử lại với input khác, (2) gọi tool khác, hoặc (3) báo người dùng rằng tool thất bại. Nếu bạn muốn error message rõ ràng hơn, hãy tự bắt exception và raise với message cụ thể.</p>
+</details>
+
+<details>
+<summary><span class="soc-tier">Verification</span>Làm sao bạn kiểm chứng rằng JSON Schema được sinh đúng từ type hints?</summary>
+<p>Dùng <code>mcp.list_tools()</code> (client method) để lấy danh sách tool kèm schema. In ra schema và so sánh với type hints trong code. Ví dụ: <code>def add(a: int, b: int) -&gt; int</code> phải sinh schema có <code>properties: {a: {type: "integer"}, b: {type: "integer"}}</code> và <code>required: ["a", "b"]</code>. Nếu schema không khớp, có thể bạn đã quên type hint hoặc dùng kiểu sai (như <code>str</code> thay vì <code>int</code>).</p>
+</details>
+
+<details>
+<summary><span class="soc-tier">Connection</span>MCP liên quan thế nào đến các bài trước (bài 25.4 về MCP Protocol) và các bài tiếp theo?</summary>
+<p>Bài 25.4 giới thiệu MCP Protocol: JSON-RPC 2.0, handshake lifecycle, tools/resources/prompts. Bài này (25.5) thực hành xây dựng MCP server bằng FastMCP. Bài tiếp theo (25.6) sẽ dạy cách quản lý tool registry, đặt budget, retry với exponential backoff, và typed error. Bài 25.7 sẽ dạy cách ép LLM output đúng JSON Schema (structured outputs) — cũng là JSON Schema mà MCP dùng cho inputSchema của tool.</p>
+</details>
+
+<details>
+<summary><span class="soc-tier">Application</span>Trong một dự án production thực tế, bạn sẽ tổ chức MCP server như thế nào? Có nên tách mỗi tool thành một file riêng không?</summary>
+<p><strong>Project structure gợi ý:</strong></p>
+<pre class="code"><code class="language-python">my_mcp_server/
+    server.py          # FastMCP() va mcp.run()
+    tools/
+        calculate.py   # @mcp.tool def calculate(...)
+        search.py      # @mcp.tool def search(...)
+        transform.py   # @mcp.tool def transform(...)
+    resources/
+        config.py      # @mcp.resource def get_config()
+        database.py    # @mcp.resource def get_item()
+    prompts/
+        analysis.py    # @mcp.prompt def analyze_data()
+    requirements.txt   # fastmcp, aiohttp, ...</code></pre>
+<p><strong>Best practice:</strong> tách mỗi tool/resource/prompt thành file riêng để dễ test và maintain. Import tất cả vào <code>server.py</code> để đăng ký. Dùng <code>__init__.py</code> trong mỗi thư mục để biến nó thành Python package.</p>
+</details>
+</section>
+
+<section id="s7">
+<h2>7. Mastery Checklist</h2>
+
+<div class="checklist">
+<h4>Mastery checklist</h4>
+<ul>
+<li>Khởi tạo FastMCP server với tên và version</li>
+<li>Decorate function thành tool với type hints và docstring</li>
+<li>Explain cách FastMCP sinh JSON Schema từ type hints</li>
+<li>Tạo resource tĩnh (URI cố định) và resource động (template URI)</li>
+<li>Đăng ký prompt template trả về list PromptMessage</li>
+<li>Chọn transport phù hợp (stdio cho local, HTTP cho network)</li>
+<li>Validate input để tránh SQL injection và prompt injection</li>
+<li>Debug lỗi schema bằng cách đọc error message từ FastMCP</li>
+<li>Đo throughput và latency bằng benchmark script</li>
+</ul>
+</div>
+
+<div class="mini-project">
+<h4>Mini project: Xây dựng MCP server cho quản lý sách</h4>
+<p><strong>Yêu cầu:</strong></p>
+<ul>
+<li>3 tool: <code>add_book(title, author, year)</code>, <code>search_books(query)</code>, <code>delete_book(id)</code></li>
+<li>2 resource: <code>config://library</code> (trả về số sách hiện có), <code>library://book/{id}</code> (trả về chi tiết 1 cuốn sách)</li>
+<li>1 prompt: <code>recommend_books(genre, count)</code> (tạo prompt gợi ý sách theo thể loại)</li>
+<li>Dùng SQLite để lưu trữ sách</li>
+<li>Test với Claude Desktop hoặc mock client</li>
+</ul>
+<p><strong>Hint:</strong> bắt đầu với <code>mcp = FastMCP("Library")</code>, tạo bảng SQLite <code>books(id, title, author, year, genre)</code>, rồi decorate từng function. Chạy server với <code>mcp.run(transport="stdio")</code> và test trong Claude Desktop.</p>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

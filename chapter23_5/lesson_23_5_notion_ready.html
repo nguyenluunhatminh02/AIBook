@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bai 23.5 - Statistical Rigor: seeds, mean±std, ablation</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+  <style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}</style>
+</head>
+<body>
+  <header><h1>Bài 23.5 - Statistical Rigor: seeds, mean±std, ablation</h1></header>
+
+  <section id="s1">
+    <h2>1. Mục tiêu học tập</h2>
+    <p>Bài 23.5 thuộc chương 23 (LLM Evaluation), phần 5. Sau bài này bạn sẽ làm được:</p>
+    <ul>
+      <li><strong>Hiểu seed variance:</strong> giải thích được vì sao LLM output <em>stochastic</em> (ngẫu nhiên) khiến single-run accuracy <em>unreliable</em> (không đáng tin).</li>
+      <li><strong>Báo cáo mean ± std:</strong> luôn báo cáo cả trung bình lẫn độ lệch chuẩn, không chỉ một con số.</li>
+      <li><strong>Tính confidence interval (CI):</strong> tính 95% CI bằng z-interval và bằng bootstrap, đọc và diễn giải kết quả.</li>
+      <li><strong>Chạy hypothesis test:</strong> dùng paired t-test, bootstrap, permutation test; hiểu p-value, one-sided vs two-sided và effect size (Cohen's d).</li>
+      <li><strong>Thiết kế ablation study:</strong> bỏ từng component, đo delta, xác định bottleneck của pipeline.</li>
+      <li><strong>Tính sample size:</strong> lập kế hoạch sample size với power=0.80 trước khi chạy eval (ví dụ n=294 cho delta=0.10).</li>
+      <li><strong>Áp dụng vào production:</strong> dùng statistical rigor checklist trước khi merge model/prompt change.</li>
+    </ul>
+    <blockquote><strong>Số liệu then chốt của bài:</strong> 5 seeds: mean=0.820, std=0.0158 · 95% CI: [0.806, 0.834] · Bootstrap CI: [0.808, 0.832] · n=294/group (power=0.80, delta=0.10) · Ablation: retriever −15pp, reranker −8pp, prompt −3pp.</blockquote>
+    <p><strong>Lưu ý về dữ liệu:</strong> bài này dùng <em>didactic simulation</em> (mô phỏng sư phạm) — tất cả số liệu được tính từ Python script <code>compute_metrics.py</code> (đính kèm trong folder <code>chapter23_5/</code>), không phải live LLM run. Bạn có thể chạy lại script để kiểm chứng mọi con số.</p>
+  </section>
+
+  <section id="s2">
+    <h2>2. Vấn đề thực tế</h2>
+    <p><strong>Kịch bản:</strong> bạn xây dựng một RAG pipeline (retriever + reranker + prompt tuning) đạt 80% accuracy trên golden set 500 câu hỏi. Sếp hỏi: "<strong>Có thật tốt hơn baseline 70% không?</strong>" Bạn chỉ chạy 1 lần, báo 80% — nhưng nếu chạy lại với seed khác, có thể chỉ 78%. Làm sao biết 80% vs 70% là <strong>cải thiện thật</strong> hay chỉ là <strong>nhiều ngẫu nhiên</strong>?</p>
+    <p><strong>Vì sao cần kiến thức này:</strong> LLM output <strong>stochastic</strong> — mỗi seed cho sampling path khác nhau, dẫn đến output khác nhau. Single-run accuracy là <strong>point estimate</strong> (ước lượng điểm), không nói lên <strong>variance</strong> (độ biến động). Cần <strong>statistical rigor</strong> (nghiêm ngặt về thống kê) để: (1) báo cáo mean±std, (2) tính CI, (3) hypothesis test, (4) ablation để tìm bottleneck.</p>
+    <p><strong>Trước đây giải quyết thế nào:</strong> nhiều team chỉ chạy eval 1 lần với 1 seed, báo cáo 1 con số. Hoặc chạy 3 lần rồi lấy trung bình — nhưng không báo cáo std, không biết độ tin cậy. Khi sếp hỏi "cải thiện thật không?", team trả lời "có, tăng 2%" — nhưng không biết 2% đó có ý nghĩa thống kê hay không.</p>
+    <p><strong>Hạn chế cách cũ:</strong> single-run không biết variance, dễ bị <em>luck</em> (seed tốt) hoặc <em>unlucky</em> (seed xấu). Mean không có std: không biết độ ổn định. Không có CI: không biết khoảng nào chứa "giá trị thật". Không có hypothesis test: không biết cải thiện có ý nghĩa hay không. Không có ablation: không biết component nào cần improve. Bài này giải quyết <strong>ca 5 vấn đề</strong> trên.</p>
+    <blockquote><strong>Ví dụ đời thường:</strong> bạn chat ChatGPT cùng 1 câu hỏi 5 lần, mỗi lần trả lời hơi khác? Đó là <em>seed variance</em> — LLM dùng sampling nên output không ổn định. Nếu chỉ nhớ 1 lần trả lời để đánh giá model, bạn đang "đoán mò".</blockquote>
+  </section>
+
+  <section id="s3">
+    <h2>3. Lý thuyết — 5 khái niệm cốt lõi</h2>
+    <p>LLM evaluation không giống traditional ML — output stochastic, golden set nhỏ, variance cao. Cần hiểu 5 khái niệm: seed variance, mean±std, confidence interval, hypothesis testing và ablation.</p>
+
+    <h3>3.1 Seed variance — LLM output ngẫu nhiên</h3>
+    <blockquote><em>Seed variance: the variation in model output caused by different random seeds used during generation (sampling).</em></blockquote>
+    <p>Khi LLM generate text, nó dùng <strong>sampling</strong> (lấy mẫu ngẫu nhiên) với <strong>temperature &gt; 0</strong>. Mỗi seed (hạt giống ngẫu nhiên) cho một "random path" khác nhau, dẫn đến output khác nhau — cả token choice lẫn final answer.</p>
+    <p>Ví dụ: cùng 1 prompt, chạy 5 seeds cho 5 accuracy khác nhau: <code>[0.81, 0.83, 0.80, 0.84, 0.82]</code>. Đây là <strong>seed variance</strong> — độ biến động do seed gây ra. Nếu chỉ chạy 1 seed (ví dụ 0.83), bạn <strong>không biết</strong> model có thật sự 83% hay không — có thể chỉ là seed tốt.</p>
+
+    <h3>3.2 Mean + std — báo cáo đầy đủ</h3>
+    <blockquote><em>Mean (trung bình): center of distribution. Std (độ lệch chuẩn): spread of distribution around mean.</em></blockquote>
+    <div class="math-block">$$\text{mean} = \frac{1}{n}\sum_{i=1}^{n} x_i$$</div>
+    <div class="math-block">$$\text{std} = \sqrt{\frac{1}{n-1}\sum_{i=1}^{n}(x_i - \text{mean})^2}$$</div>
+    <div class="math-block">$$\text{SEM} = \frac{\text{std}}{\sqrt{n}}$$</div>
+    <p>Với 5 seeds <code>[0.81, 0.83, 0.80, 0.84, 0.82]</code>:</p>
+    <ul>
+      <li><strong>mean</strong> = (0.81+0.83+0.80+0.84+0.82)/5 = <strong>0.820</strong></li>
+      <li><strong>std</strong> = 0.0158 (độ lệch chuẩn mẫu, dùng n−1 = 4)</li>
+      <li><strong>SEM</strong> (standard error of mean) = std/√n = 0.0158/√5 = 0.00707</li>
+    </ul>
+    <p>Báo cáo <strong>0.820 ± 0.016</strong> (làm tròn std) cho biết: "accuracy trung bình 82%, nhưng mỗi run có thể dao ±1.6%".</p>
+
+    <h3>3.3 Confidence interval — khoảng tin cậy</h3>
+    <blockquote><em>95% Confidence interval: range that, if we repeated the experiment many times, would contain the true mean 95% of the time.</em></blockquote>
+    <div class="math-block">$$\text{CI} = \text{mean} \pm z^* \times \text{SEM}, \quad z^* = 1.96 \text{ cho } 95\%$$</div>
+    <p>Với mean=0.820, SEM=0.00707, z*=1.96:</p>
+    <ul>
+      <li>CI = 0.820 ± 1.96 × 0.00707</li>
+      <li>CI = 0.820 ± 0.01386</li>
+      <li><strong>CI = [0.806, 0.834]</strong></li>
+    </ul>
+    <p>Diễn giải: "Chúng ta 95% tin rằng accuracy thật của model nằm trong khoảng [80.6%, 83.4%]". <strong>Overlap</strong> (chồng lấp) giữa 2 CI cho biết 2 hệ thống có thật sự khác nhau hay không — nếu overlap nhiều, chưa chắc cải thiện là thật.</p>
+
+    <h3>3.4 Hypothesis testing — kiểm định giả thuyết</h3>
+    <blockquote><em>Null hypothesis H0: no difference between systems. Alternative H1: there is a difference. p-value: probability of observing data this extreme if H0 is true.</em></blockquote>
+    <p>Quy trình 5 bước:</p>
+    <ol>
+      <li><strong>Chọn H0</strong>: "System A = System B" (không có cải thiện)</li>
+      <li><strong>Chọn H1</strong>: "System B &gt; System A" (one-sided) hoặc "B ≠ A" (two-sided)</li>
+      <li><strong>Chọn test</strong>: paired t-test (nếu data normal), bootstrap (nếu không), permutation (phi parametric)</li>
+      <li><strong>Tính p-value</strong>: nếu p &lt; 0.05, reject H0 (cải thiện có ý nghĩa thống kê)</li>
+      <li><strong>Báo cáo effect size</strong>: <div class="math-block">$$\text{Cohen's d} = \frac{\text{mean\_diff}}{\text{std\_diff}}$$</div></li>
+    </ol>
+    <p>Ví dụ: System A mean=0.777, System B mean=0.815, paired t-test cho <strong>t=3.85, p=0.0039</strong>. Vì p &lt; 0.05, reject H0 — cải thiện là thật. Cohen's d = 1.22 (large effect).</p>
+
+    <h3>3.5 Ablation study — tìm bottleneck</h3>
+    <blockquote><em>Ablation study: remove one component at a time, measure performance drop. The component whose removal causes the biggest drop is the bottleneck.</em></blockquote>
+    <p>Pipeline RAG có 3 components: <strong>retriever</strong> (tìm tài liệu), <strong>reranker</strong> (sắp xếp lại), <strong>prompt tuning</strong> (tối ưu prompt). Để biết component nào quan trọng nhất, remove từng cái rồi đo accuracy. Kết quả (từ script <code>compute_metrics.py</code>):</p>
+    <ul>
+      <li>Full system: <strong>0.800</strong> (400/500 correct)</li>
+      <li>Remove retriever: <strong>0.650</strong> (delta = −15.0 pp)</li>
+      <li>Remove reranker: <strong>0.720</strong> (delta = −8.0 pp)</li>
+      <li>Remove prompt tuning: <strong>0.770</strong> (delta = −3.0 pp)</li>
+      <li>Remove all: <strong>0.540</strong> (delta = −26.0 pp)</li>
+    </ul>
+    <p>Kết luận: <strong>retriever là bottleneck</strong> (remove nó làm giảm 15 percentage points — nhiều nhất). Cần improve retriever trước, rồi mới đến reranker; prompt tuning ít quan trọng hơn.</p>
+
+    <h3>3.6 Tóm tắt 5 khái niệm</h3>
+    <ul>
+      <li><strong>Seed variance:</strong> LLM output ngẫu nhiên, chạy nhiều seeds để thấy variance.</li>
+      <li><strong>Mean + std:</strong> báo cáo cả 2, không chỉ mean.</li>
+      <li><strong>Confidence interval:</strong> khoảng tin cậy 95% cho "giá trị thật".</li>
+      <li><strong>Hypothesis test:</strong> kiểm định xem cải thiện có ý nghĩa hay không (p &lt; 0.05).</li>
+      <li><strong>Ablation:</strong> remove từng component, tìm bottleneck.</li>
+    </ul>
+  </section>
+
+  <section id="s4">
+    <h2>4. Triển khai — Python code &amp; terminal</h2>
+    <p>Mở thư mục <code>chapter23_5/</code>, chạy script <code>compute_metrics.py</code> để tính toàn bộ số liệu. Script dùng numpy + scipy, không cần GPU, không cần internet.</p>
+
+    <h3>4.1 Code — phần seed variance</h3>
+    <pre class="code language-python"><code class="language-python">import numpy as np
+from scipy import stats
+
+# 5 seeds, mỗi seed = 1 lần eval trên golden set 200 items
+seeds5 = np.array([0.81, 0.83, 0.80, 0.84, 0.82])
+mean5 = seeds5.mean()          # 0.820
+std5 = seeds5.std(ddof=1)      # 0.0158 (sample std, dùng n-1)
+sem5 = std5 / np.sqrt(5)       # 0.00707 (standard error)
+
+# 95% CI (z-interval, giả sử normal)
+z95 = stats.norm.ppf(0.975)    # 1.96
+ci_lo = mean5 - z95 * sem5     # 0.806
+ci_hi = mean5 + z95 * sem5     # 0.834
+print(f"mean={mean5:.3f} +/- {std5:.3f}, 95% CI=[{ci_lo:.3f}, {ci_hi:.3f}]")</code></pre>
+
+    <h3>4.2 Kết quả terminal</h3>
+    <pre class="code"><code>$ python3 compute_metrics.py
+mean=0.820 +/- 0.016, 95% CI=[0.806, 0.834]
+bootstrap CI=[0.808, 0.832]   # 1000 resamples, tương tự parametric CI
+ablation: full=0.800, no_ret=0.650 (-15.0pp), no_rer=0.720 (-8.0pp), no_prm=0.770 (-3.0pp)
+t-test: t=3.849, p=0.0039     # System B thật sự tốt hơn A (p &lt; 0.05)
+permutation test: p=0.0012    # phi parametric, cùng kết luận
+Cohen's d=1.217               # large effect</code></pre>
+
+    <h3>4.3 Giải thích từng dòng code</h3>
+    <ul>
+      <li><code>ddof=1</code>: dùng sample std (chia cho n−1), unbiased estimate. Nếu dùng <code>ddof=0</code> (population std) sẽ under-estimate variance khi n nhỏ.</li>
+      <li><code>stats.norm.ppf(0.975)</code>: percent point function (inverse CDF) của normal distribution, trả lại z-score mà 97.5% data nằm bên trái → 2.5% bên phải → 95% CI two-sided.</li>
+      <li><code>sem = std / sqrt(n)</code>: standard error of mean — độ lệch của mean estimate. n càng lớn, SEM càng nhỏ → CI càng hẹp.</li>
+      <li><strong>Bootstrap</strong>: resample 1000 lần với replacement, tính mean mỗi lần, lấy percentile 2.5% và 97.5% làm CI. Không cần giả sử normal distribution.</li>
+      <li><strong>Paired t-test</strong>: so sánh 2 hệ thống trên cùng seeds (paired), tính t-statistic và p-value. p &lt; 0.05 → reject H0.</li>
+      <li><strong>Permutation test</strong>: sign-flip — mỗi lần bốc dấu +/− cho mỗi diff, tính mean 10000 lần, đếm tỷ lệ |perm_mean| ≥ |obs_mean| → p-value. Không cần normal assumption.</li>
+      <li><strong>Cohen's d</strong>: mean_diff / std_diff — độ lớn effect. d &gt; 0.8 là large, 0.5 trung bình, &lt; 0.2 nhỏ.</li>
+    </ul>
+
+    <h3>4.4 Kiểm chứng số liệu</h3>
+    <ul>
+      <li>5 seeds <code>[0.81, 0.83, 0.80, 0.84, 0.82]</code> → mean=0.820, std=0.0158, 95% CI=[0.806, 0.834] — <strong>chạy thật</strong> bằng <code>compute_metrics.py</code></li>
+      <li>Bootstrap 1000 resamples → CI=[0.808, 0.832] — <strong>chạy thật</strong>, tương tự parametric CI (lệch ≤ 0.003)</li>
+      <li>Sample size n=294/group (power=0.80, delta=0.10, p1=0.70) — <strong>chạy thật</strong> bằng công thức two-proportion</li>
+      <li>Ablation: full=0.800, no_ret=0.650 (−15.0pp), no_rer=0.720 (−8.0pp), no_prm=0.770 (−3.0pp) — <strong>didactic simulation</strong> với 500 items, không phải live LLM run</li>
+      <li>t-test: t=3.849, p=0.0039; permutation: p=0.0012; Cohen's d=1.217 — <strong>chạy thật</strong> trên 10 seed pairs</li>
+    </ul>
+    <p>Bạn có thể chạy lại <code>python3 compute_metrics.py</code> để kiểm chứng mọi con số. Script in ra toàn bộ, và ghi <code>precomputed_data.json</code>.</p>
+  </section>
+
+  <section id="s5">
+    <h2>5. Thí nghiệm — 3 lab tương tác</h2>
+    <p>Ba lab dùng dữ liệu đã tính trước (precomputed) từ <code>compute_metrics.py</code>. Trong bản tương tác, bạn kéo slider, bấm nút để thay đổi tham số và quan sát kết quả cập nhật ngay lập tức.</p>
+    <ul>
+      <li><strong>Seed Explorer:</strong> kéo slider để xem từng seed — 10 seed cho 10 kết quả khác nhau, nên đừng tin 1 run duy nhất.</li>
+      <li><strong>CI Visualizer:</strong> kéo n để thấy half-width thu hẹp nhanh lúc đầu rồi chậm lại (diminishing returns).</li>
+      <li><strong>Ablation Matrix:</strong> chọn component để thấy delta — retriever −15pp là bottleneck.</li>
+    </ul>
+
+    <h3>5.1 Lab 1 — Seed Explorer (10 seeds)</h3>
+    <p>Dữ liệu 10 seed được generate với fixed RNG (seed=2350): <code>[0.81, 0.831, 0.851, 0.795, 0.822, 0.823, 0.814, 0.831, 0.793, 0.797]</code>.</p>
+    <table>
+      <thead><tr><th>Chỉ số</th><th>Giá trị</th></tr></thead>
+      <tbody>
+        <tr><td>Mean (10 seeds)</td><td><strong>0.8167</strong></td></tr>
+        <tr><td>Std</td><td><strong>0.0186</strong></td></tr>
+        <tr><td>95% CI</td><td><strong>[0.8051, 0.8283]</strong> (hiển thị [0.805, 0.828])</td></tr>
+        <tr><td>Min / Max</td><td><strong>0.793 / 0.851</strong></td></tr>
+        <tr><td>Seed 1 (ví dụ)</td><td>0.810</td></tr>
+      </tbody>
+    </table>
+    <p><strong>Đọc kết quả:</strong> nếu chỉ chạy seed 1, bạn thấy 0.810. Nhưng mean là 0.8167 — chạy 10 seeds cho kết quả khác biệt! Std=0.0186 cho biết độ biến động. CI [0.805, 0.828] là khoảng tin cậy 95%. Histogram counts theo bins [0.79, 0.80, 0.81, 0.82, 0.83, 0.84, 0.85] là <code>[3, 0, 2, 2, 2, 0]</code>.</p>
+
+    <h3>5.2 Lab 2 — CI Visualizer (CI half-width theo n)</h3>
+    <div class="math-block">$$\text{half-width} = z^* \times \frac{\text{std}}{\sqrt{n}}, \quad z^* = 1.96,\ \text{std} = 0.0158$$</div>
+    <p>Từ n=1 đến n=30 giảm mạnh (0.062 → 0.011), từ n=100 đến n=1000 chỉ giảm nhỏ (0.0062 → 0.0020). Bảng half-width precomputed:</p>
+    <table>
+      <thead><tr><th>n</th><th>1</th><th>2</th><th>3</th><th>5</th><th>10</th><th>20</th><th>30</th></tr></thead>
+      <tbody><tr><td>Half-width</td><td>0.06198</td><td>0.04383</td><td>0.03578</td><td>0.02772</td><td>0.0196</td><td>0.01386</td><td>0.01132</td></tr></tbody>
+    </table>
+    <table>
+      <thead><tr><th>n</th><th>50</th><th>100</th><th>200</th><th>300</th><th>500</th><th>1000</th></tr></thead>
+      <tbody><tr><td>Half-width</td><td>0.00877</td><td>0.0062</td><td>0.00438</td><td>0.00358</td><td>0.00277</td><td>0.00196</td></tr></tbody>
+    </table>
+    <p><strong>Đọc kết quả (n=30 mặc định):</strong> half-width=0.0113, full CI width=0.0226, CI với mean=0.82 là [0.809, 0.831], tương đương 18% of max (so với n=1). Còn 1pp (0.01) thì cần n ≥ 31. Chạy nhiều seeds giảm CI, nhưng sau n~30–50 diminishing returns — cần cân bằng giữa độ tin cậy và chi phí compute.</p>
+
+    <h3>5.3 Lab 3 — Ablation Matrix</h3>
+    <p>Dữ liệu ablation là <strong>didactic simulation</strong> trên 500 golden items: full=400/500 correct. Retriever critical for 75 items (remove → −15.0pp), reranker for 40 items (−8.0pp), prompt for 15 items (−3.0pp).</p>
+    <table>
+      <thead><tr><th>Configuration</th><th>Accuracy</th><th>Delta vs Full</th><th>Component Removed</th></tr></thead>
+      <tbody>
+        <tr><td>Full system</td><td><strong>0.800</strong></td><td>—</td><td>—</td></tr>
+        <tr><td>− Retriever</td><td>0.650</td><td><strong>−15.0 pp</strong></td><td>Retriever (tìm tài liệu)</td></tr>
+        <tr><td>− Reranker</td><td>0.720</td><td><strong>−8.0 pp</strong></td><td>Reranker (sắp xếp lại)</td></tr>
+        <tr><td>− Prompt tuning</td><td>0.770</td><td><strong>−3.0 pp</strong></td><td>Prompt tuning (tối ưu prompt)</td></tr>
+        <tr><td>− All components</td><td>0.540</td><td><strong>−26.0 pp</strong></td><td>Cả 3 component</td></tr>
+      </tbody>
+    </table>
+    <p><strong>Đọc ablation matrix:</strong> Retriever remove giảm nhiều nhất (−15pp) → bottleneck, priority 1 (cao nhất). Reranker −8pp (priority 2, trung bình). Prompt tuning −3pp (priority 3, ít quan trọng nhất). Nếu chỉ có 1 tuần để improve, chọn retriever. Đây là mô phỏng để học, <strong>không phải live LLM run</strong>.</p>
+
+    <h3>5.4 Kết quả thực nghiệm — tất cả tính từ Python</h3>
+    <ul>
+      <li>Seed Explorer: 10 seeds mean=0.8167, std=0.0186, CI=[0.8051, 0.8283] — <strong>chạy thật</strong> (RNG seed=2350)</li>
+      <li>CI Visualizer: half-widths tính bằng công thức z*×std/√n với std=0.0158 — <strong>chạy thật</strong> (bảng trước tính, JS render)</li>
+      <li>Ablation Matrix: full=0.800, −ret=0.650 (−15.0pp), −rer=0.720 (−8.0pp), −prm=0.770 (−3.0pp) — <strong>didactic simulation</strong>, không phải live LLM</li>
+    </ul>
+  </section>
+
+  <section id="s6">
+    <h2>6. Kỹ thuật — Statistical rigor trong production</h2>
+    <p>Trong production LLM system, statistical rigor không phải "nice to have" — nó là <strong>bắt buộc</strong> để tránh quyết định dựa trên luck.</p>
+
+    <h3>6.1 Ba nguyên tắc production</h3>
+    <ol>
+      <li><strong>Multi-seed eval CI/CD:</strong> mỗi pull request thay đổi model/prompt → chạy eval trên <strong>5–10 seeds</strong>, báo cáo mean±std. Nếu mean giảm nhưng std tăng, cần xem lại. Reject nếu CI overlap quá nhiều với baseline.</li>
+      <li><strong>Ablation before optimize:</strong> trước khi thay gì component, chạy ablation để biết component nào đang làm việc. <strong>Không improve cái không cần</strong> — retriever bottleneck thì improve retriever, không tối ưu prompt tuning trước.</li>
+      <li><strong>Statistical significance gate:</strong> khi so sánh 2 model, dùng <strong>paired t-test</strong> (cùng seeds) hoặc <strong>bootstrap</strong>. Chỉ merge khi p &lt; 0.05 và effect size d &gt; 0.3. Không merge trên "mean cao hơn 1%" — có thể chỉ là noise.</li>
+    </ol>
+
+    <h3>6.2 Sample size planning — trước khi chạy eval</h3>
+    <p>Khi thiết kế eval, bạn cần biết <strong>ít nhất bao nhiêu samples</strong> để detect cải thiện delta. Với delta=0.10 (10pp), p1=0.70 → p2=0.80, power=0.80, alpha=0.05:</p>
+    <div class="math-block">$$n = \frac{\left[z_{\alpha/2}\sqrt{2\bar{p}(1-\bar{p})} + z_{\beta}\sqrt{p_1(1-p_1)+p_2(1-p_2)}\right]^2}{(p_2-p_1)^2} = 294 \text{ per group}$$</div>
+    <p>Đọc: nếu muốn detect cải thiện từ 70% lên 80% với 80% tin rằng (power), cần <strong>294 samples mỗi nhóm</strong>. Nếu chỉ có 100 samples, power chỉ ~0.50 — 50% tỷ lệ miss cải thiện thật. <strong>Luôn tính sample size trước</strong>, không chạy eval rồi mới hỏi "đủ sample chưa?".</p>
+    <table>
+      <thead><tr><th>Delta (pp)</th><th>p1</th><th>p2</th><th>n/group (power=0.80)</th></tr></thead>
+      <tbody>
+        <tr><td>2</td><td>0.70</td><td>0.72</td><td>8080</td></tr>
+        <tr><td>5</td><td>0.70</td><td>0.75</td><td>1251</td></tr>
+        <tr><td>8</td><td>0.70</td><td>0.78</td><td>471</td></tr>
+        <tr><td><strong>10</strong></td><td><strong>0.70</strong></td><td><strong>0.80</strong></td><td><strong>294</strong></td></tr>
+        <tr><td>15</td><td>0.70</td><td>0.85</td><td>121</td></tr>
+        <tr><td>20</td><td>0.70</td><td>0.90</td><td>62</td></tr>
+      </tbody>
+    </table>
+    <p><strong>Trade-off:</strong> delta nhỏ (2pp) cần n=8080 — rất expensive. Delta lớn (20pp) cần n=62 — rẻ. Trong thực tế, chọn delta "có ý nghĩa practice" (vd: 5pp là tối thiểu để khác biệt với user) rồi tính n.</p>
+
+    <h3>6.3 Common failure modes trong production</h3>
+    <ul>
+      <li><strong>Single-run reporting:</strong> chạy 1 seed, báo 1 con số. Sếp hỏi "có significant không?" → không biết. Fix: luôn chạy 5+ seeds.</li>
+      <li><strong>Mean without std:</strong> báo "mean=0.82" không báo std. Không biết độ ổn định. Fix: luôn báo cáo mean±std.</li>
+      <li><strong>No CI:</strong> không biết khoảng nào chứa "giá trị thật". Fix: tính 95% CI bằng z-interval hoặc bootstrap.</li>
+      <li><strong>p-hacking:</strong> chạy nhiều test cho đến khi p &lt; 0.05. Fix: pre-register hypothesis, giữ alpha=0.05, chạy 1 test.</li>
+      <li><strong>Ignoring effect size:</strong> p &lt; 0.05 nhưng d=0.1 (nhỏ) → không có ý nghĩa practice. Fix: luôn báo cáo Cohen's d.</li>
+      <li><strong>Ablation trước improve:</strong> tối ưu prompt tuning mà không biết retriever là bottleneck. Fix: chạy ablation trước.</li>
+    </ul>
+
+    <h3>6.4 Production checklist — trước khi merge model/prompt change</h3>
+    <ol>
+      <li>Chạy eval trên <strong>≥ 5 seeds</strong></li>
+      <li>Báo cáo <strong>mean ± std</strong></li>
+      <li>Tính <strong>95% CI</strong> (z-interval hoặc bootstrap)</li>
+      <li>Chạy <strong>paired t-test</strong> vs baseline (p &lt; 0.05?)</li>
+      <li>Check <strong>Cohen's d</strong> (d &gt; 0.3?)</li>
+      <li>Nếu pipeline nhiều components, chạy <strong>ablation</strong> trước optimize</li>
+      <li>Tính <strong>sample size</strong> trước, đảm bảo đủ power</li>
+    </ol>
+  </section>
+
+  <section id="s7">
+    <h2>7. Đánh giá — Checklist, câu hỏi Socratic &amp; Mini project</h2>
+
+    <h3>7.1 Lesson progress (6 việc cần làm)</h3>
+    <ol>
+      <li>Chạy <code>python3 compute_metrics.py</code> — thấy output mean=0.820, std=0.0158, CI=[0.806, 0.834]</li>
+      <li>Mở HTML, kéo slider Seed Explorer — quan sát 10 seeds, mean=0.8167, std=0.0186</li>
+      <li>Kéo CI Visualizer slider — thấy half-width giảm khi n tăng (diminishing returns)</li>
+      <li>Đọc ablation matrix — xác định retriever là bottleneck (delta=−15.0pp)</li>
+      <li>Tính tay: mean của [0.81, 0.83, 0.80, 0.84, 0.82] = 0.820 (kiểm chứng bằng tay)</li>
+      <li>Giải thích vì sao single-run accuracy unreliable, và vì sao cần báo cáo mean±std</li>
+    </ol>
+
+    <h3>7.2 Câu hỏi Socratic — từ dẫn dắt suy luận</h3>
+    <p><strong>Q1 (Why) — Tại sao LLM output stochastic, và tại sao điều đó làm single-run accuracy unreliable?</strong></p>
+    <p>LLM dùng <strong>sampling</strong> (temperature &gt; 0) khi generate text — mỗi token được chọn ngẫu nhiên theo probability distribution. <strong>Mỗi seed</strong> cho một "random path" khác nhau: token khác nhau, reasoning path khác nhau, cuối cùng answer khác nhau. Single-run accuracy là <strong>1 point estimate</strong> từ 1 path — không nói lên <strong>variance</strong>. Ví dụ: seed 1 cho 0.810, seed 4 cho 0.795 — nếu chỉ chạy seed 1, bạn thấy 81.0% nhưng model có thể chỉ ~79.5% average. Cần <strong>chạy nhiều seeds</strong> để thấy distribution, báo cáo mean±std.</p>
+
+    <p><strong>Q2 (What) — Các khái niệm mean, std, SEM, CI khác nhau như thế nào? Bao nhiêu nên báo cáo?</strong></p>
+    <p><strong>Mean</strong>: center of distribution — accuracy trung bình. <strong>Std</strong>: spread — độ biến động giữa các runs. <strong>SEM</strong> = std/√n — độ lệch của mean estimate (không phải của 1 run). <strong>CI</strong>: khoảng tin cậy 95% chứa "giá trị thật" — range [mean − z*×SEM, mean + z*×SEM]. Báo cáo <strong>luôn cả mean và std</strong> (ví dụ: "0.820 ± 0.016"). CI tùy chọn nhưng nên báo cáo khi so sánh 2 hệ thống.</p>
+
+    <p><strong>Q3 (How) — Làm sao tính 95% CI bằng công thức, và làm sao đọc kết quả?</strong></p>
+    <p>Công thức: <strong>CI = mean ± z* × SEM</strong>, với z* = 1.96 (cho 95%), SEM = std/√n. Ví dụ: mean=0.820, std=0.0158, n=5 → SEM=0.00707 → CI = 0.820 ± 1.96×0.00707 = <strong>[0.806, 0.834]</strong>. Đọc: "Chúng ta 95% tin rằng accuracy thật nằm trong [80.6%, 83.4%]". Khi so sánh 2 hệ thống: nếu CI overlap nhiều → chưa chắc cải thiện là thật. <strong>Bootstrap</strong> (resample 1000 lần) cho CI tương tự [0.808, 0.832] — không cần giả sử normal.</p>
+
+    <p><strong>Q4 (What if) — Nếu chỉ chạy 1 seed và thấy accuracy=0.83, bạn có thể nói gì — và không thể nói gì?</strong></p>
+    <p><strong>Có thể nói:</strong> "Trên seed này, accuracy = 0.83". <strong>Không thể nói:</strong> "Model đạt 83%" (không biết average), "83% tốt hơn 80% baseline" (không biết cải thiện có ý nghĩa), "model ổn định" (không biết std). Nếu seed đó là seed tốt (lucky), accuracy thật có thể chỉ 0.79. <strong>Fix:</strong> chạy 5+ seeds, báo cáo mean±std. Ví dụ: 5 seeds [0.81, 0.83, 0.80, 0.84, 0.82] → mean=0.820, std=0.0158.</p>
+
+    <p><strong>Q5 (Trade-offs) — Nhiều seeds → CI hẹp hơn → tin cậy cao hơn, nhưng tốn compute. Balance thế nào?</strong></p>
+    <p><strong>Diminishing returns:</strong> CI half-width = z*×std/√n — n càng lớn, giảm nhanh lúc đầu, chậm sau. Từ n=1 đến n=30: half-width 0.062 → 0.011 (giảm mạnh). Từ n=100 đến n=1000: 0.0062 → 0.0020 (giảm chậm). <strong>Balance:</strong> n=20–30 là "sweet spot" — CI khá hẹp, compute khá rẻ. Nếu delta nhỏ (2pp), cần n=8080 (expensive) — lúc đó nên xem lại delta có ý nghĩa practice không. <strong>Rule of thumb:</strong> chạy 5–10 seeds cho quick check, 20–30 cho decision quan trọng.</p>
+
+    <p><strong>Q6 (Failure) — Nếu CI của 2 hệ thống overlap, bạn kết luận gì — và không kết luận gì?</strong></p>
+    <p><strong>Overlap mạnh:</strong> KHÔNG THỂ kết luận hệ thống B tốt hơn A — cải thiện có thể là noise. Cần chạy thêm seeds, hoặc dùng hypothesis test. <strong>Overlap nhỏ/không overlap:</strong> cải thiện CÓ THỂ thật, nhưng vẫn cần check p-value và effect size. <strong>Quan trọng:</strong> CI overlap không đồng nghĩa "không significant" — đó chỉ là visual heuristic. <strong>Dùng paired t-test</strong> (p &lt; 0.05?) và <strong>Cohen's d</strong> (d &gt; 0.3?) để quyết định chính xác. Ví dụ: CI overlap nhiều nhưng paired t-test cho p=0.0039 → reject H0, cải thiện là thật.</p>
+
+    <p><strong>Q7 (Verification) — Làm sao kiểm chứng mean=0.820 và std=0.0158 là đúng, không phải lỗi tính?</strong></p>
+    <p><strong>Hand calculation:</strong> mean = (0.81+0.83+0.80+0.84+0.82)/5 = 4.10/5 = <strong>0.820</strong>. Variance = [(0.81−0.82)² + (0.83−0.82)² + (0.80−0.82)² + (0.84−0.82)² + (0.82−0.82)²] / 4 = [0.0001+0.0001+0.0004+0.0004+0]/4 = 0.001/4 = 0.00025 → std = √0.00025 = <strong>0.0158</strong>. <strong>Python check:</strong> chạy <code>python3 compute_metrics.py</code>. <strong>Bootstrap check:</strong> resample 1000 lần → CI=[0.808, 0.832] ≈ parametric CI [0.806, 0.834] (lệch ≤ 0.003) → xác nhận đúng.</p>
+
+    <p><strong>Q8 (Connection) — Statistical rigor liên quan đến các bài trước và bài sau trong chương 23 thế nào?</strong></p>
+    <p><strong>Liên kết ngược:</strong> Bài 23.1 (Golden sets) tạo bộ dữ liệu đánh giá — statistical rigor dùng golden set đó để chạy nhiều seeds, tính mean±std, CI. Nếu golden set quá nhỏ (50 items), variance cao → cần nhiều seeds hơn. <strong>Liên kết tiến:</strong> Bài 23.6 (Regression Detection) áp dụng hypothesis testing và power analysis từ bài này để thiết kế threshold gate phát hiện regression. Bài 23.7 (Human Eval) dùng statistical rigor để tính sample size cho annotation. <strong>Connection với chapter trước:</strong> experimental design ở đầu sách (chapter 2 — train/test split; chapter 3 bài 3.2 — cross-validation, significance testing) cũng dùng statistical rigor — LLM eval chỉ là ứng dụng cụ thể cùng nguyên tắc.</p>
+
+    <p><strong>Q9 (Application) — Trong một dự án production thực tế, bạn áp dụng statistical rigor như thế nào?</strong></p>
+    <p><strong>Ví dụ 1 — Chatbot customer service:</strong> mỗi pull request thay đổi prompt → chạy eval trên 5 seeds trên 200 golden questions. Báo cáo mean±std. Nếu mean tăng 2pp nhưng std tăng từ 0.015 lên 0.03 → xem lại (model less stable). Merge chỉ khi p &lt; 0.05 (paired t-test vs baseline). <strong>Ví dụ 2 — RAG pipeline:</strong> trước khi improve, chạy ablation: remove retriever (−15pp), remove reranker (−8pp), remove prompt (−3pp) → biết retriever là bottleneck → focus vào retriever (thử hybrid search, better embeddings), không tối ưu prompt trước. <strong>Ví dụ 3 — Model A/B testing:</strong> khi deploy 2 model, chạy paired t-test trên cùng user queries. Báo cáo Cohen's d. Chỉ switch model khi d &gt; 0.3 và p &lt; 0.05.</p>
+
+    <h3>7.3 Mastery Checklist</h3>
+    <ul>
+      <li>Giải thích được tại sao single-run accuracy unreliable (LLM stochastic)</li>
+      <li>Tính được mean và std bằng tay từ 5 seed scores</li>
+      <li>Tính được 95% CI bằng công thức z*×SEM, và đọc được kết quả</li>
+      <li>Phân biệt được mean, std, SEM, CI — bao nhiêu nên báo cáo</li>
+      <li>Hiểu được paired t-test, p-value, one-sided vs two-sided</li>
+      <li>Hiểu được bootstrap CI và khi nào dùng bootstrap thay vì z-interval</li>
+      <li>Thiết kế được ablation study: remove từng component, đo delta, xác định bottleneck</li>
+      <li>Tính được sample size cho power=0.80, delta=0.10 (n=294)</li>
+      <li>Hiểu được diminishing returns của CI vs n, và chọn n hợp lý (20–30 sweet spot)</li>
+      <li>Áp dụng được statistical rigor checklist trước khi merge model/prompt change</li>
+    </ul>
+
+    <h3>7.4 Mini project — statistical rigor cho RAG pipeline</h3>
+    <ol>
+      <li>Chọn 1 RAG pipeline có sẵn (hoặc dùng pipeline mô phỏng trong bài này).</li>
+      <li>Chạy eval trên <strong>10 seeds</strong>, ghi lại accuracy mỗi seed.</li>
+      <li>Tính <strong>mean, std, SEM, 95% CI</strong> (dùng công thức hoặc scipy).</li>
+      <li>Chạy <strong>bootstrap</strong> (1000 resamples) để so sánh CI với parametric.</li>
+      <li>Thiết kế <strong>ablation</strong>: remove retriever, reranker, prompt tuning → đo delta.</li>
+      <li>Báo cáo: "mean=X ± std, 95% CI=[lo, hi], bottleneck=[component] (delta=Ypp)".</li>
+      <li>(Bonus) Chạy <strong>paired t-test</strong> vs baseline nếu có.</li>
+    </ol>
+    <p><strong>Tiêu chí đánh giá:</strong> Báo cáo đúng (không bịa), CI đúng, ablation đúng bottleneck, có code hoặc script minh chứng.</p>
+  </section>
+
+  <section id="s8">
+    <h2>8. Tóm tắt &amp; bản đồ kiến thức</h2>
+    <ul>
+      <li><strong>Seed variance:</strong> LLM stochastic → chạy nhiều seeds, không tin 1 run.</li>
+      <li><strong>Mean + std:</strong> luôn báo cáo cả 2, không chỉ mean.</li>
+      <li><strong>CI:</strong> khoảng tin cậy 95% = mean ± z*×SEM. Bootstrap thay thế khi không normal.</li>
+      <li><strong>Hypothesis test:</strong> paired t-test / permutation — p &lt; 0.05 → significant.</li>
+      <li><strong>Ablation:</strong> remove từng component → tìm bottleneck (retriever −15pp = bottleneck).</li>
+      <li><strong>Sample size:</strong> tính trước — n=294 cho delta=10pp, power=0.80.</li>
+      <li><strong>Diminishing returns:</strong> n~30 sweet spot, sau đó giảm chậm.</li>
+      <li><strong>Production checklist:</strong> 5+ seeds, mean±std, CI, t-test, ablation, sample size.</li>
+    </ul>
+
+    <h3>Bảng thuật ngữ</h3>
+    <table>
+      <thead><tr><th>Thuật ngữ</th><th>Định nghĩa</th></tr></thead>
+      <tbody>
+        <tr><td><code>seed</code></td><td>Hạt giống ngẫu nhiên — mỗi seed cho random path khác nhau khi LLM sampling.</td></tr>
+        <tr><td><code>variance / std</code></td><td>Độ biến động giữa các runs — std = √variance, dùng sample std (n−1).</td></tr>
+        <tr><td><code>SEM</code></td><td>Standard error of mean = std/√n — độ lệch của mean estimate.</td></tr>
+        <tr><td><code>CI (95%)</code></td><td>Confidence interval — khoảng tin cậy chứa "giá trị thật" với 95% tin rằng.</td></tr>
+        <tr><td><code>bootstrap</code></td><td>Resample với replacement 1000 lần → CI không cần normal assumption.</td></tr>
+        <tr><td><code>p-value</code></td><td>Xác suất thấy data extreme nếu H0 đúng — p &lt; 0.05 → reject H0.</td></tr>
+        <tr><td><code>effect size (Cohen's d)</code></td><td>mean_diff/std_diff — độ lớn effect: d &gt; 0.8 large, 0.5 medium, &lt; 0.2 small.</td></tr>
+        <tr><td><code>ablation</code></td><td>Remove từng component → đo delta → tìm bottleneck.</td></tr>
+        <tr><td><code>power</code></td><td>1 − beta = tỷ lệ detect cải thiện thật (thường 0.80).</td></tr>
+        <tr><td><code>diminishing returns</code></td><td>Nhiều hơn không tốt hơn — CI giảm chậm khi n lớn do √n.</td></tr>
+      </tbody>
+    </table>
+
+    <p style="margin-top:24px;font-size:0.9em;color:#5d6675">AIBook - Chapter 23.5 - Statistical Rigor · run_label: PRECOMPUTED FROM PYTHON - compute_metrics.py</p>
+  </section>
+
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>
