@@ -288,6 +288,361 @@ footer.end { text-align: center; color: var(--muted); font-size: 13px; margin-to
 <p>Ghép từ các base: <code>hard_voting</code>, <code>soft_voting</code> (cùng 6 base), <code>stacking</code> (base = rf + gb + svc_rbf, final = LogisticRegression, cv=5, <code>stack_method="predict_proba"</code>), <code>bagged_gb</code> (10 bản sao GradientBoosting <code>n_estimators=50</code>).</p>
 
 </section>
+<section class="card" id="s4b">
+<h2><span class="num">04b</span> 4b. Code First — 18 bước tái lập experiment</h2>
+<p>Toàn bộ code đóng gói trong 18 bước — gõ tay từng dòng để tạo muscle memory. Mỗi bước có code, ý nghĩa từng dòng, và kết quả mong đợi.</p>
+
+<h3>Bước 1 — Import thư viện (setup)</h3>
+<pre class="code"><code class="language-python">from pathlib import Path
+import json
+import numpy as np
+import pandas as pd
+import matplotlib
+matplotlib.use(&quot;Agg&quot;)
+import matplotlib.pyplot as plt
+from sklearn.datasets import make_moons
+from sklearn.ensemble import (
+    BaggingClassifier,
+    GradientBoostingClassifier,
+    RandomForestClassifier,
+    StackingClassifier,
+    VotingClassifier,
+)
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score
+from sklearn.model_selection import train_test_split
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
+from sklearn.tree import DecisionTreeClassifier</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>from pathlib import Path</code>: import class <code>Path</code> — đối tượng đường dẫn của thư viện chuẩn <code>pathlib</code>, cho phép <code>Path.cwd()</code> (thư mục hiện tại) và ghép đường dẫn bằng <code>/</code>.</li>
+<li><code>import json</code>: import thư viện chuẩn <code>json</code> — đọc file JSON thành dict Python (dùng ở Bước 2).</li>
+<li><code>import numpy as np</code>: import NumPy với bí danh <code>np</code> — thư viện mảng số; sẽ dùng <code>np.bincount</code>, <code>np.round</code>, <code>np.arange</code>.</li>
+<li><code>import pandas as pd</code>: import pandas với bí danh <code>pd</code> — bảng dữ liệu kiểu bảng tính (DataFrame); dùng để đọc CSV và dựng bảng so sánh 10 mô hình.</li>
+<li><code>import matplotlib</code>: import thư viện vẽ đồ thị matplotlib (chưa vẽ gì ở dòng này).</li>
+<li><code>matplotlib.use(&quot;Agg&quot;)</code>: chọn backend đồ thị &quot;Agg&quot; — vẽ ngoại tuyến (headless), không cần cửa sổ đồ hoạ; sau đó <code>plt.show()</code> thành no-op (không làm gì), an toàn khi chạy trên server/Colab.</li>
+<li><code>import matplotlib.pyplot as plt</code>: import module con <code>pyplot</code> với bí danh <code>plt</code> — API vẽ <code>barh</code>, <code>subplots</code> dùng ở Bước 15–18.</li>
+<li><code>from sklearn.datasets import make_moons</code>: import hàm sinh dữ liệu giả <code>make_moons</code> — 2 lớp hình bán nguyệt xen kẽ, benchmark kinh điển cho phân loại phi tuyến.</li>
+<li><code>from sklearn.ensemble import (BaggingClassifier, GradientBoostingClassifier, RandomForestClassifier, StackingClassifier, VotingClassifier)</code>: import 5 lớp ensemble của scikit-learn; viết trong ngoặc tròn nhiều dòng cho gọn — đây chính là các chiến lược bầu cử (voting), gói (bagging), gộp có học (stacking) và gradient boosting của bài.</li>
+<li><code>from sklearn.linear_model import LogisticRegression</code>: import Logistic Regression — mô hình tuyến tính cho phân loại; vừa làm base learner, vừa làm meta-learner của stacking.</li>
+<li><code>from sklearn.metrics import accuracy_score</code>: import hàm tính accuracy = số dự đoán đúng / tổng số mẫu (thuần 0.0–1.0).</li>
+<li><code>from sklearn.model_selection import train_test_split</code>: import hàm chia dữ liệu thành tập train và tập test.</li>
+<li><code>from sklearn.neighbors import KNeighborsClassifier</code>: import KNN — phân loại theo k láng giềng gần nhất.</li>
+<li><code>from sklearn.pipeline.make_pipeline</code> (đúng cú pháp: <code>from sklearn.pipeline import make_pipeline</code>): import <code>make_pipeline</code> — ghép nhiều bước (scale + mô hình) thành một estimator duy nhất, tránh rò rỉ dữ liệu giữa các bước.</li>
+<li><code>from sklearn.preprocessing import StandardScaler</code>: import StandardScaler — chuẩn hoá feature về mean=0, std=1; bắt buộc cho SVC và Logistic Regression.</li>
+<li><code>from sklearn.svm import SVC</code>: import Support Vector Classifier — mô hình SVM cho phân loại, dùng kernel RBF trong bài.</li>
+<li><code>from sklearn.tree import DecisionTreeClassifier</code>: import cây quyết định — ở đây dùng đúng MỘT cây để so sánh với ensemble.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> không output — import im lặng (chỉ báo lỗi ImportError nếu thiếu thư viện).</p>
+
+<h3>Bước 2 — Seed, đường dẫn thư mục, đọc file kết quả JSON</h3>
+<pre class="code"><code class="language-python">RANDOM_STATE = 42
+HERE = Path.cwd()
+if not (HERE / &quot;lesson_7_10_solutions.json&quot;).exists():  # fallback neu chay tu thu muc khac
+    HERE = Path(&quot;chapter7_10&quot;)
+
+payload = json.loads((HERE / &quot;lesson_7_10_solutions.json&quot;).read_text(encoding=&quot;utf-8&quot;))
+print(&quot;meta:&quot;, payload[&quot;meta&quot;][&quot;dataset&quot;], &quot;|&quot;, payload[&quot;meta&quot;][&quot;split&quot;])
+print(&quot;base_learners:&quot;, payload[&quot;meta&quot;][&quot;base_learners&quot;])
+print(&quot;comparison rows:&quot;, len(payload[&quot;comparison&quot;]))</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>RANDOM_STATE = 42</code>: hằng số seed — mọi thao tác random (chia split, khởi tạo cây/rừng) dùng seed 42 để kết quả tái lập giống hệt nhau mỗi lần chạy.</li>
+<li><code>HERE = Path.cwd()</code>: lấy thư mục làm việc hiện tại (current working directory) dưới dạng <code>Path</code>.</li>
+<li><code>if not (HERE / &quot;lesson_7_10_solutions.json&quot;).exists():</code>: kiểm tra file JSON có nằm trong thư mục hiện tại không; <code>HERE / &quot;tên file&quot;</code> ghép đường dẫn; <code>.exists()</code> trả True/False; <code>not</code> đảo ngược — nghĩa là &quot;nếu KHÔNG thấy file thì...&quot;.</li>
+<li><code>HERE = Path(&quot;chapter7_10&quot;)</code>: fallback tương đối — gán lại <code>HERE</code> vào thư mục bài khi chạy từ thư mục khác (vd: repo root).</li>
+<li><code>payload = json.loads((HERE / &quot;lesson_7_10_solutions.json&quot;).read_text(encoding=&quot;utf-8&quot;))</code>: <code>read_text(encoding=&quot;utf-8&quot;)</code> đọc file thành chuỗi UTF-8, <code>json.loads</code> chuyển chuỗi JSON → dict Python; biến <code>payload</code> giờ chứa <code>meta</code> và <code>comparison</code>.</li>
+<li><code>print(&quot;meta:&quot;, payload[&quot;meta&quot;][&quot;dataset&quot;], &quot;|&quot;, payload[&quot;meta&quot;][&quot;split&quot;])</code>: in 2 chuỗi meta đã ghi sẵn trong JSON (tên dataset và cách split).</li>
+<li><code>print(&quot;base_learners:&quot;, payload[&quot;meta&quot;][&quot;base_learners&quot;])</code>: in danh sách tên 6 base learner.</li>
+<li><code>print(&quot;comparison rows:&quot;, len(payload[&quot;comparison&quot;]))</code>: <code>len()</code> đếm số phần tử mảng <code>comparison</code> = số mô hình so sánh.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> 3 dòng —</p><pre class="code"><code class="language-text">meta: make_moons(n_samples=500, noise=0.30, random_state=42) | 75/25 stratify, random_state=42
+base_learners: ['log_reg', 'svc_rbf', 'rf', 'gb', 'knn', 'tree']
+comparison rows: 10</code></pre>
+
+<h3>Bước 3 — Tạo dữ liệu Two Moons và chia train/test</h3>
+<pre class="code"><code class="language-python">X, y = make_moons(n_samples=500, noise=0.30, random_state=RANDOM_STATE)
+Xtr, Xte, ytr, yte = train_test_split(
+    X, y, test_size=0.25, random_state=RANDOM_STATE, stratify=y
+)
+print(f&quot;X={X.shape}, counts={np.bincount(y).tolist()}, train={len(Xtr)}, test={len(Xte)}&quot;)</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>make_moons(n_samples=500, noise=0.30, random_state=RANDOM_STATE)</code>: sinh 500 mẫu 2 chiều — <code>X</code> shape (500, 2), <code>y</code> nhãn 2 lớp (0/1) dạng 2 bán nguyệt xen kẽ; <code>noise=0.30</code> cho nhiễu khá cao nên ranh giới khó; <code>random_state=42</code> để dữ liệu giống nhau mọi lần chạy. Hàm trả về tuple nên gán <code>X, y = ...</code>.</li>
+<li><code>train_test_split(X, y, test_size=0.25, ...)</code>: chia 75/25 — test chiếm 25% = 125 mẫu, train = 375 mẫu; trả về 4 mảng <code>Xtr, Xte, ytr, yte</code> (feature và nhãn của từng tập) theo đúng thứ tự này.</li>
+<li><code>random_state=RANDOM_STATE</code>: seed cho cách xáo trộn trước khi chia — kết quả split tái lập được.</li>
+<li><code>stratify=y</code>: giữ tỉ lệ 2 lớp (250/250) như nhau ở CẢ train lẫn test — tránh lệch phân bố lớp.</li>
+<li><code>print(f&quot;X={X.shape}, ...&quot;)</code>: f-string chèn giá trị biến; <code>X.shape</code> là tuple kích thước, <code>np.bincount(y).tolist()</code> đếm số mẫu mỗi lớp (0 và 1) rồi chuyển sang list, <code>len(Xtr)</code>/<code>len(Xte)</code> đếm số dòng.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> <code>X=(500, 2), counts=[250, 250], train=375, test=125</code> (theo checklist trong lesson_7_10_stacking_ensemble_comparison.ipynb)</p>
+
+<h3>Bước 4 — Khai báo 6 base learners (dictionary)</h3>
+<pre class="code"><code class="language-python">base = {
+    &quot;log_reg&quot;: make_pipeline(
+        StandardScaler(), LogisticRegression(max_iter=1000, random_state=RANDOM_STATE)),
+    &quot;svc_rbf&quot;: make_pipeline(
+        StandardScaler(), SVC(kernel=&quot;rbf&quot;, C=5, probability=True, random_state=RANDOM_STATE)),
+    &quot;rf&quot;: RandomForestClassifier(n_estimators=100, random_state=RANDOM_STATE),
+    &quot;gb&quot;: GradientBoostingClassifier(
+        n_estimators=100, learning_rate=0.1, max_depth=3, random_state=RANDOM_STATE),
+    &quot;knn&quot;: KNeighborsClassifier(n_neighbors=5),
+    &quot;tree&quot;: DecisionTreeClassifier(random_state=RANDOM_STATE),
+}</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>base = {...}</code>: dictionary ánh xạ tên mô hình (string) → estimator CHƯA fit; thứ tự các key chính là thứ tự in ra ở Bước 7.</li>
+<li><code>make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, random_state=RANDOM_STATE))</code>: pipeline 2 bước — chuẩn hoá feature rồi huấn luyện logistic; <code>max_iter=1000</code> tăng số vòng lặp tối ưu để hội tụ (mặc định 100 có thể không đủ).</li>
+<li><code>make_pipeline(StandardScaler(), SVC(kernel=&quot;rbf&quot;, C=5, probability=True, ...))</code>: SVC với <code>kernel=&quot;rbf&quot;</code> (hàm nhân radial — ranh giới phi tuyến); <code>C=5</code> là hệ số phạt lỗi (lớn → fit sát dữ liệu hơn); <code>probability=True</code> bật ước lượng xác suất <code>predict_proba</code> — BẮT BUỘC cho soft voting và stacking, thiếu là báo lỗi.</li>
+<li><code>RandomForestClassifier(n_estimators=100, ...)</code>: rừng ngẫu nhiên gồm 100 cây quyết định — mỗi cây được train trên bootstrap sample khác nhau (bagging trên cây).</li>
+<li><code>GradientBoostingClassifier(n_estimators=100, learning_rate=0.1, max_depth=3, ...)</code>: boosting tuần tự 100 cây; cây sau sửa lỗi của cây trước; <code>learning_rate=0.1</code> bước học nhỏ (chậm nhưng ít overfit), <code>max_depth=3</code> cây hẹp.</li>
+<li><code>KNeighborsClassifier(n_neighbors=5)</code>: KNN với k=5 — dự đoán theo phiếu đa số của 5 láng giềng gần nhất trong không gian feature.</li>
+<li><code>DecisionTreeClassifier(random_state=RANDOM_STATE)</code>: MỘT cây quyết định duy nhất — mô hình &quot;đơn&quot; làm mốc so sánh với ensemble.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> không output — dict <code>base</code> được định nghĩa trong bộ nhớ (gõ sai tên tham số sẽ báo TypeError ngay).</p>
+
+<h3>Bước 5 — Huấn luyện (fit) cả 6 mô hình</h3>
+<pre class="code"><code class="language-python">for m in base.values():
+    m.fit(Xtr, ytr)</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>base.values()</code>: duyệt các estimator trong dict (bỏ qua key tên).</li>
+<li><code>m.fit(Xtr, ytr)</code>: huấn luyện mô hình trên tập train — <code>Xtr</code> (375×2 feature), <code>ytr</code> (375 nhãn); <code>fit</code> ghi tham số nội bộ (trọng số, cấu trúc cây...) vào chính object <code>m</code>.</li>
+<li>Side effect: sau vòng lặp, cả 6 model trong <code>base</code> đã fit và sẵn sàng gọi <code>.predict()</code> — đây là lý do bước này KHÔNG in ra gì.</li>
+<li>Đây là vòng lặp <code>for</code> có thụt lề 4 khoảng trắng — Python quy định khối lệnh phải thụt lề.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> không output — 6 lần fit im lặng (mất khoảng 1–3 giây). Với sklearn ≥ 1.9 có thể xuất hiện <code>FutureWarning</code> về <code>SVC(probability=True)</code> — đây chỉ là cảnh báo deprecated (sẽ bỏ ở bản 1.11), KHÔNG phải lỗi, kết quả vẫn đúng; bạn có thể bỏ qua.</p>
+
+<h3>Bước 6 — Định nghĩa hàm `evaluate` (tính accuracy)</h3>
+<pre class="code"><code class="language-python">def evaluate(name, model):
+    tr = float(accuracy_score(ytr, model.predict(Xtr)))
+    te = float(accuracy_score(yte, model.predict(Xte)))
+    return {&quot;model&quot;: name, &quot;train_acc&quot;: round(tr, 4), &quot;test_acc&quot;: round(te, 4)}</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>def evaluate(name, model):</code>: định nghĩa hàm helper nhận vào tên mô hình (string) và model ĐÃ fit; thụt lề 4 khoảng trắng cho thân hàm.</li>
+<li><code>model.predict(Xtr)</code> / <code>model.predict(Xte)</code>: dự đoán nhãn cho toàn bộ mẫu train và test — model phải fit trước (Bước 5) nếu không sẽ lỗi &quot;not fitted&quot;.</li>
+<li><code>accuracy_score(ytr, ...)</code>: so sánh dự đoán với nhãn thật, trả về tỉ lệ đúng (0.0–1.0).</li>
+<li><code>float(...)</code>: ép kiểu numpy scalar sang Python float để làm tròn gọn.</li>
+<li><code>round(tr, 4)</code>: làm tròn 4 chữ số thập phân (vd 0.9467) cho khớp file CSV.</li>
+<li><code>return {&quot;model&quot;: name, ...}</code>: trả về dict 1 dòng dữ liệu — sẽ được nối vào list <code>rows</code> ở Bước 7.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> không output — chỉ định nghĩa hàm (gõ đúng thì im lặng; gõ sai cú pháp thì SyntaxError).</p>
+
+<h3>Bước 7 — Chạy `evaluate` cho 6 base learners và in bảng</h3>
+<pre class="code"><code class="language-python">rows = [evaluate(n, m) for n, m in base.items()]
+for r in rows:
+    print(f&quot;{r['model']:&lt;12} train={r['train_acc']:.3f} test={r['test_acc']:.3f}&quot;)</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>rows = [evaluate(n, m) for n, m in base.items()]</code>: list comprehension — duyệt từng cặp (tên, model) từ <code>base.items()</code> và gọi <code>evaluate</code>, thu về list 6 dict; thứ tự theo thứ tự khai báo ở Bước 4 (log_reg, svc_rbf, rf, gb, knn, tree).</li>
+<li><code>for r in rows:</code> duyệt từng dict vừa tạo.</li>
+<li>f-string <code>{r['model']:&lt;12}</code>: căn trái (align left) trong khung 12 ký tự để cột tên thẳng hàng; <code>{r['train_acc']:.3f}</code> in số thực với đúng 3 chữ số thập phân (0.9467 → 0.947).</li>
+<li>Chú ý <code>r['model']</code> dùng nháy đơn bên trong f-string dùng nháy kép — nếu gõ trùng nháy sẽ SyntaxError.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> 6 dòng (theo outputs/lesson_7_10_metrics.csv, làm tròn 3 số), đúng thứ tự dict:</p><pre class="code"><code class="language-text">log_reg      train=0.851 test=0.832
+svc_rbf      train=0.928 test=0.912
+rf           train=1.000 test=0.904
+gb           train=0.989 test=0.904
+knn          train=0.928 test=0.920
+tree         train=1.000 test=0.920</code></pre>
+
+<h3>Bước 8 — Hard voting và Soft voting</h3>
+<pre class="code"><code class="language-python">hard = VotingClassifier(estimators=list(base.items()), voting=&quot;hard&quot;).fit(Xtr, ytr)
+soft = VotingClassifier(estimators=list(base.items()), voting=&quot;soft&quot;).fit(Xtr, ytr)</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>VotingClassifier(estimators=...)</code>: ensemble bầu cử — tham số <code>estimators</code> yêu cầu list các cặp (tên, model); <code>base.items()</code> trả iterator các cặp đó nên cần <code>list(...)</code> để chuyển thành list.</li>
+<li><code>voting=&quot;hard&quot;</code>: bầu cử CỨNG — mỗi model 1 phiếu, lớp nào nhiều phiếu nhất thắng; không cần xác suất, bỏ qua mức tin cậy của từng model.</li>
+<li><code>voting=&quot;soft&quot;</code>: bầu cử MỀM — trung bình <code>predict_proba</code> của 6 model rồi chọn lớp có xác suất cao nhất; nhờ SVC đã bật <code>probability=True</code> ở Bước 4 nên chạy được.</li>
+<li><code>.fit(Xtr, ytr)</code>: huấn luyện ensemble trên tập train (fit lại các estimator theo pipeline của VotingClassifier).</li>
+<li>So sánh với nhau: hard đơn giản nhưng &quot;vô tình&quot; với model chắc; soft trọng số theo xác suất nhưng nhạy với xác suất bị sai calibration.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> không output — 2 ensemble <code>hard</code>, <code>soft</code> được fit (mất vài giây).</p>
+
+<h3>Bước 9 — Stacking (meta-learner 2 tầng)</h3>
+<pre class="code"><code class="language-python">stack = StackingClassifier(
+    estimators=[(&quot;rf&quot;, base[&quot;rf&quot;]), (&quot;gb&quot;, base[&quot;gb&quot;]), (&quot;svc&quot;, base[&quot;svc_rbf&quot;])],
+    final_estimator=LogisticRegression(max_iter=1000),
+    cv=5, stack_method=&quot;predict_proba&quot;, n_jobs=-1,
+).fit(Xtr, ytr)</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>StackingClassifier</code>: học 2 tầng — tầng dưới (base learners) dự đoán, tầng trên (meta-learner) học cách blend tối ưu thay vì rule cứng như voting.</li>
+<li><code>estimators=[(&quot;rf&quot;, ...), (&quot;gb&quot;, ...), (&quot;svc&quot;, ...)]</code>: chỉ 3 base tham gia stacking — random forest, gradient boosting và SVC (tên &quot;svc&quot; khác key &quot;svc_rbf&quot; trong dict <code>base</code>).</li>
+<li><code>final_estimator=LogisticRegression(max_iter=1000)</code>: meta-learner là logistic regression tuyến tính, học trên ma trận meta-features (dự đoán của tầng dưới).</li>
+<li><code>cv=5</code>: 5-fold cross-validation để sinh out-of-fold predictions — CHỐNG rò rỉ dữ liệu: meta-learner chỉ học trên dự đoán của base models khi base chưa thấy fold đó, nên không &quot;học tủ&quot;.</li>
+<li><code>stack_method=&quot;predict_proba&quot;</code>: meta-features là XÁC SUẤT (không phải nhãn cứng) — yêu cầu base có <code>predict_proba</code> (SVC phải <code>probability=True</code>).</li>
+<li><code>n_jobs=-1</code>: dùng toàn bộ CPU core để chạy các fold song song cho nhanh.</li>
+<li><code>.fit(Xtr, ytr)</code>: fit cả 2 tầng; sau đó xuất thuộc tính <code>estimators_</code> (base đã fit) và <code>final_estimator_</code> (meta đã fit) — dấu <code>_</code> cuối là quy ước &quot;đã fit&quot; của sklearn.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> không output — mất khoảng 2–10 giây (cross-validation 5 fold × 3 model).</p>
+
+<h3>Bước 10 — Bagging của Gradient Boosting</h3>
+<pre class="code"><code class="language-python">bag = BaggingClassifier(
+    estimator=GradientBoostingClassifier(
+        n_estimators=50, learning_rate=0.1, max_depth=3, random_state=RANDOM_STATE),
+    n_estimators=10, random_state=RANDOM_STATE,
+).fit(Xtr, ytr)</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>BaggingClassifier</code>: bagging = train N bản sao cùng một loại mô hình trên các bootstrap sample (lấy mẫu lại CÓ hoàn lại) rồi bầu phiếu — giảm phương sai (variance).</li>
+<li><code>estimator=GradientBoostingClassifier(...)</code>: base của bagging là gradient boosting với 50 cây (nhẹ hơn 100 cây ở Bước 4 để hợp lý về thời gian).</li>
+<li><code>n_estimators=10</code> (thuộc BaggingClassifier): 10 bản sao GB — CHÚ Ý không nhầm với <code>n_estimators=50</code> bên trong GB (số cây MỖI bản sao); hai tham số trùng tên nằm ở 2 cấp khác nhau.</li>
+<li><code>learning_rate=0.1</code>, <code>max_depth=3</code>: giữ đúng cấu hình GB như Bước 4 cho công bằng.</li>
+<li><code>.fit(Xtr, ytr)</code>: fit 10 bản GB trên cùng tập train.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> không output — fit 10 bản GradientBoosting, mất vài giây.</p>
+
+<h3>Bước 11 — Ghép 10 mô hình vào bảng, sort và in</h3>
+<pre class="code"><code class="language-python">rows += [evaluate(&quot;hard_voting&quot;, hard), evaluate(&quot;soft_voting&quot;, soft),
+         evaluate(&quot;stacking&quot;, stack), evaluate(&quot;bagged_gb&quot;, bag)]
+reproduced = pd.DataFrame(rows).sort_values(&quot;test_acc&quot;, ascending=False).reset_index(drop=True)
+reproduced[&quot;gap&quot;] = (reproduced[&quot;train_acc&quot;] - reproduced[&quot;test_acc&quot;]).round(4)
+print(reproduced.to_string(index=False))
+print(f&quot;\nbest test = {reproduced['test_acc'].max():.3f}, &quot;
+      f&quot;worst test = {reproduced['test_acc'].min():.3f}&quot;)</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>rows += [...]</code>: nối thêm 4 dòng ensemble (đánh giá như nhau qua hàm <code>evaluate</code>) vào list 6 base → tổng 10 dòng.</li>
+<li><code>pd.DataFrame(rows)</code>: list of dict → bảng DataFrame 10 hàng × 3 cột (model, train_acc, test_acc).</li>
+<li><code>.sort_values(&quot;test_acc&quot;, ascending=False)</code>: sắp xếp theo cột <code>test_acc</code> GIẢM DẪN — mô hình tốt nhất lên đầu. Lưu ý: 5 mô hình cùng 0.920 sẽ xuất hiện theo thứ tự KHÔNG xác định (sort không ổn định với giá trị bằng nhau) — chỉ tập 5 tên là cố định.</li>
+<li><code>.reset_index(drop=True)</code>: sau khi sort, đánh lại index 0..9 và BỎ index cũ (drop=True) cho gọn.</li>
+<li><code>reproduced[&quot;gap&quot;] = (train_acc - test_acc).round(4)</code>: thêm cột <code>gap</code> = train − test — khoảng cách lớn nghĩa là overfit; <code>.round(4)</code> làm tròn 4 số.</li>
+<li><code>print(reproduced.to_string(index=False))</code>: in full DataFrame dưới dạng chuỗi, <code>index=False</code> ẩn cột index.</li>
+<li>Dòng print cuối chèn 2 giá trị biên (max/min) qua <code>.max()</code> / <code>.min()</code> với 3 chữ số thập phân; <code>\n</code> trong f-string là xuống dòng.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> bảng 10 dòng sort giảm dần theo test_acc — 5 mô hình test=0.920 (knn, tree, hard_voting, soft_voting, bagged_gb — THỨ TỰ trong nhóm tie có thể khác mỗi máy), rồi svc_rbf/stacking 0.912, rf/gb 0.904, log_reg 0.832; kết thúc bằng 2 dòng:</p><pre class="code"><code class="language-text">best test = 0.920, worst test = 0.832</code></pre>
+
+<h3>Bước 12 — Đối chiếu kết quả tái lập với file CSV gốc</h3>
+<pre class="code"><code class="language-python">metrics = pd.read_csv(HERE / &quot;outputs&quot; / &quot;lesson_7_10_metrics.csv&quot;)
+cmp = reproduced.merge(metrics, on=&quot;model&quot;, suffixes=(&quot;_new&quot;, &quot;_csv&quot;))
+cmp[&quot;d_tr&quot;] = (cmp[&quot;train_acc_new&quot;] - cmp[&quot;train_acc_csv&quot;]).abs()
+cmp[&quot;d_te&quot;] = (cmp[&quot;test_acc_new&quot;] - cmp[&quot;test_acc_csv&quot;]).abs()
+assert len(cmp) == 10 and (cmp[&quot;d_tr&quot;] &lt; 1e-9).all() and (cmp[&quot;d_te&quot;] &lt; 1e-9).all(), (
+    &quot;Khong khop CSV — kiem tra seed/split&quot;
+)
+print(&quot;OK: khop 100% voi lesson_7_10_metrics.csv (10 mo hinh)&quot;)</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>pd.read_csv(HERE / &quot;outputs&quot; / &quot;lesson_7_10_metrics.csv&quot;)</code>: đọc file CSV kết quả gốc (đã được chạy xác minh trước) thành DataFrame 10 hàng.</li>
+<li><code>reproduced.merge(metrics, on=&quot;model&quot;, suffixes=(&quot;_new&quot;, &quot;_csv&quot;))</code>: nối 2 bảng theo cột chung <code>model</code>; cột trùng tên bị đổi thành <code>train_acc_new</code>/<code>train_acc_csv</code>... nhờ <code>suffixes</code> để phân biệt.</li>
+<li><code>cmp[&quot;d_tr&quot;] = (...).abs()</code>: chênh lệch ABSOLUTE giữa kết quả tái lập và CSV cho train; <code>.abs()</code> lấy giá trị tuyệt đối.</li>
+<li><code>(cmp[&quot;d_tr&quot;] &lt; 1e-9).all()</code>: mọi dòng đều chênh &lt; 10^-9 (tức là bằng nhau về mặt số thực — khác nhau là do làm tròn biểu diễn).</li>
+<li><code>assert &lt;điều kiện&gt;, &quot;thông báo&quot;</code>: nếu điều kiện sai thì ném AssertionError kèm thông báo — dùng để DỪNG NGAY khi lệch seed/split; <code>and</code> nối nhiều điều kiện, <code>len(cmp) == 10</code> kiểm đủ 10 mô hình khớp nhau.</li>
+<li><code>print(&quot;OK: ...&quot;)</code>: chỉ in ra khi toàn bộ assert phía trên pass.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> <code>OK: khop 100% voi lesson_7_10_metrics.csv (10 mo hinh)</code> (nếu AssertionError nghĩa là seed/đường dẫn bị lệch).</p>
+
+<h3>Bước 13 — Trích các insight chính và assert</h3>
+<pre class="code"><code class="language-python">best = float(reproduced[&quot;test_acc&quot;].max())
+tie = reproduced.loc[reproduced[&quot;test_acc&quot;] == best, &quot;model&quot;].tolist()
+stack_te = float(reproduced.loc[reproduced[&quot;model&quot;] == &quot;stacking&quot;, &quot;test_acc&quot;].iloc[0])
+tree_te = float(reproduced.loc[reproduced[&quot;model&quot;] == &quot;tree&quot;, &quot;test_acc&quot;].iloc[0])
+rf_te = float(reproduced.loc[reproduced[&quot;model&quot;] == &quot;rf&quot;, &quot;test_acc&quot;].iloc[0])
+log_te = float(reproduced.loc[reproduced[&quot;model&quot;] == &quot;log_reg&quot;, &quot;test_acc&quot;].iloc[0])
+print(f&quot;best tie group @ {best:.3f}: {tie}&quot;)
+print(f&quot;stacking={stack_te:.3f} (khong thang) | rf={rf_te:.3f} &lt; tree={tree_te:.3f} &quot;
+      f&quot;| log_reg={log_te:.3f}&quot;)
+assert best == 0.92 and stack_te == 0.912 and rf_te == 0.904 and tree_te == 0.92
+assert log_te == 0.832
+print(&quot;OK: cac insight khop ket qua da xac minh (README)&quot;)</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>.max()</code>: giá trị test accuracy cao nhất trong bảng; <code>float(...)</code> ép sang float để so sánh bằng <code>==</code>.</li>
+<li><code>reproduced.loc[mask, &quot;model&quot;]</code>: lọc hàng theo điều kiện (<code>mask = test_acc == best</code>) rồi lấy cột <code>model</code>; <code>.tolist()</code> chuyển sang list Python để in đẹp. THỨ TỰ trong list tie không cố định (sort không ổn định) — nhưng ĐÚNG 5 tên này.</li>
+<li><code>reproduced.loc[reproduced[&quot;model&quot;] == &quot;stacking&quot;, &quot;test_acc&quot;].iloc[0]</code>: tìm dòng có tên bằng &quot;stacking&quot;, lấy cột <code>test_acc</code>, <code>.iloc[0]</code> lấy phần tử đầu (phòng khi có nhiều dòng trùng).</li>
+<li>6 dòng trích biến riêng (<code>stack_te</code>, <code>tree_te</code>, <code>rf_te</code>, <code>log_te</code>) cho từng mô hình cần so sánh.</li>
+<li>2 dòng <code>assert ...</code>: kiểm chứng insight — best = 0.920, stacking = 0.912 (KHÔNG thắng), rf = 0.904 &lt; tree = 0.920, log_reg = 0.832; nếu một trong các số lệch → AssertionError ngay lập tức.</li>
+<li>In kết quả là chuỗi dễ đọc để đối chiếu nhanh.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> 3 dòng (thứ tự trong nhóm tie có thể khác tùy máy — chỉ tập 5 tên là cố định):</p><pre class="code"><code class="language-text">best tie group @ 0.920: ['knn', 'tree', 'bagged_gb', 'hard_voting', 'soft_voting']
+stacking=0.912 (khong thang) | rf=0.904 &lt; tree=0.920 | log_reg=0.832
+OK: cac insight khop ket qua da xac minh (README)</code></pre>
+
+<h3>Bước 14 — Soi meta-learner của stacking</h3>
+<pre class="code"><code class="language-python">print(&quot;base (tang duoi):&quot;, [n for n, _ in stack.estimators])
+print(&quot;final_estimator (meta):&quot;, stack.final_estimator_)
+coef = np.round(stack.final_estimator_.coef_[0], 3)
+print(&quot;coef meta-features:&quot;, coef)
+print(&quot;intercept:&quot;, np.round(stack.final_estimator_.intercept_, 3))</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>stack.estimators</code>: danh sách cặp (tên, model) của tầng dưới; list comprehension <code>[n for n, _ in ...]</code> chỉ giữ lại TÊN, bỏ model bằng <code>_</code>.</li>
+<li><code>stack.final_estimator_</code>: model meta đã fit (Logistic Regression) — dấu <code>_</code> cuối nghĩa là thuộc tính chỉ có SAU khi <code>.fit()</code>.</li>
+<li><code>stack.final_estimator_.coef_</code>: hệ số của logistic meta, shape (1, n_meta_features); <code>[0]</code> lấy hàng đầu; <code>np.round(..., 3)</code> làm tròn 3 số.</li>
+<li>Với bài binary + <code>stack_method=&quot;predict_proba&quot;</code>, sklearn BỎ cột lớp 0 (vì p(y=0) = 1 − p(y=1), hai cột tương quan hoàn toàn) → mỗi base đóng góp 1 cột → đúng 3 meta-features cho rf, gb, svc.</li>
+<li><code>stack.final_estimator_.intercept_</code>: hệ số điều chỉnh (bias) của logistic.</li>
+<li>ĐỌC hệ số: |coef| càng lớn → meta-learner càng tin base đó; các hệ số gần nhau → blend gần soft voting; hệ số âm → base đó kéo về lớp đối diện.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> 4 dòng — dòng 1 liệt kê <code>['rf', 'gb', 'svc']</code>, dòng 2 in <code>final_estimator (meta): LogisticRegression(...)</code>, dòng 3 <code>coef meta-features:</code> kèm mảng 3 số (đúng 3 phần tử), dòng 4 <code>intercept:</code> kèm 1 số. Giá trị cụ thể phụ thuộc seed — chỉ cần đối chiếu ĐỊNH DẠNG (mảng 3 số), không ép đúng từng chữ số vì chưa có file notebook đã chạy (_executed) để trích.</p>
+
+<h3>Bước 15 — Chuẩn bị dữ liệu và khung 2 biểu đồ</h3>
+<pre class="code"><code class="language-python">names = reproduced[&quot;model&quot;].tolist()
+ypos = np.arange(len(names))
+fig, axes = plt.subplots(1, 2, figsize=(12, 4.6))</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>reproduced[&quot;model&quot;].tolist()</code>: lấy cột tên mô hình (đã sort) thành list 10 chuỗi — dùng làm nhãn trục y.</li>
+<li><code>np.arange(len(names))</code>: <code>len(names)</code> = 10, <code>np.arange(10)</code> sinh mảng [0, 1, ..., 9] — tọa độ y cho 10 thanh ngang.</li>
+<li><code>plt.subplots(1, 2, figsize=(12, 4.6))</code>: tạo lưới 1 HÀNG × 2 CỘT axes (2 biểu đồ cạnh nhau), kích thước khung 12 × 4.6 inch; hàm trả về TUPLE nên gán <code>fig, axes = ...</code> — <code>fig</code> là toàn bộ hình, <code>axes</code> là mảng 2 axes (axes[0] và axes[1]).</li>
+<li>Chưa vẽ gì ở bước này — chỉ dựng &quot;khung&quot; để Bước 16/17 trang trí từng axes.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> không output — <code>fig</code>, <code>axes</code>, <code>names</code>, <code>ypos</code> được tạo trong bộ nhớ (chưa show hình).</p>
+
+<h3>Bước 16 — Biểu đồ trái: test accuracy của 10 mô hình</h3>
+<pre class="code"><code class="language-python">axes[0].barh(ypos, reproduced[&quot;test_acc&quot;], color=&quot;#1f77b4&quot;)
+axes[0].set_yticks(ypos)
+axes[0].set_yticklabels(names, fontsize=8)
+axes[0].invert_yaxis()
+axes[0].set_xlim(0.80, 1.0)
+axes[0].set_xlabel(&quot;test accuracy&quot;)
+axes[0].set_title(&quot;10 mo hinh — test accuracy (Two Moons)&quot;)
+axes[0].grid(axis=&quot;x&quot;, alpha=0.3)</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>axes[0].barh(ypos, reproduced[&quot;test_acc&quot;], ...)</code>: <code>barh</code> = horizontal bar (thanh NGANG); <code>ypos</code> là vị trí các thanh, <code>test_acc</code> là độ dài; <code>color=&quot;#1f77b4&quot;</code> mã màu xanh dương của bảng màu matplotlib.</li>
+<li><code>set_yticks(ypos)</code> + <code>set_yticklabels(names, fontsize=8)</code>: đặt đúng 10 vị trí tick và gắn nhãn tên mô hình vào từng vị trí (fontsize=8 cho vừa khung).</li>
+<li><code>invert_yaxis()</code>: đảo trục y — model đứng đầu bảng (test cao nhất) sẽ ở TRÊN CÙNG của hình thay vì dưới cùng.</li>
+<li><code>set_xlim(0.80, 1.0)</code>: hạn chế trục x từ 0.80 đến 1.0 — zoom vào vùng 80–100% để thấy rõ chênh lệch nhỏ giữa các mô hình (nếu để 0 thì các thanh gần như bằng nhau).</li>
+<li><code>set_xlabel(&quot;test accuracy&quot;)</code> / <code>set_title(...)</code>: nhãn trục x và tiêu đề biểu đồ.</li>
+<li><code>grid(axis=&quot;x&quot;, alpha=0.3)</code>: bật lưới theo trục x (các đường dọc), <code>alpha=0.3</code> nghĩa là trong suốt 70% — lưới mờ, không đè lên thanh.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> không output — biểu đồ trái đã được trang trí đầy đủ nhưng CHƯA hiển thị (mới show ở Bước 18).</p>
+
+<h3>Bước 17 — Biểu đồ phải: khoảng cách train − test (chỉ báo overfit)</h3>
+<pre class="code"><code class="language-python">axes[1].barh(ypos, reproduced[&quot;gap&quot;], color=&quot;#ff7f0e&quot;)
+axes[1].set_yticks(ypos)
+axes[1].set_yticklabels(names, fontsize=8)
+axes[1].invert_yaxis()
+axes[1].set_xlabel(&quot;train - test gap (overfit)&quot;)
+axes[1].set_title(&quot;Gap: chi bao overfit&quot;)
+axes[1].grid(axis=&quot;x&quot;, alpha=0.3)</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>axes[1].barh(ypos, reproduced[&quot;gap&quot;], color=&quot;#ff7f0e&quot;)</code>: thanh ngang nhưng độ dài là cột <code>gap</code> = train − test (đã tính ở Bước 11); màu cam <code>#ff7f0e</code> để phân biệt với biểu đồ trái.</li>
+<li><code>set_yticks</code> / <code>set_yticklabels</code> / <code>invert_yaxis()</code>: cùng nhãn y và cùng thứ tự như biểu đồ trái — 2 biểu đồ nằm thẳng hàng để so sánh mắt với nhau.</li>
+<li><code>set_xlabel(&quot;train - test gap (overfit)&quot;)</code>: gap lớn = train cao hơn test nhiều = mô hình đã học thuộc dữ liệu train (overfit); tree và rf có gap lớn nhất.</li>
+<li>KHÔNG có <code>set_xlim</code> ở đây vì gap có thể âm/nhỏ — để trục tự fit theo dữ liệu.</li>
+<li><code>grid(axis=&quot;x&quot;, alpha=0.3)</code>: lưới dọc mờ như biểu đồ trái.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> không output — biểu đồ phải hoàn tất, <code>fig</code> giờ chứa 2 axes đã trang trí (chưa show).</p>
+
+<h3>Bước 18 — Hiển thị hình và xác nhận</h3>
+<pre class="code"><code class="language-python">fig.tight_layout()
+plt.show()
+print(&quot;figures OK&quot;)</code></pre>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li><code>fig.tight_layout()</code>: tự động giãn lề của 2 axes để tiêu đề và nhãn không chồng lên nhau (cách gọi trên <code>fig</code> áp dụng cho toàn bộ hình).</li>
+<li><code>plt.show()</code>: yêu cầu hiển thị hình; NHƯNG vì Bước 1 đã đặt backend <code>Agg</code> nên đây là no-op (không mở cửa sổ nào) — hình đã render vào <code>fig</code>.</li>
+<li><code>print(&quot;figures OK&quot;)</code>: dòng xác nhận ô đã chạy hết — dùng làm mốc &quot;ô này pass&quot;.</li>
+</ul>
+<p><strong>Kết quả mong đợi:</strong> <code>figures OK</code> (backend Agg → <code>plt.show()</code> không mở cửa sổ; nếu bạn đổi sang Jupyter inline backend thì sẽ thấy 2 biểu đồ: test accuracy bên trái, gap bên phải).</p>
+
+</section>
 <section class="card" id="s5">
 <h2><span class="num">05</span> 5. Kết quả tái lập — Bảng 10 mô hình</h2>
 
