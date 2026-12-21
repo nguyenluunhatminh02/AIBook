@@ -226,10 +226,82 @@ và quyết định chọn mô hình nào cho tình huống nào.</p>
 nấu một bữa tiệc 4 món cho khách — bạn phải chọn nguyên liệu, phối hợp thời gian, và xử lý khi thiếu gia vị.</p>
 </div></div>
 </section>
+<section class="card" id="s_setup">
+<h2><span class="num">02A</span> Gõ tay — Bước 1 đến Bước 4 (chuẩn bị)</h2>
+<p class="small">Theo <code>typing_lesson_3_5.ipynb</code>: 14 bước gõ tay, mỗi bước có code mẫu và phần "Ý nghĩa".
+Quy tắc: tự gõ tay từng dòng — KHÔNG copy-paste; đọc "Ý nghĩa" trước, gõ code vào ô trống, rồi so sánh output với "Kết quả mong đợi".
+Phần CLI (main/argparse) chạy từ terminal nên không gõ trong notebook — xem mục "Chạy từ terminal" bên dưới.</p>
+
+<h3>Bước 1 — Import thư viện (dòng 1–13 của lesson_3_5_chapter_exercises.py)</h3>
+<pre class="code"><code class="language-python">from __future__ import annotations
+import argparse, sys, re, email
+from pathlib import Path
+import numpy as np
+import pandas as pd
+from scipy.ndimage import shift
+from sklearn.datasets import fetch_openml, load_digits
+from sklearn.model_selection import train_test_split, GridSearchCV
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt</code></pre>
+<ul>
+<li><code>from __future__ import annotations</code>: bật annotation lười (PEP 563) — chú thích kiểu dữ liệu trong <code>def ... (data_dir: Path)</code> không được evaluate ngay khi định nghĩa hàm.</li>
+<li><code>import argparse, sys, re, email</code>: argparse đọc tham số dòng lệnh cho <code>main()</code>, sys cho thao tác <code>sys.path</code>, re là regex (dự phòng), email parse file thư <code>.eml</code> trong Exercise 4.</li>
+<li><code>from pathlib import Path</code>: đường dẫn hiện đại của Python, ghép thư mục bằng <code>/</code>, có <code>.exists()</code>, <code>.rglob()</code>.</li>
+<li><code>from scipy.ndimage import shift</code>: shift dịch một ma trận ảnh theo vector delta — công cụ augment của Exercise 2.</li>
+<li><code>from sklearn.datasets import fetch_openml, load_digits</code>: <code>load_digits</code> là bộ digits 8×8 đóng gói kèm sklearn (chạy offline); <code>fetch_openml</code> tải MNIST 28×28 từ OpenML (cần mạng).</li>
+<li><code>matplotlib.use("Agg")</code>: backend chỉ lưu file (hợp script headless) — phải đặt TRƯỚC khi import pyplot.</li>
+</ul>
+
+<h3>Bước 2 — Import pipeline cho Titanic và Spam (dòng 14–20)</h3>
+<pre class="code"><code class="language-python">from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.pipeline import make_pipeline, Pipeline
+from sklearn.linear_model import LogisticRegression, SGDClassifier
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.naive_bayes import MultinomialNB</code></pre>
+<ul>
+<li><code>ColumnTransformer</code>: áp pipeline xử lý KHÁC NHAU cho từng nhóm cột (numeric vs categorical) trong Exercise 3 Titanic.</li>
+<li><code>SimpleImputer</code>: điền giá trị thiếu — <code>strategy="median"</code> cho cột số, <code>"most_frequent"</code> cho cột phân loại.</li>
+<li><code>OneHotEncoder, StandardScaler</code>: OneHot biến chuỗi thành vector 0/1; StandardScaler đưa feature về mean=0, std=1 để Logistic Regression hội tụ tốt.</li>
+<li><code>make_pipeline, Pipeline</code>: nối preprocess → model thành một luồng fit/transform duy nhất, đảm bảo chỉ fit trên train (chống data leakage).</li>
+<li><code>TfidfVectorizer</code> + <code>MultinomialNB</code>: chuyển văn bản thành vector TF-IDF rồi Naive Bayes phân bố multinomial cho dữ liệu đếm (bag-of-words).</li>
+</ul>
+
+<h3>Bước 3 — Thiết lập đường dẫn và helper output</h3>
+<pre class="code"><code class="language-python">__file__ = str(Path.cwd() / "typing_lesson_3_5.ipynb")
+ROOT = next((candidate for candidate in [Path.cwd(), *Path.cwd().parents] if (candidate / "src").exists()), Path.cwd())
+sys.path.insert(0, str(ROOT / "src"))
+from chapter3_utils import output_dir, save_json</code></pre>
+<ul>
+<li><code>__file__ = str(Path.cwd() / ...)</code>: Jupyter không có biến <code>__file__</code> — gán tạm để các lệnh <code>output_dir(__file__)</code> bên dưới hoạt động.</li>
+<li><code>ROOT = next((candidate ...))</code>: quét từ thư mục hiện tại đi lên các thư mục cha, lấy thư mục đầu tiên chứa <code>src/</code> (nơi nằm chapter3_utils).</li>
+<li><code>sys.path.insert(0, str(ROOT / "src"))</code>: chèn <code>ROOT/src</code> vào ĐẦU danh sách đường dẫn import để tìm được module <code>chapter3_utils</code>.</li>
+<li><code>from chapter3_utils import output_dir, save_json</code>: <code>output_dir(script_file)</code> trả thư mục <code>outputs/</code> cạnh file script và tự tạo nếu chưa có; <code>save_json</code> ghi dict ra file JSON (dùng cho <code>main()</code>).</li>
+</ul>
+
+<h3>Bước 4 — Hàm nạp dữ liệu load_digits_data</h3>
+<pre class="code"><code class="language-python">def load_digits_data(mnist=False):
+    if mnist:
+        ds = fetch_openml("mnist_784", version=1, as_frame=False, parser="auto")
+        X = np.asarray(ds.data, dtype=np.float32); y = np.asarray(ds.target).astype(str)
+        return X[:60000], X[60000:], y[:60000], y[60000:], (28, 28)
+    ds = load_digits()
+    X = ds.data.astype(np.float32); y = ds.target.astype(str)
+    return (*train_test_split(X, y, test_size=.25, random_state=42, stratify=y), (8, 8))</code></pre>
+<ul>
+<li>Hàm dùng chung cho Exercise 1–2; <code>mnist=False</code> chọn digits 8×8 offline, <code>True</code> chọn MNIST 28×28 từ mạng.</li>
+<li>Nhánh MNIST: chia cố định 60.000 mẫu đầu làm train, 10.000 mẫu sau làm test, kèm image shape <code>(28, 28)</code>.</li>
+<li>Nhánh offline: bộ digits 8×8 của sklearn (1.797 mẫu, mỗi mẫu 64 feature), chia 75/25 với <code>stratify=y</code> và <code>random_state=42</code> để kết quả tái lập được.</li>
+</ul>
+</section>
 <section class="card" id="s3">
 <h2><span class="num">03</span> Exercise 1 — KNN hyperparameter search</h2>
 
-<h3>Bước 1 — GridSearchCV tìm k tốt nhất</h3>
+<h3>Bước 5 — Exercise 1: hàm tìm siêu tham số KNN (exercise_knn)</h3>
 <pre class="code"><code class="language-python">def exercise_knn(mnist=False, quick=False):
     X_train, X_test, y_train, y_test, _ = load_digits_data(mnist)
     if quick:
@@ -251,11 +323,17 @@ nấu một bữa tiệc 4 món cho khách — bạn phải chọn nguyên liệ
 <p>Lưới thử 6 tổ hợp (3 giá trị k × 2 kiểu weights) × 3 fold = 18 lần fit.
 Test không tham gia chọn hyperparameter nên điểm 98,44% là trung thực.</p>
 </div></div>
+
+<h3>Bước 6 — Chạy Exercise 1</h3>
+<pre class="code"><code class="language-python">print(exercise_knn(mnist=False, quick=True))</code></pre>
+<div class="callout note"><div class="ct">Kết quả mong đợi</div><div class="cb">
+<p>In ra dict <code>{'best_params': {'n_neighbors': 3, 'weights': 'distance'}, 'best_cv_accuracy': 0.9866369710467705, 'test_accuracy': 0.9844444444444445, 'train_samples': 1347, 'test_samples': 450}</code> (theo <code>lesson_3_5_chapter_exercises_executed.ipynb</code>). Giá trị CV có thể hiển thị dạng <code>np.float64(0.9866...)</code> tùy phiên bản numpy — vẫn là đúng. Nếu lệch nhiều: kiểm tra random_state ở Bước 4 và các dòng trong exercise_knn.</p>
+</div></div>
 </section>
 <section class="card" id="s4">
 <h2><span class="num">04</span> Exercise 2 — Data augmentation by shift</h2>
 
-<h3>Bước 2 — Shift ảnh 1 pixel theo 4 hướng</h3>
+<h3>Bước 7 — Exercise 2: augmentation bằng shift 1 pixel (exercise_augmentation)</h3>
 <pre class="code"><code class="language-python">def exercise_augmentation(mnist=False, quick=False):
     X_train, X_test, y_train, y_test, shape = load_digits_data(mnist)
     base = KNeighborsClassifier(n_neighbors=4, weights="distance")
@@ -281,6 +359,12 @@ Test không tham gia chọn hyperparameter nên điểm 98,44% là trung thực.
 model đã gần đạt ceiling. Augmentation hữu ích hơn với dữ liệu phức tạp như MNIST 28×28.</p>
 <p><strong>Quy tắc vàng:</strong> chỉ augment train set, KHÔNG augment test set — nếu augment cả test sẽ rò rỉ thông tin (data leakage).</p>
 </div></div>
+
+<h3>Bước 8 — Chạy Exercise 2</h3>
+<pre class="code"><code class="language-python">print(exercise_augmentation(mnist=False, quick=True))</code></pre>
+<div class="callout note"><div class="ct">Kết quả mong đợi</div><div class="cb">
+<p>Trước tiên in 2 dòng print nằm ngay trong code (<code>Saved augmentation example plot to .../outputs/03_augmentation_example.png</code> và <code>Expected base ~0.95-0.97, actual base=0.9844; ... actual augmented=0.9844</code>), rồi dict <code>{'baseline_test_accuracy': 0.9844444444444445, 'augmented_test_accuracy': 0.9844444444444445, 'augmented_train_samples': 6735, 'original_train_samples': 1347}</code> (theo <code>lesson_3_5_chapter_exercises_executed.ipynb</code>). <code>augmented_train_samples</code> = 5 × 1347 vì có 1 batch gốc + 4 batch shift.</p>
+</div></div>
 </section>
 <section class="card" id="s5">
 <h2><span class="num">05</span> Công thức toán</h2>
@@ -295,7 +379,7 @@ Trong thực tế với dữ liệu email thật, precision/recall sẽ thấp h
 <section class="card" id="s6">
 <h2><span class="num">06</span> Exercise 3 — Pipeline Titanic</h2>
 
-<h3>Bước 3 — ColumnTransformer cho dữ liệu hỗn hợp</h3>
+<h3>Bước 9 — Exercise 3: pipeline Titanic (exercise_titanic)</h3>
 <pre class="code"><code class="language-python">def exercise_titanic(data_dir: Path):
     df = pd.read_csv(data_dir / "train.csv")
     y = df["Survived"].astype(int)
@@ -320,11 +404,50 @@ Trong thực tế với dữ liệu email thật, precision/recall sẽ thấp h
 <p>Pipeline đảm bảo preprocessing (impute, scale, encode) chỉ fit trên train — chống data leakage.
 LogisticRegression hội tụ với max_iter=2000.</p>
 </div></div>
+
+<h3>Bước 10 — Tạo dữ liệu Titanic mẫu (synthetic) để chạy offline</h3>
+<pre class="code"><code class="language-python">import tempfile
+from sklearn.datasets import make_classification
+
+def create_synthetic_titanic():
+    X, y = make_classification(
+        n_samples=400, n_features=6, n_informative=4, n_redundant=0,
+        n_classes=2, weights=[0.6, 0.4], random_state=42,
+    )
+    rng = np.random.default_rng(42)
+    df = pd.DataFrame(X, columns=['age', 'fare', 'sibsp', 'parch', 'class_score', 'fare_log'])
+    df['age'] = np.abs(df['age']) * 30 + 15
+    df['fare'] = np.abs(df['fare']) * 50 + 5
+    df['sex'] = np.where(X[:, 0] > 0, 'male', 'female')
+    df['embarked'] = rng.choice(['S', 'C', 'Q'], size=len(df), p=[0.6, 0.25, 0.15])
+    df.loc[df.sample(frac=0.08, random_state=42).index, 'age'] = np.nan
+    df.loc[df.sample(frac=0.05, random_state=42).index, 'embarked'] = None
+    df['Survived'] = y
+    df['pclass'] = rng.choice([1, 2, 3], size=len(df), p=[0.25, 0.25, 0.5])
+    tmpdir = Path(tempfile.mkdtemp(prefix='synth_titanic_'))
+    df.to_csv(tmpdir / 'train.csv', index=False)
+    return tmpdir
+
+titanic_dir = create_synthetic_titanic()</code></pre>
+<ul>
+<li>Tạo dataset giả lập Titanic (400 dòng) khi chưa có file <code>train.csv</code> thật từ Kaggle — nguồn: <code>lesson_3_5_chapter_exercises.ipynb</code>.</li>
+<li><code>make_classification(n_samples=400, n_features=6, n_informative=4, ...)</code>: 400 mẫu, 6 feature trong đó 4 feature thật sự hữu ích, 2 lớp tỷ lệ 60/40, seed cố định để tái lập.</li>
+<li>Rải ~8% giá trị tuổi thành <code>NaN</code> và ~5% cột <code>embarked</code> bị thiếu — giả lập missing value để bài tập impute có việc làm.</li>
+<li><code>df.to_csv(tmpdir / 'train.csv', index=False)</code>: ghi đúng tên file <code>train.csv</code> mà <code>exercise_titanic</code> tìm kiếm; trả thư mục vào biến <code>titanic_dir</code> cho bước chạy.</li>
+</ul>
+
+<h3>Bước 11 — Chạy Exercise 3</h3>
+<pre class="code"><code class="language-python">result_titanic = exercise_titanic(titanic_dir)
+print('Titanic validation accuracy:', result_titanic['validation_accuracy'])
+print('Features used:', result_titanic['features'])</code></pre>
+<div class="callout note"><div class="ct">Kết quả mong đợi</div><div class="cb">
+<p>Cell in ra <code>Saved Titanic plots to .../outputs</code> (hoặc <code>(plot skipped: ...)</code>), dòng <code>Expected ~0.80 validation accuracy, actual=...</code> (dòng print nằm ngay trong code), <code>Titanic validation accuracy: &lt;số&gt;</code> và <code>Features used: [...]</code> — số accuracy cụ thể do dữ liệu synthetic sinh ra; danh sách features đúng theo thứ tự cột ở Bước 10 (age, fare, sibsp, parch, class_score, fare_log, sex, embarked, pclass). Nếu exercise ném FileNotFoundError thì Bước 10 chưa chạy.</p>
+</div></div>
 </section>
 <section class="card" id="s7">
 <h2><span class="num">07</span> Exercise 4 — Spam classifier</h2>
 
-<h3>Bước 4 — TF-IDF + MultinomialNB</h3>
+<h3>Bước 12 — Exercise 4: phân loại spam (exercise_spam)</h3>
 <pre class="code"><code class="language-python">def exercise_spam(data_dir: Path):
     texts, labels = [], []
     for label in ("ham", "spam"):
@@ -352,6 +475,95 @@ LogisticRegression hội tụ với max_iter=2000.</p>
 <p>TF-IDF chuyển văn bản thành vector (tần suất từ có trọng số IDF), MultinomialNB học xác suất P(word | class).
 Với dữ liệu thật, accuracy sẽ thấp hơn và cần xem precision/recall theo lớp vì dữ liệu spam thường imbalance.</p>
 </div></div>
+
+<h3>Bước 13 — Tạo dữ liệu Spam mẫu (synthetic) để chạy offline</h3>
+<pre class="code"><code class="language-python">def create_synthetic_spam():
+    ham_templates = [
+        'Hi team, please review the quarterly report attached. Meeting at 3pm.',
+        'Reminder: project deadline is Friday. Let me know if you need help.',
+        'Thanks for your email. The invoice has been processed successfully.',
+        'Can we sync tomorrow morning about the design review?',
+        'Your order shipped and will arrive on Thursday. Tracking number inside.',
+        'Please find the meeting notes from yesterday attached.',
+        'Happy birthday! Hope you have a wonderful day with family.',
+        'The server maintenance window is Sunday 2-4am. No action needed.',
+    ]
+    spam_templates = [
+        'WINNER! You have won a free iPhone. Click here to claim your prize NOW.',
+        'URGENT: Your account will be suspended. Verify your password immediately.',
+        'Make money fast! Work from home and earn $5000 per week guaranteed.',
+        'Buy cheap medications online without prescription. Order today!',
+        'Congratulations! Your email address has won the lottery. Send bank details.',
+        'Limited offer! Buy now and get 90% discount on luxury watches.',
+        'You are selected for a cash prize. Reply with your SSN to claim.',
+        'Hot singles in your area want to meet you. Click to view profiles.',
+    ]
+    spam_dir = Path(tempfile.mkdtemp(prefix='synth_spam_'))
+    (spam_dir / 'ham').mkdir()
+    (spam_dir / 'spam').mkdir()
+    for i, t in enumerate(ham_templates * 5):
+        (spam_dir / 'ham' / f'ham_{i:03d}.txt').write_text(t)
+    for i, t in enumerate(spam_templates * 5):
+        (spam_dir / 'spam' / f'spam_{i:03d}.txt').write_text(t)
+    return spam_dir
+
+spam_dir = create_synthetic_spam()</code></pre>
+<ul>
+<li>Tạo bộ email giả lập theo đúng cấu trúc thư mục mà exercise yêu cầu — nguồn: <code>lesson_3_5_chapter_exercises.ipynb</code>.</li>
+<li>8 mẫu email thư thường (ham) + 8 mẫu email spam kinh điển (WINNER, URGENT, lottery, click here...) — chứa từ khoá mà TF-IDF sẽ bắt được.</li>
+<li>Nhân 8 template × 5 = 40 file ham (<code>ham_000.txt</code>...) và 40 file spam trong 2 thư mục con <code>ham/</code> và <code>spam/</code> mà <code>exercise_spam</code> quét; trả thư mục vào biến <code>spam_dir</code>.</li>
+</ul>
+
+<h3>Bước 14 — Chạy Exercise 4</h3>
+<pre class="code"><code class="language-python">result_spam = exercise_spam(spam_dir)
+print('Spam test accuracy:', result_spam['test_accuracy'])
+print('Train emails:', result_spam['train_emails'], 'Test emails:', result_spam['test_emails'])</code></pre>
+<div class="callout note"><div class="ct">Kết quả mong đợi</div><div class="cb">
+<p>Cell in ra <code>Saved spam plots to .../outputs</code> (hoặc <code>(plot skipped: ...)</code>), dòng <code>Expected ~0.95 test accuracy, actual=...</code> (in sẵn trong code), <code>Spam test accuracy: &lt;số&gt;</code> và <code>Train emails: &lt;n&gt; Test emails: &lt;m&gt;</code>. Với 80 email mẫu (8 template × 5 bản × 2 lớp) và <code>test_size=.25</code> thì n/m = 60/20 theo đúng phép chia trong code; dữ liệu synthetic rất sạch nên accuracy thường cao — đây chỉ để verify pipeline, không phải benchmark thực tế.</p>
+</div></div>
+</section>
+<section class="card" id="s_cli">
+<h2><span class="num">07A</span> Chạy từ terminal — argparse &amp; lệnh chạy</h2>
+<p class="small">Phần CLI (<code>main()</code>/<code>argparse</code>) chạy từ terminal nên không gõ trong <code>typing_lesson_3_5.ipynb</code> — đây là nội dung helper/run-command còn thiếu của bài.</p>
+<pre class="code"><code class="language-python">def main():
+    parser = argparse.ArgumentParser(description="Chapter 3 exercises: MNIST KNN/data augmentation, Titanic, spam")
+    parser.add_argument("--mnist-knn", action="store_true", help="Exercise 1: tune KNN on full MNIST; network required, can be slow")
+    parser.add_argument("--mnist-augment", action="store_true", help="Exercise 2: shift-augment full MNIST; network required, can be expensive")
+    parser.add_argument("--quick", action="store_true", help="Use smaller subsets for code smoke tests")
+    parser.add_argument("--titanic-dir", type=Path, help="Directory containing train.csv")
+    parser.add_argument("--spam-dir", type=Path, help="Directory containing ham/ and spam/ folders")
+    args = parser.parse_args()
+    results = {}
+    out = output_dir(__file__)
+    if args.mnist_knn:
+        print("Running Exercise 1 (MNIST KNN grid search)...")
+        results["exercise_1_mnist_knn"] = exercise_knn(mnist=True, quick=args.quick)
+    if args.mnist_augment:
+        print("Running Exercise 2 (MNIST shift augmentation)...")
+        results["exercise_2_mnist_augmentation"] = exercise_augmentation(mnist=True, quick=args.quick)
+    if args.titanic_dir:
+        print("Running Exercise 3 (Titanic)...")
+        results["exercise_3_titanic"] = exercise_titanic(args.titanic_dir)
+    if args.spam_dir:
+        print("Running Exercise 4 (SpamAssassin-style folders)...")
+        results["exercise_4_spam"] = exercise_spam(args.spam_dir)
+    if not any([args.mnist_knn, args.mnist_augment, args.titanic_dir, args.spam_dir]):
+        print("No external-data exercise selected. Running offline digits preview for Exercises 1–2.")
+        results["exercise_1_digits_preview"] = exercise_knn(mnist=False, quick=True)
+        results["exercise_2_digits_preview"] = exercise_augmentation(mnist=False, quick=True)
+    plot_exercise_comparison(results)
+    save_json(results, out / "chapter3_exercise_results.json")
+    print(results)</code></pre>
+<h3>Lệnh chạy</h3>
+<pre class="code"><code class="language-bash">python lesson_3_5_chapter_exercises.py --quick
+python lesson_3_5_chapter_exercises.py --titanic-dir &lt;dir&gt;
+python lesson_3_5_chapter_exercises.py --spam-dir &lt;dir&gt;
+python lesson_3_5_chapter_exercises.py --mnist-knn --quick
+python lesson_3_5_chapter_exercises.py --mnist-augment --quick</code></pre>
+<ul>
+<li>Không có cờ nào → chạy offline digits preview cho Exercises 1–2 rồi vẽ biểu đồ so sánh và ghi <code>chapter3_exercise_results.json</code> vào <code>outputs/</code>.</li>
+<li><code>--quick</code>: dùng subset nhỏ hơn để smoke test nhanh.</li>
+</ul>
 </section>
 <section class="card" id="s8">
 <h2><span class="num">08</span> So sánh 4 bài tập</h2>
@@ -405,16 +617,7 @@ Assessment
 
 </section>
 <section class="card" id="s11">
-<h2><span class="num">11</span> 
-<section id="s_extra_1"><h2>Ba cấp độ hiểu</h2>
-<p><em>(Xem chi tiết trong interactive_lesson_3_5.html)</em></p></section>
-<section id="s_extra_2"><h2>Bẫy thường gặp</h2>
-<p><em>(Xem chi tiết trong interactive_lesson_3_5.html)</em></p></section>
-<section id="s_extra_3"><h2>Production checklist</h2>
-<p><em>(Xem chi tiết trong interactive_lesson_3_5.html)</em></p></section>
-<section id="s_extra_4"><h2>Bài tập vận dụng</h2>
-<p><em>(Xem chi tiết trong interactive_lesson_3_5.html)</em></p></section>
-Mastery Checklist</h2>
+<h2><span class="num">11</span> Mastery Checklist</h2>
 
 <ul class="checklist">
 <li>Chạy được <code>lesson_3_5_chapter_exercises.py --quick</code> và thấy 6 file PNG + 1 JSON trong <code>outputs/</code>.</li>
@@ -423,9 +626,82 @@ Mastery Checklist</h2>
 <li>Xây dựng được pipeline với ColumnTransformer cho dữ liệu hỗn hợp (numeric + categorical).</li>
 <li>Đọc được precision/recall từ classification_report cho bài spam.</li>
 <li>Trả lời được 5 câu Socratic ở trên.</li>
-<li>Gõ tay được toàn bộ code trong <code>typing_lesson_3_5.ipynb</code> mà không copy-paste.</li>
+<li>Gõ tay được toàn bộ code trong <code>typing_lesson_3_5.ipynb</code> mà không copy-paste (14 bước).</li>
 </ul>
 
+</section>
+<section class="card" id="s_extra_1">
+<h2>Ba cấp độ hiểu (§1.2)</h2>
+<div class="callout note"><div class="ct">Level 1 — ELI5 (hình dung bằng mắt thường)</div><div class="cb">
+<p>Nhìn lại các thanh màu ở mục "Bức tranh trước khi đọc" trên đầu trang: thanh <strong>train ×5</strong> dài gấp 5 lần thanh train gốc, nhưng 3 thanh <strong>accuracy</strong> (98,66% · 98,44% · 98,44%) gần như bằng nhau. Cũng như cô giáo cho 1.347 bài tập về nhà bị photocopy thành 6.735 bản nhưng bài thi vẫn đúng 450 câu y như cũ — nhiều bài tập hơn không tự động nghĩa là điểm cao hơn.</p>
+</div></div>
+<div class="callout note"><div class="ct">Level 2 — Kỹ thuật (cơ chế trong 3 bước)</div><div class="cb">
+<ol>
+<li><strong>Thử hết:</strong> GridSearchCV xếp 6 tổ hợp (k = 3|4|5 × weights = uniform|distance), mỗi tổ hợp chia cv=3 fold → 6 × 3 = <strong>18 lần fit</strong> mô hình.</li>
+<li><strong>Chọn:</strong> lấy tổ hợp có mean CV accuracy cao nhất → <strong>98,66%</strong> với k=3, weights=distance; test 98,44% (lệch 0,22 điểm %).</li>
+<li><strong>Nhân data:</strong> shift 4 hướng biến 1.347 → <strong>6.735</strong> mẫu train, test 450 mẫu giữ nguyên → accuracy test vẫn <strong>98,44%</strong>.</li>
+</ol>
+</div></div>
+<div class="callout note"><div class="ct">Level 3 — Engineering (cái giá và giới hạn)</div><div class="cb">
+<p>Đổi lấy ~4 dòng code shift → train ×5 nên thời gian train cũng xấp xỉ ×5, nhưng điểm test không đổi (98,44% → 98,44%) vì digits đã đạt 98,44%, gần như trần 100%. KNN predict tốn O(n) phép tính khoảng cách với toàn bộ train: 1.347 mẫu thì chớp mắt, nhưng ~1 triệu mẫu thì chậm — production thường chọn model "học trước rồi đoán nhanh". TF-IDF giới hạn 50.000 từ chặn từ điển phình to gây overfit. GridSearchCV tốn 18 lần fit nhưng đổi lại ước lượng ổn định hơn hẳn 1 lần train/test split duy nhất.</p>
+</div></div>
+</section>
+<section class="card" id="s_extra_5">
+<h2>Ví dụ số nhỏ — Math Intuition (§4)</h2>
+<p><strong>Câu hỏi:</strong> shift augmentation nhân dữ liệu train lên mấy lần — từ 1.347 mẫu sẽ thành bao nhiêu mẫu, và điểm test có đổi theo không?</p>
+<ol>
+<li><strong>Bước 1 — đếm bản sao:</strong> mỗi mẫu gốc sinh 4 bản dịch theo 4 hướng (0,1), (0,−1), (1,0), (−1,0) → mẫu sinh mới = 1.347 × 4 = <strong>5.388</strong>.</li>
+<li><strong>Bước 2 — cộng lại:</strong> tổng sau augment = 1.347 + 5.388 = <strong>6.735</strong> — khớp chính xác số <code>6735</code> tại <code>"augmented_train_samples": 6735</code> trong output JSON của bài (exercise_2_digits_preview).</li>
+<li><strong>Bước 3 — quy ra bao nhiêu lần:</strong> 6.735 ÷ 1.347 = <strong>5</strong> → train nhân đúng 5 lần (1 bản gốc + 4 bản sao); thời gian train vì thế cũng xấp xỉ ×5.</li>
+<li><strong>Bước 4 — điểm test:</strong> test vẫn 450 mẫu, accuracy 0,9844 trước và sau augment → 450 × 0,9844 ≈ <strong>443 mẫu đoán đúng</strong>, 450 − 443 = <strong>7 mẫu sai</strong> — augment không đổi một câu trả lời nào trên test.</li>
+</ol>
+<p class="small"><strong>Chú thích quy đổi đơn vị:</strong> 0,9844 là <em>tỷ lệ</em> (chia cho 100), nhân 100 thành <em>phần trăm</em>: 0,9844 × 100 = 98,44%. Khi đổi ngược từ tỷ lệ về số mẫu: 450 × (1 − 0,9844) ≈ 7 mẫu sai — cũng là nhân 100 rồi chia 100. Số "6735" trong JSON là mẫu nguyên (integer), không cần quy đổi.</p>
+</section>
+<section class="card" id="s_extra_2">
+<h2>Bẫy thường gặp</h2>
+<ul>
+<li><strong>Data leakage:</strong> fit scaler/vectorizer trên toàn bộ dữ liệu trước khi split. Phải fit trên train, transform trên test.</li>
+<li><strong>Augment test set:</strong> chỉ augment training data. Test set phải giữ nguyên để đánh giá thực tế.</li>
+<li><strong>KNN với k quá nhỏ:</strong> overfit, nhạy noise. k quá lớn: underfit, mất local structure.</li>
+<li><strong>TF-IDF không giới hạn features:</strong> vocabulary quá lớn, mô hình chậm và overfit. Dùng max_features.</li>
+</ul>
+</section>
+<section class="card" id="s_extra_3">
+<h2>Production checklist</h2>
+<ul>
+<li><strong>Cross-validation:</strong> luôn dùng CV để chọn hyperparameter, không chỉ train/test split.</li>
+<li><strong>Pipeline:</strong> đóng gói preprocessing + model vào Pipeline để tránh data leakage và dễ deploy.</li>
+<li><strong>Baseline:</strong> luôn so sánh với dummy classifier hoặc mô hình đơn giản trước khi dùng mô hình phức tạp.</li>
+<li><strong>Error analysis:</strong> xem mô hình sai ở đâu, tại sao, để cải thiện có mục tiêu.</li>
+</ul>
+</section>
+<section class="card" id="s_extra_4">
+<h2>Bài tập vận dụng (§12 C–G)</h2>
+<ul>
+<li><strong>C. Numerical:</strong> Test accuracy 98.44% trên 450 mẫu test — có bao nhiêu mẫu bị dự đoán sai (làm tròn)? GridSearchCV thử 6 combinations × 3 fold = bao nhiêu lần fit mô hình? Shift augmentation từ 1,347 mẫu gốc cho tổng bao nhiêu mẫu, mỗi mẫu gốc được nhân lên mấy lần?</li>
+<li><strong>D. Coding:</strong> Viết lại pipeline Titanic bằng Pipeline([("prep", ColumnTransformer([("num", ["median", scaler]), ("cat", ["most_frequent", onehot])])), ("clf", LogisticRegression())]), chạy GridSearchCV với cv=3 trên dữ liệu Kaggle và in ra best_params_ cùng accuracy.</li>
+<li><strong>E. Debugging:</strong> Đoạn code sau cho accuracy "ảo" 99%: fit scaler trên toàn bộ X trước khi train_test_split, và shift() được áp dụng cả cho X_test. Tìm 2 lỗi (data leakage + augment test set) rồi sửa lại đúng thứ tự: split trước, fit trên train, augment chỉ train.</li>
+<li><strong>F. Real-world:</strong> Xây spam filter cho mailbox thực: TfidfVectorizer(max_features=50000) → MultinomialNB, so sánh với Logistic Regression bằng precision/recall/F1 (spam/ham thường imbalanced) và chọn ngưỡng chặn spam phù hợp.</li>
+<li><strong>G. Teach-back:</strong> Giải thích lại cho một bạn chưa học ML, tập trung 3 điểm: (1) tại sao chỉ augment training data, (2) GridSearchCV cv=3 hơn manual tuning ở đâu, (3) ColumnTransformer xử lý numeric vs categorical khác nhau thế nào.</li>
+</ul>
+</section>
+<section class="card" id="s_extra_6">
+<h2>Mức độ thành thạo L0–L4 (§17)</h2>
+<ul class="checklist">
+<li><strong>L0 Unfamiliar</strong> — chưa giải thích được vì sao bài tập chương 3 cần pipeline tổng hợp.</li>
+<li><strong>L1 Recognition</strong> — nhận diện được GridSearchCV, shift augmentation, ColumnTransformer và TF-IDF trong bài.</li>
+<li><strong>L2 Understanding</strong> — giải thích được CV 98.66% vs test 98.44%, và vì sao augment 1,347 → 6,735 không đổi kết quả test.</li>
+<li><strong>L3 Application</strong> — tự code được exercise_knn với GridSearchCV cv=3 và pipeline Titanic với ColumnTransformer.</li>
+<li><strong>L4 Transfer</strong> — chọn đúng kỹ thuật cho bài toán mới (text hay mixed features), tự debug data leakage và phân tích trade-off KNN vs Logistic Regression.</li>
+</ul>
+</section>
+<section class="card" id="s_extra_7">
+<h2>Tự phản tư (§16.10)</h2>
+<ol>
+<li>Điều gì bạn hiểu rõ nhất sau 4 bài tập (KNN tuning, shift augmentation, Titanic pipeline, spam classifier)?</li>
+<li>Điều gì còn mơ hồ hoặc bạn chỉ nhớ thuộc lòng (ví dụ: tại sao weights=distance thắng, hay vì sao TF-IDF cần max_features=50000)?</li>
+<li>Sai lầm nào bạn vừa mắc phải khi làm bài (như fit scaler trên toàn bộ dữ liệu), và lần sau bạn sẽ tiếp cận vấn đề khác đi thế nào?</li>
+</ol>
 </section>
 <footer class="end">Bài 3.5 — Bài tập tổng hợp Chapter 3 · Notion-ready HTML</footer>
 </div>
