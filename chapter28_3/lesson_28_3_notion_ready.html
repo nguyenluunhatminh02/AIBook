@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bai 28.3 - Vector Databases Deep Dive: Pinecone, Weaviate, Qdrant va Index Selection</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+  <style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}</style>
+</head>
+<body>
+  <header><h1>Bai 28.3 - Vector Databases Deep Dive: Pinecone, Weaviate, Qdrant va Index Selection</h1></header>
+
+  <section id="s1">
+    <h2>1. Boi canh &amp; Muc tieu hoc tap</h2>
+    <p>Chuong 28 — Production AI Systems. Khi ban da co embeddings tu model, ban can mot cho de luu tru va truy van chung hieu qua. Vector databases la tang quan trong de build RAG, recommendation systems, va semantic search. Bai nay huong dan ban chon index phu hop (HNSW, IVF, PQ), setup Pinecone/Weaviate/Qdrant, va scale len hang trieu vectors.</p>
+    <ul>
+      <li>Index types: HNSW, IVF, Product Quantization</li>
+      <li>Pinecone: managed vector DB</li>
+      <li>Weaviate: hybrid search</li>
+      <li>Qdrant: performance optimization</li>
+      <li>Scaling: sharding, replication</li>
+      <li>Monitoring &amp; maintenance</li>
+    </ul>
+
+    <h3>Vấn đề thực tế</h3>
+    <blockquote>Bạn build một RAG system cho công ty với 5 triệu documents. Ban đầu dùng FAISS Flat trên laptop, search mất 2 giây mỗi query. Sếp hỏi: "Làm sao giảm xuống dưới 50ms mà vẫn tìm đúng?" Bạn cần hiểu index selection, khi nào dùng HNSW vs IVF-PQ, và khi nào nên chuyển sang managed DB như Pinecone/Qdrant.</blockquote>
+
+    <h3>Vì sao cần kiến thức này</h3>
+    <p>Vector search là <strong>core infrastructure</strong> của modern AI applications. Chọn sai index = slow queries + high costs. Chọn sai database = operational nightmare. Một công ty chuyển từ self-hosted FAISS sang Pinecone giảm 60% ops time nhưng tăng $500/tháng — cần hiểu trade-off để quyết định đúng.</p>
+
+    <h3>Trước đây giải quyết thế nào</h3>
+    <p>Trước khi có vector databases, people dùng <strong>brute-force search</strong> (tính similarity với tất cả vectors) hoặc <strong>inverted index</strong> (như Elasticsearch). Brute-force chính xác nhưng chậm O(N). Inverted index nhanh nhưng chỉ tốt cho keyword matching, không hiểu semantic meaning.</p>
+
+    <h3>Hạn chế cách cũ</h3>
+    <p>Brute-force không scale được: 1M vectors × 128 dims × float32 = 512MB RAM, search mất vài giây. Inverted index không capture được semantic similarity: "happy" và "joyful" khác nhau hoàn toàn trong inverted index nhưng giống nhau trong vector space. Vector databases giải quyết bằng <strong>approximate nearest neighbor (ANN)</strong> algorithms — hy sinh một chút recall (95% thay vì 100%) để tăng speed 100-1000x.</p>
+
+    <blockquote><strong>Hiểu nhanh — nếu đây là lần đầu bạn đọc.</strong> <strong>Vector database</strong> là database chuyên lưu trữ và truy vấn embeddings (vectors số thực). <strong>Index</strong> là cấu trúc dữ liệu giúp tìm kiếm nhanh — giống như mục lục sách giúp bạn tìm chương nhanh hơn đọc từ đầu. <strong>HNSW</strong> (Hierarchical Navigable Small World) xây dựng đồ thị phân tầng, search từ tầng cao (sparse) xuống tầng thấp (dense) — nhanh và chính xác nhưng tốn RAM. <strong>IVF</strong> (Inverted File Index) chia không gian thành vùng (Voronoi cells), chỉ search trong vài vùng gần query — tiết kiệm RAM hơn. <strong>PQ</strong> (Product Quantization) nén vector bằng cách chia thành sub-vectors và lượng tử hóa — giảm 10-16x bộ nhớ nhưng recall giảm nhẹ. <strong>Hybrid search</strong> kết hợp vector similarity + keyword matching (BM25) — tốt nhất cho RAG.</blockquote>
+  </section>
+
+  <section id="s2">
+    <h2>2. Lý thuyết — Index Types và Trade-offs</h2>
+    <p>Hiểu cách mỗi loại index hoạt động, khi nào dùng, và trade-off giữa speed/recall/memory.</p>
+
+    <h3>2.1. Flat Index (Brute-force)</h3>
+    <p>Đơn giản nhất: tính similarity giữa query và <strong>tất cả</strong> vectors trong database. Độ phức tạp O(N × D) với N vectors, D dimensions.</p>
+    <div class="math-block">$$\text{FlatSearch}(q, V) = \arg\max_{v \in V} \text{similarity}(q, v)$$</div>
+    <p><strong>Ưu điểm:</strong> Recall 100% (exact search), đơn giản, không cần training.</p>
+    <p><strong>Nhược điểm:</strong> Chậm khi N lớn. 1M vectors × 128 dims = ~128M FLOPs mỗi query.</p>
+    <p><strong>Khi nào dùng:</strong> &lt; 100K vectors, hoặc làm ground truth để benchmark các index khác.</p>
+
+    <h3>2.2. IVF — Inverted File Index</h3>
+    <p>Chia không gian vector thành <code>nlist</code> vùng (Voronoi cells) bằng k-means clustering. Mỗi vector được gán vào cell gần nhất. Khi search, chỉ tìm trong <code>nprobe</code> cells gần query nhất.</p>
+    <div class="math-block">$$\text{IVFSearch}(q, \{C_i\}, k) = \text{TopK}\left(\bigcup_{i \in \text{nprobe}} C_i, q\right)$$</div>
+    <p>Với <code>nlist = 100</code> và <code>nprobe = 10</code>, bạn chỉ search 10% database → speedup 10x.</p>
+    <p><strong>Trade-off:</strong> Tăng <code>nprobe</code> → recall cao hơn nhưng chậm hơn. Giảm <code>nprobe</code> → nhanh hơn nhưng recall thấp.</p>
+
+    <h3>2.3. HNSW — Hierarchical Navigable Small World</h3>
+    <p>Xây dựng đồ thị phân tầng. Tầng cao nhất có ít nodes, kết nối xa (global navigation). Tầng thấp nhất có tất cả nodes, kết nối gần (local refinement).</p>
+    <p>Search bắt đầu từ entry point ở tầng cao, đi xuống các tầng thấp hơn, refine kết quả ở mỗi tầng.</p>
+    <p><strong>Parameters:</strong></p>
+    <ul>
+      <li><code>M</code>: Số connections mỗi node (thường 16-64). M cao → graph dense → recall cao nhưng tốn RAM.</li>
+      <li><code>ef_construction</code>: Size of dynamic candidate list khi build. Cao → build chậm nhưng graph chất lượng tốt.</li>
+      <li><code>ef_search</code>: Size of dynamic candidate list khi search. Cao → recall cao nhưng chậm.</li>
+    </ul>
+    <p><strong>Ưu điểm:</strong> Recall cao nhất (95-99%), search nhanh nhất trong ANN methods.</p>
+    <p><strong>Nhược điểm:</strong> Tốn RAM (graph structure), build time lâu.</p>
+
+    <h3>2.4. Product Quantization (PQ)</h3>
+    <p>Nén vector bằng cách chia thành <code>m</code> sub-vectors, mỗi sub-vector lượng tử hóa thành 256 centroids (8-bit codebook).</p>
+    <div class="math-block">$$v = [v_1, v_2, \ldots, v_m] \rightarrow [q(v_1), q(v_2), \ldots, q(v_m)]$$</div>
+    <p>Với <code>dim=128, m=32</code>: mỗi sub-vector có 4 dims, nén từ 16 bytes (4 floats) xuống 1 byte (1 codebook index). Tổng: 128 dims × 4 bytes = 512 bytes → 32 bytes (giảm 16x).</p>
+    <p><strong>Approximate distance:</strong> Tính distance giữa query và compressed vectors bằng lookup table (ADC — Asymmetric Distance Computation).</p>
+    <p><strong>Trade-off:</strong> Tiết kiệm bộ nhớ 10-16x, nhưng recall giảm 5-15% so với uncompressed.</p>
+
+    <h3>2.5. So sánh tổng hợp</h3>
+    <table>
+      <thead>
+        <tr><th>Index</th><th>Recall</th><th>Speed</th><th>Memory</th><th>Best for</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Flat</td><td>100%</td><td>Chậm</td><td>Cao</td><td>&lt; 100K vectors, ground truth</td></tr>
+        <tr><td>HNSW</td><td>95-99%</td><td>Rất nhanh</td><td>Cao (graph)</td><td>Production, real-time search</td></tr>
+        <tr><td>IVF</td><td>85-95%</td><td>Nhanh</td><td>Trung bình</td><td>Medium scale, batch</td></tr>
+        <tr><td>IVF-PQ</td><td>80-90%</td><td>Nhanh</td><td>Thấp (compressed)</td><td>Large scale, memory-constrained</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="s3">
+    <h2>3. Implementation — FAISS Index Types</h2>
+    <p>Triển khai thực tế với FAISS (Facebook AI Similarity Search) — thư viện ANN phổ biến nhất.</p>
+
+    <h3>3.1. Setup và tạo data</h3>
+<pre class="code"><code class="language-python">import numpy as np
+import faiss
+import time
+
+np.random.seed(42)
+N_DOCS = 10_000
+DIM = 128
+
+# Tạo embeddings giả lập (L2-normalized)
+embeddings = np.random.randn(N_DOCS, DIM).astype(np.float32)
+embeddings = embeddings / np.linalg.norm(embeddings, axis=1, keepdims=True)
+
+print(f'Shape: {embeddings.shape}')  # (10000, 128)</code></pre>
+
+    <h3>3.2. Flat Index — Ground truth</h3>
+<pre class="code"><code class="language-python"># IndexFlatIP: Inner Product (cosine similarity khi vectors L2-normalized)
+index_flat = faiss.IndexFlatIP(DIM)
+index_flat.add(embeddings)
+
+# Query
+query = embeddings[42:43]
+k = 5
+
+t0 = time.perf_counter()
+distances, indices = index_flat.search(query, k)
+elapsed = (time.perf_counter() - t0) * 1000
+
+print(f'Top-{k}: {[(int(i), float(d)) for i, d in zip(indices[0], distances[0])]}')
+print(f'Time: {elapsed:.2f} ms')</code></pre>
+
+    <h3>3.3. IVF Index — Faster search</h3>
+<pre class="code"><code class="language-python">nlist = 100  # Số Voronoi cells
+nprobe = 20  # Số cells to search
+
+quantizer = faiss.IndexFlatIP(DIM)
+index_ivf = faiss.IndexIVFFlat(quantizer, DIM, nlist, faiss.METRIC_INNER_PRODUCT)
+
+# Train (cần thiết cho IVF)
+index_ivf.train(embeddings)
+index_ivf.add(embeddings)
+index_ivf.nprobe = nprobe
+
+# Search
+t0 = time.perf_counter()
+dist_ivf, idx_ivf = index_ivf.search(query, k)
+t_ivf = (time.perf_counter() - t0) * 1000
+
+# Recall so với ground truth
+gt_set = set(indices[0])
+ivf_set = set(idx_ivf[0])
+recall = len(gt_set &amp; ivf_set) / len(gt_set)
+
+print(f'IVF time: {t_ivf:.2f} ms, recall: {recall:.2%}')</code></pre>
+
+    <h3>3.4. HNSW Index — Best recall + speed</h3>
+<pre class="code"><code class="language-python">M = 32
+ef_construction = 200
+ef_search = 100
+
+index_hnsw = faiss.IndexHNSWFlat(DIM, M, faiss.METRIC_INNER_PRODUCT)
+index_hnsw.hnsw.efConstruction = ef_construction
+index_hnsw.hnsw.efSearch = ef_search
+
+index_hnsw.add(embeddings)
+
+t0 = time.perf_counter()
+dist_hnsw, idx_hnsw = index_hnsw.search(query, k)
+t_hnsw = (time.perf_counter() - t0) * 1000
+
+hnsw_set = set(idx_hnsw[0])
+recall_hnsw = len(gt_set &amp; hnsw_set) / len(gt_set)
+
+print(f'HNSW time: {t_hnsw:.2f} ms, recall: {recall_hnsw:.2%}')</code></pre>
+
+    <h3>3.5. IVF-PQ — Memory efficient</h3>
+<pre class="code"><code class="language-python">m_sub = 32  # Số sub-vectors
+nbits = 8   # Bits per sub-vector
+
+index_ivfpq = faiss.IndexIVFPQ(
+    quantizer, DIM, nlist, m_sub, nbits,
+    faiss.METRIC_INNER_PRODUCT
+)
+
+index_ivfpq.train(embeddings)
+index_ivfpq.add(embeddings)
+index_ivfpq.nprobe = nprobe
+
+t0 = time.perf_counter()
+dist_pq, idx_pq = index_ivfpq.search(query, k)
+t_pq = (time.perf_counter() - t0) * 1000
+
+pq_set = set(idx_pq[0])
+recall_pq = len(gt_set &amp; pq_set) / len(gt_set)
+
+# Memory comparison
+mem_flat = N_DOCS * DIM * 4  # float32
+mem_pq = N_DOCS * m_sub      # 1 byte per sub-vector
+
+print(f'IVF-PQ time: {t_pq:.2f} ms, recall: {recall_pq:.2%}')
+print(f'Memory: Flat={mem_flat/1024:.1f} KB, PQ={mem_pq/1024:.1f} KB (giảm {mem_flat/mem_pq:.0f}x)')</code></pre>
+  </section>
+
+  <section id="s4">
+    <h2>4. Pinecone — Managed Vector Database</h2>
+    <p>Pinecone là fully managed vector database. Không cần quản lý infrastructure, tự động scaling, built-in metadata filtering.</p>
+
+    <h3>4.1. Core Operations</h3>
+<pre class="code"><code class="language-python"># pip install pinecone-client
+from pinecone import Pinecone
+
+pc = Pinecone(api_key="YOUR_API_KEY")
+
+# Create index
+pc.create_index(
+    name="my-index",
+    dimension=128,
+    metric="cosine",
+    spec={"serverless": {"cloud": "aws", "region": "us-east-1"}}
+)
+
+index = pc.Index("my-index")
+
+# Upsert vectors
+vectors = [
+    ("doc_1", [0.1, 0.2, ...], {"category": "tech", "year": 2024}),
+    ("doc_2", [0.3, 0.4, ...], {"category": "science", "year": 2023}),
+]
+index.upsert(vectors=vectors)
+
+# Query with metadata filter
+results = index.query(
+    vector=[0.15, 0.25, ...],
+    top_k=5,
+    filter={"category": "tech", "year": {"$gte": 2024}}
+)
+
+for match in results.matches:
+    print(f"{match.id}: {match.score:.4f}")</code></pre>
+
+    <h3>4.2. Metadata Filtering</h3>
+    <p>Pinecone hỗ trợ filter operators: <code>$eq</code>, <code>$ne</code>, <code>$gt</code>, <code>$gte</code>, <code>$lt</code>, <code>$lte</code>, <code>$in</code>, <code>$nin</code>.</p>
+<pre class="code"><code class="language-python"># Complex filter
+results = index.query(
+    vector=query_vec,
+    top_k=10,
+    filter={
+        "$and": [
+            {"category": {"$in": ["tech", "science"]}},
+            {"year": {"$gte": 2023}},
+            {"author": {"$ne": "unknown"}}
+        ]
+    }
+)</code></pre>
+
+    <h3>4.3. Namespaces</h3>
+    <p>Namespaces cho phép partition data trong cùng index. Hữu ích cho multi-tenant applications.</p>
+<pre class="code"><code class="language-python"># Upsert vào namespace khác nhau
+index.upsert(vectors=user_a_vectors, namespace="user_a")
+index.upsert(vectors=user_b_vectors, namespace="user_b")
+
+# Query chỉ trong namespace cụ thể
+results = index.query(vector=query_vec, namespace="user_a", top_k=5)</code></pre>
+
+    <h3>4.4. Khi nào dùng Pinecone</h3>
+    <ul>
+      <li><strong>Ưu điểm:</strong> Zero ops, auto-scaling, easy to use, good documentation.</li>
+      <li><strong>Nhược điểm:</strong> Đắt hơn self-hosted khi scale lớn, vendor lock-in.</li>
+      <li><strong>Best for:</strong> Startups, teams without ML infra, quick prototyping.</li>
+    </ul>
+  </section>
+
+  <section id="s5">
+    <h2>5. Weaviate — Hybrid Search</h2>
+    <p>Weaviate nổi bật với <strong>hybrid search</strong> — kết hợp vector similarity và BM25 keyword search. Tốt nhất cho RAG và content discovery.</p>
+
+    <h3>5.1. Hybrid Search Concept</h3>
+    <p>Hybrid search blend 2 scores:</p>
+    <div class="math-block">$$\text{score}_{\text{hybrid}} = \alpha \cdot \text{score}_{\text{vector}} + (1 - \alpha) \cdot \text{score}_{\text{BM25}}$$</div>
+    <p>Với <code>alpha = 0.5</code>: cân bằng vector và keyword. <code>alpha = 0.7</code>: ưu tiên semantic. <code>alpha = 0.3</code>: ưu tiên keyword.</p>
+
+    <h3>5.2. Implementation</h3>
+<pre class="code"><code class="language-python"># pip install weaviate-client
+import weaviate
+
+client = weaviate.Client("http://localhost:8080")
+
+# Create schema
+schema = {
+    "class": "Document",
+    "properties": [
+        {"name": "content", "dataType": ["text"]},
+        {"name": "category", "dataType": ["string"]},
+    ],
+    "vectorizer": "text2vec-openai",  # Auto-embed
+}
+client.schema.create_class(schema)
+
+# Add data
+data_objects = [
+    {
+        "content": "Machine learning là tập con của AI",
+        "category": "tech"
+    },
+]
+client.batch.add_data_object(data_objects[0], "Document")
+client.batch.flush()
+
+# Hybrid search
+results = client.query.get(
+    "Document", ["content", "category"]
+).with_hybrid(
+    query="machine learning AI",
+    alpha=0.5  # 50% vector, 50% BM25
+).with_limit(5).do()
+
+for item in results["data"]["Get"]["Document"]:
+    print(f"{item['content'][:50]}...")</code></pre>
+
+    <h3>5.3. BM25 Scoring</h3>
+    <p>BM25 (Best Matching 25) là ranking function cho keyword search:</p>
+    <div class="math-block">$$\text{BM25}(q, d) = \sum_{i=1}^{n} \text{IDF}(q_i) \cdot \frac{f(q_i, d) \cdot (k_1 + 1)}{f(q_i, d) + k_1 \cdot \left(1 - b + b \cdot \frac{|d|}{\text{avgdl}}\right)}$$</div>
+    <p>Với <code>IDF(q_i) = log((N - n(q_i) + 0.5) / (n(q_i) + 0.5) + 1)</code>, <code>f(q_i, d)</code> là term frequency, <code>k_1 ∈ [1.2, 2.0]</code>, <code>b = 0.75</code>.</p>
+
+    <h3>5.4. Khi nào dùng Weaviate</h3>
+    <ul>
+      <li><strong>Ưu điểm:</strong> Hybrid search, auto-vectorization (built-in embedding models), GraphQL API.</li>
+      <li><strong>Nhược điểm:</strong> Phức tạp hơn Pinecone, cần quản lý infrastructure (hoặc dùng cloud).</li>
+      <li><strong>Best for:</strong> RAG systems, search engines, content discovery, khi cần kết hợp semantic + keyword.</li>
+    </ul>
+  </section>
+
+  <section id="s6">
+    <h2>6. Qdrant — Performance Optimization</h2>
+    <p>Qdrant viết bằng Rust, tối ưu cho high performance và filtering. Hỗ trợ quantization, on-disk storage, và WAL.</p>
+
+    <h3>6.1. Quantization Techniques</h3>
+    <p>Qdrant hỗ trợ 2 loại quantization:</p>
+    <ul>
+      <li><strong>Scalar Quantization (SQ):</strong> float32 → int8. Giảm 4x bộ nhớ, recall giảm ~2-5%.</li>
+      <li><strong>Binary Quantization (BQ):</strong> float32 → 1 bit. Giảm 32x bộ nhớ, recall giảm ~10-15%.</li>
+    </ul>
+<pre class="code"><code class="language-python"># pip install qdrant-client
+from qdrant_client import QdrantClient
+from qdrant_client.models import *
+
+client = QdrantClient(host="localhost", port=6333)
+
+# Create collection với scalar quantization
+client.create_collection(
+    collection_name="my_collection",
+    vectors_config=VectorParams(
+        size=128,
+        distance=Distance.COSINE
+    ),
+    quantization_config=ScalarQuantization(
+        scalar=ScalarQuantizationConfig(
+            type=ScalarType.INT8,
+            quantile=0.99,  # Clip outliers
+            always_ram=True  # Keep quantized vectors in RAM
+        )
+    )
+)
+
+# Insert vectors
+points = [
+    PointStruct(
+        id=i,
+        vector=embeddings[i].tolist(),
+        payload={"category": "tech", "year": 2024}
+    )
+    for i in range(1000)
+]
+client.upsert(collection_name="my_collection", points=points)
+
+# Search
+results = client.search(
+    collection_name="my_collection",
+    query_vector=query_vec.tolist(),
+    limit=5,
+    search_params=SearchParams(
+        quantization=QuantizationSearchParams(
+            rescore=True  # Rescore with original vectors
+        )
+    )
+)</code></pre>
+
+    <h3>6.2. Payload Indexing</h3>
+    <p>Qdrant cho phép tạo index trên payload fields để tăng tốc filtering:</p>
+<pre class="code"><code class="language-python"># Create payload index
+client.create_payload_index(
+    collection_name="my_collection",
+    field_name="category",
+    field_schema=PayloadSchemaType.KEYWORD
+)
+
+# Search with filter (now faster)
+results = client.search(
+    collection_name="my_collection",
+    query_vector=query_vec.tolist(),
+    limit=5,
+    query_filter=Filter(
+        must=[
+            FieldCondition(
+                key="category",
+                match=MatchValue(value="tech")
+            )
+        ]
+    )
+)</code></pre>
+
+    <h3>6.3. On-disk Storage</h3>
+    <p>Khi dữ liệu quá lớn cho RAM, Qdrant hỗ trợ on-disk storage:</p>
+<pre class="code"><code class="language-python">client.create_collection(
+    collection_name="large_collection",
+    vectors_config=VectorParams(
+        size=128,
+        distance=Distance.COSINE,
+        on_disk=True  # Store vectors on disk
+    )
+)</code></pre>
+    <p>Trade-off: Chậm hơn in-RAM nhưng có thể lưu trữ hàng tỷ vectors.</p>
+
+    <h3>6.4. Khi nào dùng Qdrant</h3>
+    <ul>
+      <li><strong>Ưu điểm:</strong> Rust-based (fast), advanced filtering, quantization, on-disk storage.</li>
+      <li><strong>Nhược điểm:</strong> Ecosystem nhỏ hơn Pinecone/Weaviate.</li>
+      <li><strong>Best for:</strong> High-performance applications, large scale, complex filtering, memory-constrained.</li>
+    </ul>
+  </section>
+
+  <section id="s7">
+    <h2>7. Scaling Strategies — Sharding và Replication</h2>
+    <p>Khi dữ liệu vượt quá capacity của một node, cần chia nhỏ (sharding) và sao chép (replication).</p>
+
+    <h3>7.1. Sharding</h3>
+    <p>Chia vectors thành nhiều shards, mỗi shard chứa một subset. Có 2 chiến lược:</p>
+    <ul>
+      <li><strong>Hash-based sharding:</strong> <code>shard_id = hash(doc_id) % n_shards</code>. Đơn giản, phân phối đều.</li>
+      <li><strong>Range-based sharding:</strong> Chia theo vector similarity (clustering). Tốt cho locality nhưng phức tạp hơn.</li>
+    </ul>
+    <p>Khi search, dùng <strong>scatter-gather</strong>: gửi query đến tất cả shards, merge results.</p>
+
+    <h3>7.2. Replication</h3>
+    <p>Sao chép mỗi shard lên nhiều nodes để:</p>
+    <ul>
+      <li><strong>Fault tolerance:</strong> Nếu một node fail, replica khác vẫn serve được.</li>
+      <li><strong>Load balancing:</strong> Distribute queries across replicas.</li>
+      <li><strong>Geographic distribution:</strong> Reduce latency cho users ở nhiều regions.</li>
+    </ul>
+
+    <h3>7.3. Capacity Planning</h3>
+<pre class="code"><code class="language-python">def capacity_planning(n_vectors: int, dim: int, replication: int = 2) -&gt; dict:
+    """Ước tính số nodes cần thiết."""
+    # Giả sử mỗi node có 64GB RAM, dùng 50% cho vectors
+    ram_per_node_gb = 64
+    usable_ram_gb = ram_per_node_gb * 0.5
+
+    # Memory per vector (float32 + overhead)
+    mem_per_vector = dim * 4 + 100  # bytes (100 bytes overhead)
+    total_mem_gb = n_vectors * mem_per_vector * replication / 1e9
+
+    n_nodes = int(np.ceil(total_mem_gb / usable_ram_gb))
+
+    return {
+        'total_vectors': n_vectors,
+        'total_memory_gb': round(total_mem_gb, 2),
+        'n_nodes': n_nodes,
+        'vectors_per_node': n_vectors // n_nodes,
+        'replication_factor': replication
+    }
+
+# Ví dụ: 10M vectors, 768 dims
+plan = capacity_planning(10_000_000, 768, replication=2)
+print(f"Cần {plan['n_nodes']} nodes cho {plan['total_vectors']:,} vectors")
+print(f"Tổng bộ nhớ: {plan['total_memory_gb']} GB")</code></pre>
+
+    <h3>7.4. Khi nào cần scale</h3>
+    <table>
+      <thead>
+        <tr><th>Số vectors</th><th>Strategy</th><th>Example</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>&lt; 1M</td><td>Single node</td><td>FAISS, small Pinecone index</td></tr>
+        <tr><td>1M - 10M</td><td>Single node + quantization</td><td>Qdrant with SQ, Pinecone pod</td></tr>
+        <tr><td>10M - 100M</td><td>Sharding (2-8 shards)</td><td>Qdrant cluster, Pinecone pod</td></tr>
+        <tr><td>&gt; 100M</td><td>Sharding + replication</td><td>Distributed cluster</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="s8">
+    <h2>8. Monitoring và Maintenance</h2>
+    <p>Vector databases cần monitoring để đảm bảo performance ổn định trong production.</p>
+
+    <h3>8.1. Key Metrics</h3>
+    <ul>
+      <li><strong>Query latency:</strong> p50, p95, p99. Target: p95 &lt; 50ms cho real-time applications.</li>
+      <li><strong>Recall:</strong> So với ground truth. Target: &gt; 0.90 cho most applications.</li>
+      <li><strong>Index size:</strong> Số vectors, memory usage. Track growth rate.</li>
+      <li><strong>Error rate:</strong> Failed queries, timeouts. Target: &lt; 0.1%.</li>
+      <li><strong>Throughput:</strong> Queries per second (QPS). Monitor capacity.</li>
+    </ul>
+
+    <h3>8.2. Monitoring Implementation</h3>
+<pre class="code"><code class="language-python">import time
+from typing import List, Dict
+import numpy as np
+
+class VectorDBMonitor:
+    def __init__(self):
+        self.latencies: List[float] = []
+        self.recalls: List[float] = []
+        self.errors = 0
+        self.total_queries = 0
+
+    def record_query(self, latency_ms: float, recall: float = None):
+        self.latencies.append(latency_ms)
+        self.total_queries += 1
+        if recall is not None:
+            self.recalls.append(recall)
+
+    def record_error(self):
+        self.errors += 1
+        self.total_queries += 1
+
+    def health_report(self) -> Dict:
+        if not self.latencies:
+            return {'status': 'NO_DATA'}
+
+        p50 = np.percentile(self.latencies, 50)
+        p95 = np.percentile(self.latencies, 95)
+        p99 = np.percentile(self.latencies, 99)
+
+        report = {
+            'status': 'HEALTHY',
+            'total_queries': self.total_queries,
+            'latency_p50_ms': round(p50, 2),
+            'latency_p95_ms': round(p95, 2),
+            'latency_p99_ms': round(p99, 2),
+            'error_rate': self.errors / self.total_queries,
+        }
+
+        if self.recalls:
+            report['avg_recall'] = round(np.mean(self.recalls), 4)
+
+        # Alerts
+        alerts = []
+        if p95 > 100:
+            alerts.append('HIGH_LATENCY: p95 > 100ms')
+            report['status'] = 'WARNING'
+        if self.recalls and np.mean(self.recalls) < 0.85:
+            alerts.append('LOW_RECALL: avg < 0.85')
+            report['status'] = 'CRITICAL'
+        if report['error_rate'] > 0.01:
+            alerts.append('HIGH_ERROR_RATE: > 1%')
+
+        report['alerts'] = alerts
+        return report
+
+# Usage
+monitor = VectorDBMonitor()
+
+# Simulate queries
+for _ in range(1000):
+    t0 = time.perf_counter()
+    # ... perform query ...
+    latency = (time.perf_counter() - t0) * 1000
+    monitor.record_query(latency, recall=0.92)
+
+print(monitor.health_report())</code></pre>
+
+    <h3>8.3. Maintenance Tasks</h3>
+    <ul>
+      <li><strong>Index optimization:</strong> Rebuild index periodically (weekly/monthly) để defragment.</li>
+      <li><strong>Vacuum:</strong> Remove deleted vectors, reclaim space.</li>
+      <li><strong>Backup:</strong> Regular snapshots, test restore process.</li>
+      <li><strong>Scaling:</strong> Monitor growth, add nodes before hitting capacity.</li>
+      <li><strong>Updates:</strong> Keep database version up-to-date, test upgrades in staging.</li>
+    </ul>
+  </section>
+
+  <section id="s9">
+    <h2>9. Knowledge Map — Bản đồ kiến thức</h2>
+    <pre>
+Vector Databases Deep Dive
+│
+├── Index Types
+│   ├── Flat (Brute-force)
+│   │   └── Recall 100%, chậm, &lt; 100K vectors
+│   ├── IVF (Inverted File)
+│   │   ├── Chia không gian thành nlist cells
+│   │   ├── Search trong nprobe cells
+│   │   └── Trade-off: nprobe cao → recall cao, chậm
+│   ├── HNSW (Hierarchical NSW)
+│   │   ├── Đồ thị phân tầng
+│   │   ├── Parameters: M, ef_construction, ef_search
+│   │   └── Recall 95-99%, nhanh, tốn RAM
+│   └── Product Quantization
+│       ├── Chia thành m sub-vectors
+│       ├── Lượng tử hóa mỗi sub-vector
+│       └── Giảm 10-16x bộ nhớ, recall giảm 5-15%
+│
+├── Managed Databases
+│   ├── Pinecone
+│   │   ├── Zero ops, auto-scaling
+│   │   ├── Metadata filtering mạnh
+│   │   └── Best for: startups, quick prototyping
+│   ├── Weaviate
+│   │   ├── Hybrid search (vector + BM25)
+│   │   ├── Auto-vectorization
+│   │   └── Best for: RAG, search engines
+│   └── Qdrant
+│       ├── Rust-based, high performance
+│       ├── Quantization (SQ, BQ)
+│       └── Best for: large scale, complex filtering
+│
+├── Scaling
+│   ├── Sharding
+│   │   ├── Hash-based: đơn giản, phân phối đều
+│   │   ├── Range-based: tốt cho locality
+│   │   └── Scatter-gather search
+│   ├── Replication
+│   │   ├── Fault tolerance
+│   │   ├── Load balancing
+│   │   └── Geographic distribution
+│   └── Capacity Planning
+│       └── Memory estimation, node count
+│
+└── Monitoring
+    ├── Metrics
+    │   ├── Latency (p50, p95, p99)
+    │   ├── Recall
+    │   ├── Throughput (QPS)
+    │   └── Error rate
+    ├── Maintenance
+    │   ├── Index optimization
+    │   ├── Vacuum, backup
+    │   └── Scaling
+    └── Alerts
+        └── High latency, low recall, high error rate
+    </pre>
+  </section>
+
+  <section id="s10">
+    <h2>10. Mastery Checklist — Danh sách kiểm tra</h2>
+    <ul>
+      <li>☐ Giải thích được sự khác nhau giữa Flat, IVF, HNSW, và PQ</li>
+      <li>☐ Biết khi nào dùng index nào dựa trên số vectors và yêu cầu recall/latency</li>
+      <li>☐ Implement được FAISS index (Flat, IVF, HNSW, IVF-PQ)</li>
+      <li>☐ Hiểu trade-off giữa recall, speed, và memory</li>
+      <li>☐ Setup được Pinecone: create index, upsert, query với filter</li>
+      <li>☐ Hiểu hybrid search trong Weaviate (vector + BM25)</li>
+      <li>☐ Biết cách dùng quantization trong Qdrant để giảm bộ nhớ</li>
+      <li>☐ Tính toán được capacity planning cho sharding</li>
+      <li>☐ Setup được monitoring cho vector database</li>
+      <li>☐ Chọn được database phù hợp cho use case cụ thể</li>
+    </ul>
+  </section>
+
+</body>
+</html>

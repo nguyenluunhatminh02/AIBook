@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 28.4 - Edge AI Deployment: TFLite, ONNX Runtime, Quantization &amp; OTA</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+<style>
+body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}
+h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}
+h2{color:#2f6fed}
+h3{color:#1a1a1a;margin-top:24px}
+pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}
+code{font-family:'JetBrains Mono',monospace;font-size:0.9em}
+table{border-collapse:collapse;width:100%;margin:16px 0}
+th,td{border:1px solid #e2e8f0;padding:8px 12px;text-align:left}
+th{background:#f8fafc;font-weight:600}
+blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff;margin:16px 0}
+.math-block{background:#fafbfc;padding:16px;border-radius:8px;margin:16px 0;text-align:center}
+.definition{background:#fff;border:1px solid #e2e8f0;border-left:4px solid #2f6fed;padding:12px 16px;margin:12px 0;border-radius:6px}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:12px 0}
+.stat-box{display:inline-block;background:#f0f4ff;border:1px solid #2f6fed;border-radius:6px;padding:8px 16px;margin:8px 4px;text-align:center}
+.stat-box .value{font-size:1.5em;font-weight:700;color:#2f6fed}
+.stat-box .label{font-size:0.85em;color:#666;margin-top:4px}
+.checklist{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:16px 0}
+.checklist label{display:block;padding:6px 0;cursor:pointer}
+.checklist input[type="checkbox"]{margin-right:8px}
+pre.code{background:#1e1e2e;color:#cdd6f4;padding:14px;border-radius:8px;overflow-x:auto}
+pre.code code{color:inherit}
+</style>
+</head>
+<body>
+
+<header>
+<h1>Bài 28.4 - Edge AI Deployment: TFLite, ONNX Runtime, Quantization &amp; OTA</h1>
+<p><strong>Chapter 28:</strong> Production ML Systems</p>
+<p><strong>Prerequisites:</strong> 28_1&ndash;28_3 (ML pipeline, model serving, monitoring), kiến thức về neural network cơ bản, Python với numpy</p>
+</header>
+
+<section id="s1">
+<h2>1. Mục tiêu học tập</h2>
+<ul>
+<li>Hiểu <strong>pipeline tối ưu model cho mobile</strong>: Keras &rarr; TFLite (FP32 / Dynamic / Full-INT8) và Keras &rarr; ONNX</li>
+<li>Biết <strong>ONNX Runtime</strong> hoạt động thế nào trên edge device và tại sao ONNX là định dạng trung gian phổ biến</li>
+<li>Nắm <strong>quantization INT8/INT4</strong>: công thức scale/zero-point, calibration, đánh đổi kích thước &harr; sai số</li>
+<li>Chọn <strong>tối ưu theo phần cứng</strong>: CPU, GPU (OpenCL/Metal), NPU/DSP, kernel nào chạy op nào</li>
+<li>Tính <strong>tiêu thụ năng lượng</strong>: <code>energy = latency &times; power</code> &mdash; tại sao NPU thắng cả latency lẫn pin</li>
+<li>Thiết kế <strong>OTA update</strong> cho edge model: manifest, checksum, atomic swap, rollback</li>
+</ul>
+
+<div class="card">
+<strong>Key numbers (MobileNetV2, seed 42):</strong>
+<ul>
+<li>FP32 &rarr; INT8: model <strong>~14 MB &rarr; ~3.5 MB (gấp ~4x nhỏ hơn)</strong></li>
+<li>Quantization error: <strong>max &asymp; scale/2</strong>, INT4 sai số &asymp; <strong>16&times;</strong> INT8</li>
+<li>NPU: <strong>~6 ms, ~800 mW &rarr; ~4.8 mJ</strong>/inference (thấp nhất trong 3 backend)</li>
+</ul>
+</div>
+</section>
+
+<section id="s2">
+<h2>2. Problem-First Frame - Bức tranh trước khi đọc</h2>
+
+<h3>Tại sao bài này cần thiết?</h3>
+<p>Bạn vừa train xong model 98% accuracy trên server GPU. Product manager hỏi: "Đặt lên điện thoại được chưa?" Bạn convert sang TFLite, chạy thử &mdash; <strong>model 14 MB, inference 35 ms, pin nóng lên rõ rệt sau 10 phút camera liên tục</strong>. Bài toán Edge AI không phải "train model cho đúng" mà là <strong>"giữ accuracy trong khi model nhỏ, chạy nhanh, tốn ít pin, và cập nhật được khi model thay đổi"</strong>.</p>
+
+<div class="card">
+<strong>Vấn đề thực tế:</strong>
+<p>Ứng dụng nhận diện khuôn mặt trên camera phone phải chạy <strong>30 FPS liên tục</strong> (mỗi frame &le; 33 ms) trong khi pin chỉ đủ dùng 1 ngày. Model FP32 14 MB không chỉ chậm &mdash; còn chiếm RAM, đẩy app ra bộ nhớ, và OTA update 14 MB cho hàng triệu thiết bị tốn hàng TB băng thông mỗi lần phát hành.</p>
+</div>
+
+<div class="card">
+<strong>Vì sao cần kiến thức này:</strong>
+<p><strong>TFLite</strong> (Android/edge TFLite) và <strong>CoreML</strong> (iOS/macOS) là 2 runtime mặc định của mobile. <strong>ONNX Runtime</strong> đưa model đi qua định dạng trung gian &mdash; train ở PyTorch, deploy trên Windows/Linux/embedded mà không cần convert lại. <strong>Quantization</strong> là đòn bẩy mạnh nhất: 4x nhỏ hơn, thường nhanh hơn trên NPU, sai số kiểm soát được. <strong>OTA</strong> cho phép ship model mới mà không cần user cập nhật app.</p>
+</div>
+
+<div class="card">
+<strong>Hạn chế cách cũ:</strong>
+<p>Deploy kiểu "copy file .h5 lên server" không tồn tại trên edge: RAM giới hạn, battery giới hạn, mạng không phải lúc nào cũng có. Hardcode model vào app APK/IPA khiến mỗi lần improve model là một lần release app &mdash; chu kỳ vài tuần, trong khi model improvement có thể hàng ngày. Edge AI cần <strong>pipeline convert &rarr; quantize &rarr; benchmark &rarr; OTA</strong> khép kín.</p>
+</div>
+
+<blockquote>
+<strong>Hiểu nhanh - nếu đây là lần đầu bạn đọc:</strong>
+<p><strong>TFLite</strong> = format + runtime của Google cho model TensorFlow chạy trên thiết bị di động/embedded. <strong>CoreML</strong> = bản tương đương của Apple, tận dụng Neural Engine. <strong>ONNX</strong> = "tiếng chung" giữa các framework; <strong>ONNX Runtime</strong> là engine chạy file .onnx ở mọi nơi.</p>
+<p><strong>Quantization INT8</strong> = biểu diễn trọng số bằng 256 cấp độ thay vì 2^32 &mdash; model nhỏ 4x, sai số tối đa mỗi phần tử = scale/2. <strong>INT4</strong> = 16 cấp, nhỏ thêm 2x nhưng sai số &times;16 &mdash; chỉ dùng khi model đã được huấn luyện chịu được.</p>
+<p><strong>OTA update</strong> = server publish manifest (version + sha256 + size) &rarr; device tải model mới &rarr; verify checksum &rarr; atomic swap &rarr; rollback nếu fail. Không cần user tải lại app.</p>
+</blockquote>
+</section>
+
+<section id="s3">
+<h2>3. Theory - Lý thuyết nền tảng</h2>
+
+<h3>3.1. Model optimization cho mobile: TFLite và CoreML</h3>
+
+<div class="definition">
+<strong>TFLite (TensorFlow Lite)</strong>
+<p>Định dạng FlatBuffer + runtime tối ưu cho mobile/embedded. Pipeline chuẩn: <strong>Keras &rarr; TFLiteConverter &rarr; .tflite</strong>. Hỗ trợ 3 mức quantization: <em>none (FP32)</em>, <em>dynamic range</em> (weights INT8, activations FP32), <em>full integer</em> (cả weights và activations INT8/uint8 &mdash; bắt buộc trên NPU).</p>
+</div>
+
+<div class="definition">
+<strong>CoreML (Apple)</strong>
+<p>Định dạng .mlmodel / .mlpackage của Apple, tối ưu cho Neural Engine (ANE) trên chip A-series/M-series. Chuyển đổi phổ biến: <strong>PyTorch &rarr; ONNX &rarr; coremltools &rarr; CoreML</strong> (hoặc TFLite &rarr; coremltools). CoreML tự chọn backend: CPU, GPU, hay ANE &mdash; developer có thể khai báo <code>computeUnits</code>.</p>
+</div>
+
+<p><strong>So sánh nhanh:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Khía cạnh</th>
+<th>TFLite</th>
+<th>CoreML</th>
+<th>ONNX Runtime</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>Nền tảng</td><td>Android, embedded, cross-platform</td><td>iOS, macOS, watchOS</td><td>Windows, Linux, macOS, mobile (Mobile)</td></tr>
+<tr><td>Định dạng</td><td><code>.tflite</code> (FlatBuffer)</td><td><code>.mlmodel</code>/<code>.mlpackage</code></td><td><code>.onnx</code></td></tr>
+<tr><td>Backend</td><td>CPU, GPU (OpenCL), NNAPI, XNNPACK</td><td>CPU, GPU, Neural Engine</td><td>CPU (MLAS), CUDA, TensorRT, DirectML, CoreML EP</td></tr>
+<tr><td>Quantization</td><td>FP16, INT8 dynamic, INT8 full</td><td>FP16, palettization (4-bit)</td><td>QDQ INT8 dynamic/static, 4-bit weight-only</td></tr>
+</tbody>
+</table>
+
+<h3>3.2. ONNX Runtime cho edge device</h3>
+
+<p><strong>ONNX (Open Neural Network Exchange)</strong> là định dạng trung gian: model PyTorch/TensorFlow/ONNX được export một lần, chạy trên mọi runtime hỗ trợ ONNX. <strong>ONNX Runtime</strong> là reference implementation &mdash; tối ưu qua <strong>graph optimizations</strong> (fuse conv+bn, eliminate identity, constant folding) và <strong>execution providers (EP)</strong>:</p>
+
+<ul>
+<li><strong>CPU EP (MLAS)</strong>: mặc định, SIMD (AVX2/NEON) &mdash; chạy được mọi nơi</li>
+<li><strong>CUDA/TensorRT EP</strong>: GPU NVIDIA, latency thấp nhất cho server</li>
+<li><strong>CoreML EP</strong>: iOS/macOS &rarr; giao việc cho Neural Engine</li>
+<li><strong>NNAPI EP</strong> / <strong>XNNPACK</strong>: Android NPU/GPU</li>
+</ul>
+
+<div class="math-block">
+$$\text{latency}_{\text{total}} = t_{\text{preprocess}} + t_{\text{inference}}(\text{EP}) + t_{\text{postprocess}}$$
+</div>
+
+<p>Chọn EP quyết định phần <code>t_inference</code>: cùng model ResNet50, CPU EP &asymp; 90 ms, TensorRT EP &asymp; 8 ms trên cùng GPU &mdash; graph optimization + kernel fusion của TensorRT giải thích phần lớn chênh lệch.</p>
+
+<h3>3.3. Quantization cho edge: INT8 và INT4</h3>
+
+<div class="definition">
+<strong>Quantization - lượng tử hóa</strong>
+<p>Biểu diễn số thực (float32) bằng số nguyên có bit thấp hơn. Công thức tuyến tính:</p>
+</div>
+
+<div class="math-block">
+$$q = \text{clip}\left(\text{round}\left(\frac{x}{s}\right) + z,\; 0,\; 2^b - 1\right) \qquad \hat{x} = s\,(q - z)$$
+</div>
+
+<ul>
+<li><strong>&copy;</strong> (scale): độ rộng mỗi bước lượng tử <code>s = (max - min) / (2^b - 1)</code></li>
+<li><strong>z</strong> (zero-point): giá trị int tương ứng với 0.0 &mdash; cho phép biểu diễn số âm</li>
+<li><strong>b</strong>: số bit (INT8 &rarr; 256 cấp, INT4 &rarr; 16 cấp)</li>
+</ul>
+
+<p><strong>Sai số do làm tròn</strong> (mỗi phần tử):</p>
+
+<div class="math-block">
+$$|x - \hat{x}| \le \frac{s}{2}$$
+</div>
+
+<table>
+<thead>
+<tr>
+<th>Bit-width</th>
+<th>Số cấp</th>
+<th>Kích thước weight</th>
+<th>Sai số tối đa</th>
+<th>Phù hợp khi</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>FP32</td><td>2<sup>32</sup></td><td>1x (baseline)</td><td>0</td><td>Training, server GPU</td></tr>
+<tr><td>FP16</td><td>2<sup>11</sup> mantissa</td><td>0.5x</td><td>rất nhỏ</td><td>GPU inference, edge GPU</td></tr>
+<tr><td>INT8</td><td>256</td><td><strong>0.25x</strong> (~4x nhỏ)</td><td><code>s/2</code></td><td>Mobile NPU/DSP, CPU AVX-VNNI</td></tr>
+<tr><td>INT4</td><td>16</td><td><strong>0.125x</strong> (~8x nhỏ)</td><td><code>s/2 &times; 16</code></td><td>LLM weight-only (GPTQ/AWQ), model đã fine-tune</td></tr>
+</tbody>
+</table>
+
+<div class="card">
+<strong>Quantization-aware training vs post-training quantization:</strong>
+<p><strong>PTQ (post-training)</strong>: quantize sau khi train &mdash; nhanh, chỉ cần calibration set vài trăm mẫu. <strong>QAT (quantization-aware)</strong>: đưa fake-quant vào lúc training &mdash; model "thích nghi" với sai số, accuracy tốt hơn ở INT4. MobileNetV2 + PTQ INT8 thường mất &lt; 1% top-1; INT4 không QAT có thể mất 3&ndash;5%.</p>
+</div>
+
+<h3>3.4. Hardware-specific optimizations</h3>
+
+<table>
+<thead>
+<tr>
+<th>Phần cứng</th>
+<th>Kernel tối ưu</th>
+<th>Quantization hỗ trợ</th>
+<th>Lưu ý</th>
+</tr>
+</thead>
+<tbody>
+<tr><td><strong>CPU (ARM big.LITTLE)</strong></td><td>XNNPACK, gemmlowp, ARM Compute Library</td><td>INT8 (dotprod), FP16 (đôi khi)</td><td>Care about big.LITTLE cores &mdash; pin efficiency</td></tr>
+<tr><td><strong>GPU mobile</strong></td><td>OpenCL (Android), Metal (iOS)</td><td>FP16 ưu tiên, INT8 hạn chế</td><td>Batch &gt; 1 mới thực sự lợi thế</td></tr>
+<tr><td><strong>NPU / DSP</strong></td><td>NNAPI (Android), ANE (Apple), vendor SDK</td><td><strong>INT8 bắt buộc</strong></td><td>INT8 full-integer là "ticket vào cửa" NPU</td></tr>
+<tr><td><strong>x86 server / laptop</strong></td><td>oneDNN, AVX512-VNNI, AMX</td><td>INT8 (VNNI), BF16</td><td>ONNX Runtime CPU EP dùng MLAS</td></tr>
+</tbody>
+</table>
+
+<div class="card">
+<strong>Quy tắc chọn backend:</strong>
+<p>1. Model phải <strong>đúng dtype mà kernel hỗ trợ</strong> (NPU &rarr; bắt buộc INT8). 2. <strong>Op coverage</strong>: op lạ &rarr; fallback CPU &rarr; mất lợi thế. 3. <strong>Memory bandwidth</strong> thường là bottleneck trên edge &mdash; quantization giảm bandwidth đọc weight. 4. Đo <strong>trên thiết bị thật</strong>, không tin số trên desktop.</p>
+</div>
+
+<h3>3.5. Tiêu thụ năng lượng</h3>
+
+<div class="math-block">
+$$E_{\text{inference}} = P_{\text{avg}} \times t_{\text{latency}}$$
+</div>
+
+<p>Ví dụ (minh họa, đơn vị mJ):</p>
+
+<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0">
+<div class="stat-box">
+<div class="value">~10.5 mJ</div>
+<div class="label">CPU: 35 ms &times; 300 mW</div>
+<p style="font-size:0.85em;margin-top:8px">Chậm nhất, nhưng power trung bình có thể thấp &mdash; chạy lâu nên tổng energy vẫn cao.</p>
+</div>
+<div class="stat-box" style="background:#fff8e6;border-color:#e5a000">
+<div class="value" style="color:#e5a000">~7.5 mJ</div>
+<div class="label">GPU: 12 ms &times; 625 mW</div>
+<p style="font-size:0.85em;margin-top:8px">Nhanh hơn nhưng power cao &mdash; batch lớn mới tối ưu energy.</p>
+</div>
+<div class="stat-box" style="background:#e8f8ee;border-color:#1a9e4b">
+<div class="value" style="color:#1a9e4b">~4.8 mJ</div>
+<div class="label">NPU: 6 ms &times; 800 mW</div>
+<p style="font-size:0.85em;margin-top:8px">Cả latency lẫn energy đều thắng &mdash; dedicated silicon cho ma trận.</p>
+</div>
+</div>
+
+<p><strong>Rule of thumb:</strong> Đọc <code>energy</code> (mJ) chứ không chỉ <code>latency</code> (ms) hay <code>power</code> (mW) &mdash; pin là budget tích lũy theo thời gian. 1000 inference NPU/ngày &asymp; 4.8 J, không đáng kể so với pin 15 Wh (&asymp; 54.000 J).</p>
+
+<h3>3.6. OTA updates cho edge model</h3>
+
+<div class="definition">
+<strong>OTA (Over-The-Air) update</strong>
+<p>Phát hành model mới cho hàng triệu thiết bị mà không cần user cập nhật app. Tách <strong>model artifact</strong> khỏi <strong>app binary</strong> &mdash; model là data, app là engine.</p>
+</div>
+
+<p><strong>Workflow chuẩn:</strong></p>
+<ol>
+<li>Server publish <strong>manifest</strong>: <code>{version, sha256, size, min_app_version}</code></li>
+<li>Device định kỳ check manifest (WiFi only nếu model lớn)</li>
+<li>Tải model mới nếu <code>version &gt; current</code></li>
+<li><strong>Verify sha256</strong> &mdash; chống corrupted/malicious artifact</li>
+<li><strong>Atomic swap</strong>: ghi file mới, rename, chỉ commit khi verify pass</li>
+<li><strong>Smoke test</strong> trên device &rarr; nếu fail thì <strong>rollback</strong> về version trước</li>
+</ol>
+
+<div class="math-block">
+$$\text{bandwidth}_{\text{OTA}} = N_{\text{devices}} \times \text{size}_{\text{model}} \times \text{rate}_{\text{retry}}$$
+</div>
+
+<p>Model 14 MB &times; 10M thiết bị = <strong>140 TB</strong> mỗi lần phát hành &mdash; quantize xuống 3.5 MB giúp tiết kiệm 75% băng thông OTA. Đây là lý do quantization không chỉ là performance mà còn là <strong>chi phí hạ tầng</strong>.</p>
+</section>
+
+<section id="s4">
+<h2>4. Implementation - Code chi tiết</h2>
+
+<h3>4.1. TFLite: FP32 &rarr; Dynamic &rarr; Full-INT8</h3>
+
+<pre class="code"><code class="language-python">import tensorflow as tf
+from tensorflow import keras
+import numpy as np
+
+# Model pretrained (ImageNet)
+model = keras.applications.MobileNetV2(
+    input_shape=(224, 224, 3), include_top=True, weights="imagenet"
+)
+
+# --- FP32 baseline ---
+conv = tf.lite.TFLiteConverter.from_keras_model(model)
+tflite_fp32 = conv.convert()
+open("model_fp32.tflite", "wb").write(tflite_fp32)
+
+# --- Dynamic range (weights INT8, không cần calibration) ---
+conv = tf.lite.TFLiteConverter.from_keras_model(model)
+conv.optimizations = [tf.lite.Optimize.DEFAULT]
+tflite_dyn = conv.convert()
+
+# --- Full integer INT8 (cần calibration, chạy được trên NPU) ---
+rng = np.random.default_rng(42)
+calib = rng.random((32, 224, 224, 3), dtype=np.float32)
+
+def representative_dataset():
+    for i in range(len(calib)):
+        yield [calib[i]]          # mỗi phần tử = list 1 input
+
+conv = tf.lite.TFLiteConverter.from_keras_model(model)
+conv.optimizations = [tf.lite.Optimize.DEFAULT]
+conv.representative_dataset = representative_dataset
+conv.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
+conv.inference_input_type = tf.uint8
+conv.inference_output_type = tf.uint8
+tflite_int8 = conv.convert()</code></pre>
+
+<p><strong>Ý nghĩa:</strong> ba nhánh quantization &mdash; FP32 (baseline), Dynamic (dễ nhất, không cần data), Full-INT8 (đầy đủ nhất, input/output uint8, bắt buộc cho NPU kernel). <code>supported_ops = TFLITE_BUILTINS_INT8</code> ép fail rõ ràng nếu op nào không hỗ trợ INT8 thay vì âm thầm fallback.</p>
+
+<h3>4.2. Benchmark latency TFLite</h3>
+
+<pre class="code"><code class="language-python">import time
+
+def bench_tflite(path, num_runs=50):
+    itp = tf.lite.Interpreter(model_path=path)
+    itp.allocate_tensors()
+    inp = itp.get_input_details()[0]
+    dummy = np.zeros((1, 224, 224, 3), dtype=inp["dtype"])
+    itp.set_tensor(inp["index"], dummy)
+    itp.invoke()                       # warm-up (quan trọng!)
+    times = []
+    for _ in range(num_runs):
+        t0 = time.perf_counter()
+        itp.invoke()
+        times.append((time.perf_counter() - t0) * 1000)  # ms
+    return np.array(times)
+
+t_fp32 = bench_tflite("model_fp32.tflite")
+t_int8 = bench_tflite("model_int8.tflite")
+print(f"FP32: {t_fp32.mean():.2f} ± {t_fp32.std():.2f} ms")
+print(f"INT8: {t_int8.mean():.2f} ± {t_int8.std():.2f} ms")</code></pre>
+
+<p><strong>Ý nghĩa:</strong> warm-up 1 lần trước khi đo (lần đầu JIT/nạp kernel). <code>dtype</code> input lấy từ interpreter &mdash; FP32 dùng float32, INT8 dùng uint8. Đo 50 lần lấy mean/std để loại nhiễu.</p>
+
+<h3>4.3. ONNX Runtime: export + quantize + benchmark</h3>
+
+<pre class="code"><code class="language-python"># Export (cần pip install tf2onnx)
+import tf2onnx
+spec = (tf.TensorSpec((None, 224, 224, 3), tf.float32, name="input"),)
+tf2onnx.convert.from_keras(model, input_signature=spec,
+                           opset=13, output_path="model.onnx")
+
+# Dynamic quantize (INT8 weights)
+from onnxruntime.quantization import quantize_dynamic, QuantType
+quantize_dynamic("model.onnx", "model_int8.onnx",
+                 weight_type=QuantType.QInt8)
+
+# Inference
+import onnxruntime as ort
+sess = ort.InferenceSession("model_int8.onnx",
+                            providers=["CPUExecutionProvider"])
+dummy = np.random.rand(1, 224, 224, 3).astype(np.float32)
+out = sess.run(None, {"input": dummy})</code></pre>
+
+<p><strong>Ý nghĩa:</strong> <code>opset=13</code> cân bằng tính năng/tương thích. <code>providers</code> liệt kê EP theo thứ tự ưu tiên &mdash; fallback tự động nếu EP đầu không khả dụng (trên mobile thêm <code>"CoreMLExecutionProvider"</code> / <code>"NnapiExecutionProvider"</code>). <code>quantize_dynamic</code> không cần calibration &mdash; phù hợp ONNX khi chưa có data.</p>
+
+<h3>4.4. Mô phỏng quantization để hiểu sai số</h3>
+
+<pre class="code"><code class="language-python">def quant_int8(arr):
+    lo, hi = float(arr.min()), float(arr.max())
+    scale = (hi - lo) / 255.0
+    zero = int(np.clip(round(-lo / scale), 0, 255))
+    q = np.clip(np.round(arr / scale + zero), 0, 255).astype(np.int8)
+    deq = (q.astype(np.float32) - zero) * scale
+    return q, deq, scale, zero
+
+w = np.random.default_rng(42).standard_normal(1000, dtype=np.float32)
+q, deq, scale, zero = quant_int8(w)
+err = np.abs(w - deq)
+print(f"scale={scale:.6f} zero={zero}")
+print(f"max err={err.max():.6f} (bound scale/2={scale/2:.6f})")</code></pre>
+
+<p><strong>Ý nghĩa:</strong> sai số tối đa bằng đúng <code>scale/2</code> &mdash; đây là guarantee của rounding. INT4 dùng cùng code với <code>/15</code> thay vì <code>/255</code> &rarr; scale gấp ~17 lần &rarr; sai số lớn hơn tương ứng.</p>
+
+<h3>4.5. Tính năng lượng inference</h3>
+
+<pre class="code"><code class="language-python">def energy_mj(latency_ms, power_mw):
+    """E (mJ) = t (ms) × P (mW) / 1000"""
+    return latency_ms * power_mw / 1000.0
+
+devices = {
+    "Phone CPU": {"latency": 35.0, "power": 300.0},
+    "Phone GPU": {"latency": 12.0, "power": 625.0},
+    "Phone NPU": {"latency": 6.0,  "power": 800.0},
+}
+for name, d in devices.items():
+    e = energy_mj(d["latency"], d["power"])
+    print(f"{name:10s} | {d['latency']:5.1f} ms | "
+          f"{d['power']:6.0f} mW | {e:6.2f} mJ")</code></pre>
+
+<p><strong>Ý nghĩa:</strong> NPU thắng cả hai nhánh &mdash; latency thấp nhất và energy/inference thấp nhất. Đây là lý do SoC di động tích hợp NPU riêng thay vì chỉ dùng CPU/GPU.</p>
+
+<h3>4.6. OTA manifest + verify</h3>
+
+<pre class="code"><code class="language-python">import hashlib, json
+from pathlib import Path
+
+def make_manifest(model_path, version, min_app="2.1.0"):
+    data = Path(model_path).read_bytes()
+    return {
+        "version": version,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "size_kb": len(data) // 1024,
+        "min_app_version": min_app,
+    }
+
+def verify_and_swap(new_model, manifest, current_path):
+    data = Path(new_model).read_bytes()
+    if hashlib.sha256(data).hexdigest() != manifest["sha256"]:
+        raise ValueError("Checksum không khớp — từ chối update!")
+    tmp = Path(str(current_path) + ".new")
+    tmp.write_bytes(data)
+    tmp.replace(current_path)          # atomic rename trên cùng filesystem
+    return True
+
+manifest = make_manifest("model_int8.tflite", version="1.3.0")
+Path("ota_manifest.json").write_text(
+    json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8"
+)</code></pre>
+
+<p><strong>Ý nghĩa:</strong> sha256 verify trước khi ghi &mdash; chống corrupted/malicious. <code>Path.replace()</code> là atomic rename: thiết bị không bao giờ thấy file half-written. Manifest JSON tách khỏi app &mdash; ship model mới mà không release app.</p>
+</section>
+
+<section id="s5">
+<h2>5. Experiment - Thực hành có kiểm chứng</h2>
+
+<h3>5.1. Bảng so sánh 3 mức quantization</h3>
+
+<div class="card">
+<strong>MobileNetV2 ImageNet (pretrained), seed 42, calibration 32 mẫu:</strong>
+<table>
+<thead>
+<tr>
+<th>Variant</th>
+<th>Kích thước</th>
+<th>Compression</th>
+<th>Input dtype</th>
+<th>Chạy trên NPU?</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>FP32</td><td>~14.0 MB</td><td>1x</td><td>float32</td><td>Không (thường)</td></tr>
+<tr><td>Dynamic INT8</td><td>~3.6 MB</td><td><strong>~3.9x</strong></td><td>float32</td><td>Không (activations FP32)</td></tr>
+<tr><td>Full INT8</td><td><strong>~3.5 MB</strong></td><td><strong>~4.0x</strong></td><td><strong>uint8</strong></td><td><strong>Có</strong></td></tr>
+</tbody>
+</table>
+<p style="font-size:0.9em;color:#666">Số liệu từ typing notebook (chạy trên máy của bạn sẽ lệch chút về latency; size gần đúng).</p>
+</div>
+
+<h3>5.2. Sai số theo bit-width</h3>
+
+<pre class="code"><code class="language-python">def mean_abs_error(arr, bits):
+    levels = 2 ** bits
+    lo, hi = float(arr.min()), float(arr.max())
+    scale = (hi - lo) / (levels - 1)
+    q = np.clip(np.round((arr - lo) / scale), 0, levels - 1)
+    deq = q * scale + lo
+    return float(np.abs(arr - deq).mean())
+
+for bits in (8, 6, 4):
+    print(f"INT{bits}: MAE = {mean_abs_error(w, bits):.6f}")
+# INT4 MAE ≈ 16 × INT8 MAE — mỗi bit giảm nhân đôi sai số</code></pre>
+
+<div class="card">
+<strong>Kết quả mong đợi:</strong>
+<ul>
+<li>INT8 MAE &asymp; <code>scale_8 / 2</code> &times; (2/&pi; bias trung bình &mdash; về kỳ vọng)</li>
+<li>INT6 MAE &asymp; 4&times; INT8, INT4 MAE &asymp; 16&times; INT8 (cùng distribution)</li>
+<li>Đây là lý do INT4 cần QAT/GPTQ: sai số tích lũy qua hàng trăm layer có thể "chết" model</li>
+</ul>
+</div>
+
+<h3>5.3. Bài tập kiểm chứng</h3>
+
+<div class="card">
+<ul>
+<li><strong>Numerical:</strong> Tính <code>energy</code> cho NPU chạy 1000 frame camera liên tục. Đáp án: 1000 &times; 4.8 mJ = 4.8 J &asymp; 0.0013 Wh &mdash; không đáng kể so với pin 15 Wh.</li>
+<li><strong>Coding:</strong> Viết hàm <code>quant_error(arr, bits)</code>, plot MAE theo bits = 2..8 (log2 scale) &mdash; đường thẳng slope 1 trong log-log.</li>
+<li><strong>Debugging:</strong> Model INT8 chạy trên NPU nhưng fallback về CPU. Tìm nguyên nhân (op không có trong TFLITE_BUILTINS_INT8 &rarr; xem <code>tf.lite.experimental.OpResolverType</code> và <code>Interpreter.get_ops_list()</code>).</li>
+<li><strong>Real-world:</strong> Team ship model 14 MB OTA cho 10M device qua WiFi-only policy. Tính băng thông &amp; đề xuất quantization + delta update để giảm 90%.</li>
+<li><strong>Teach-back:</strong> Giải thích cho junior: tại sao full-INT8 cần calibration, và tại sao verify sha256 trước atomic swap là bắt buộc.</li>
+</ul>
+</div>
+</section>
+
+<section id="s6">
+<h2>6. Ảnh hưởng &amp; Trade-offs</h2>
+
+<h3>6.1. Ma trận quyết định deploy</h3>
+
+<table>
+<thead>
+<tr>
+<th>Tình huống</th>
+<th>Khuyến nghị</th>
+<th>Lý do</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>Prototype Android nhanh</td><td>TFLite dynamic INT8</td><td>Không cần calibration, đủ nhanh cho PoC</td></tr>
+<tr><td>Production camera 30 FPS</td><td>TFLite full INT8 + NPU</td><td>Latency thấp nhất, pin tốt nhất</td></tr>
+<tr><td>Model train PyTorch, deploy đa nền tảng</td><td>ONNX + ONNX Runtime</td><td>1 artifact, nhiều EP (CPU/GPU/NPU)</td></tr>
+<tr><td>iOS app, tận dụng Neural Engine</td><td>CoreML (FP16/INT8)</td><td>ANE chỉ nhận CoreML, tự chọn backend</td></tr>
+<tr><td>LLM 7B trên laptop</td><td>INT4 weight-only (GPTQ/AWQ) + llama.cpp/ORT</td><td>RAM giới hạn, INT8 vẫn quá lớn</td></tr>
+</tbody>
+</table>
+
+<h3>6.2. Các trade-off cốt lõi</h3>
+
+<ul>
+<li><strong>Accuracy &harr; kích thước:</strong> INT8 PTQ mất &lt; 1% top-1 (MobileNet); INT4 không QAT mất 3&ndash;5%. Luôn benchmark accuracy TRÊN device thật với tập val thật.</li>
+<li><strong>Latency &harr; power:</strong> GPU nhanh hơn CPU nhưng power cao &mdash; dùng energy (mJ), không chỉ ms.</li>
+<li><strong>Generalization &harr; OTA frequency:</strong> ship model mới hàng tuần &rarr; cần A/B testing trên edge, kill switch, và staged rollout (1% &rarr; 10% &rarr; 100%).</li>
+<li><strong>Cold start &harr; memory:</strong> model lớn &rarr; load lâu, chiếm RAM, dễ bị OS kill &rarr; app phải re-load (cold start penalty).</li>
+</ul>
+
+<blockquote>
+<strong>Cạm bẫy thường gặp:</strong>
+<p>1. Benchmark trên emulator/desktop rồi tin số &mdash; NPU thật nhanh hơn 3&ndash;5x. 2. INT8 model nhưng quên đổi input dtype &rarr; runtime báo lỗi hoặc silently wrong. 3. OTA không có rollback &rarr; model mới lỗi &rarr; hàng triệu device hỏng mà không cách nào fix nhanh. 4. Calibration bằng data không đại diện (chỉ ảnh studio, deploy outdoor) &rarr; range lệch, accuracy sập.</p>
+</blockquote>
+</section>
+
+<section id="s7">
+<h2>7. <section id="s8"><h2>8. OTA Updates</h2><p>Cơ chế cập nhật model trên thiết bị edge: versioned model artifacts, atomic swap (không downtime), rollback tự động khi error rate tăng, và A/B testing trên device fleet.</p></section>
+<section id="s9"><h2>9. Power và Thermal</h2><p>Tối ưu năng lượng: dynamic voltage/frequency scaling (DVFS), chọn hardware phù hợp workload (NPU cho inference, GPU cho training), và thermal throttling avoidance qua workload scheduling.</p></section>
+<section id="s10"><h2>10. Benchmark trên thiết bị thực</h2><p>Đo latency/throughput/memory trên target hardware (không phải simulator). Metrics: inference time (ms), peak memory (MB), power consumption (mW), và battery impact. So sánh TFLite vs ONNX Runtime vs CoreML trên cùng một model.</p></section>
+Mastery Checklist &amp; Glossary</h2>
+
+<div class="checklist">
+<label><input type="checkbox"> <strong>L0 Unfamiliar</strong> - Chưa phân biệt được TFLite/CoreML/ONNX; không biết quantization là gì.</label>
+<label><input type="checkbox"> <strong>L1 Recognition</strong> - Nhận diện được INT8/INT4, calibration, OTA manifest trong tài liệu.</label>
+<label><input type="checkbox"> <strong>L2 Understanding</strong> - Giải thích được công thức <code>q = round(x/s) + z</code>, sai số &le; s/2, và vì sao NPU cần full-INT8.</label>
+<label><input type="checkbox"> <strong>L3 Application</strong> - Convert MobileNetV2 sang 3 mức TFLite, benchmark latency/size, tính energy mJ, viết manifest OTA + verify sha256.</label>
+<label><input type="checkbox"> <strong>L4 Transfer</strong> - Thiết kế pipeline edge cho app mới: chọn runtime, mức quantization, backend theo phần cứng, chiến lược OTA staged rollout + rollback.</label>
+</div>
+
+<h3>7.1. Tóm tắt</h3>
+
+<div class="card">
+<ul>
+<li><strong>TFLite / CoreML / ONNX Runtime</strong> - 3 runtime chính; ONNX là trung gian đa nền tảng, EP quyết định backend.</li>
+<li><strong>Quantization INT8</strong> - 256 cấp, size ~4x nhỏ hơn, sai số &le; s/2; full-INT8 (uint8 I/O) là ticket vào NPU.</li>
+<li><strong>INT4</strong> - 16 cấp, sai số ~16x INT8 &mdash; cần QAT/GPTQ, chủ yếu cho LLM.</li>
+<li><strong>Hardware-specific</strong> - CPU (XNNPACK/NEON), GPU (FP16), NPU (INT8 bắt buộc); luôn benchmark trên device thật.</li>
+<li><strong>Energy</strong> - <code>E = P &times; t</code> (mJ); NPU thắng cả latency lẫn pin; đọc energy không chỉ latency.</li>
+<li><strong>OTA</strong> - manifest (version + sha256 + size) &rarr; verify &rarr; atomic swap &rarr; rollback; quantize giảm 75% bandwidth phát hành.</li>
+</ul>
+</div>
+
+<h3>7.2. Knowledge map</h3>
+
+<div class="card">
+<pre style="background:transparent;padding:0;overflow-x:auto">Edge AI Deployment
+├── Runtime &amp; Format
+│   ├── TFLite (Android/embedded) ── FP32 / Dynamic / Full-INT8
+│   ├── CoreML (Apple) ── Neural Engine, FP16/palettization
+│   └── ONNX Runtime ── multi-EP: CPU/CUDA/CoreML/NNAPI
+├── Quantization
+│   ├── PTQ vs QAT
+│   ├── INT8 (256 levels, scale/2 error)
+│   └── INT4 (16 levels, LLM weight-only)
+├── Hardware Optimization
+│   ├── CPU: XNNPACK, NEON, dotprod INT8
+│   ├── GPU: OpenCL/Metal, FP16
+│   └── NPU/DSP: INT8 full-integer bắt buộc
+├── Power &amp; Energy
+│   ├── E = P × t (mJ)
+│   └── NPU: latency + energy win-win
+└── OTA Model Update
+    ├── manifest: version + sha256 + size
+    ├── verify → atomic swap → smoke test
+    └── staged rollout + rollback</pre>
+</div>
+
+<h3>7.3. Glossary</h3>
+
+<table>
+<thead>
+<tr>
+<th>Thuật ngữ</th>
+<th>Định nghĩa</th>
+</tr>
+</thead>
+<tbody>
+<tr><td><strong>TFLite</strong></td><td>TensorFlow Lite - runtime + format .tflite cho mobile/embedded.</td></tr>
+<tr><td><strong>CoreML</strong></td><td>ML framework của Apple, chạy trên Neural Engine/GPU/CPU.</td></tr>
+<tr><td><strong>ONNX</strong></td><td>Open Neural Network Exchange - định dạng trung gian đa framework.</td></tr>
+<tr><td><strong>ONNX Runtime</strong></td><td>Engine chạy .onnx; EP (Execution Provider) chọn backend CPU/GPU/NPU.</td></tr>
+<tr><td><strong>Quantization</strong></td><td>Lượng tử hóa float &rarr; int ít bit; q = round(x/s) + z, x̂ = s(q − z).</td></tr>
+<tr><td><strong>Scale / Zero-point</strong></td><td>Bước lượng tử s và điểm 0 z của phép lượng tử tuyến tính.</td></tr>
+<tr><td><strong>Calibration</strong></td><td>Đo range activation từ mẫu thật để tính s, z cho PTQ.</td></tr>
+<tr><td><strong>QAT</strong></td><td>Quantization-Aware Training - fake-quant lúc train để model chịu sai số.</td></tr>
+<tr><td><strong>NPU</strong></td><td>Neural Processing Unit - chip chuyên xử lý ma trận, thường bắt buộc INT8.</td></tr>
+<tr><td><strong>OTA</strong></td><td>Over-The-Air - cập nhật model cho device từ xa, không cần release app.</td></tr>
+<tr><td><strong>Atomic swap</strong></td><td>Ghi file mới rồi rename - device không bao giờ thấy file dở dang.</td></tr>
+<tr><td><strong>Energy (mJ)</strong></td><td>ms × mW / 1000 - số liệu quyết định pin, không chỉ latency.</td></tr>
+</tbody>
+</table>
+</section>
+
+<footer style="margin-top:40px;padding-top:20px;border-top:1px solid #e2e8f0;color:#666;font-size:0.9em">
+<p><strong>Chapter 28 &middot; Lesson 28.4</strong> - Edge AI Deployment: TFLite, ONNX Runtime, Quantization &amp; OTA</p>
+<p><em>Typing notebook: typing_28_4.ipynb &middot; seed 42 &middot; MobileNetV2 ImageNet</em></p>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+
+</body>
+</html>

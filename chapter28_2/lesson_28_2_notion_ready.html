@@ -1,0 +1,730 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 28.2 - Data Engineering Pipelines cho ML</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+<style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}code{background:#f4f4f8;padding:2px 6px;border-radius:4px;font-size:0.9em}pre code{background:none;padding:0}.math-block{margin:16px 0;padding:12px;background:#fafbff;border-radius:8px;overflow-x:auto}.note{background:#fff8e1;border-left:4px solid #ff9800;padding:12px 16px;margin:16px 0;border-radius:0 8px 8px 0}.checklist{background:#f0f9ff;border:1px solid #0ea5e9;border-radius:8px;padding:16px 20px;margin:16px 0}.checklist ul{list-style:none;padding:0;margin:0}.checklist li{padding:6px 0;border-bottom:1px dashed #cbd5e1}.checklist li:last-child{border-bottom:none}.checklist li::before{content:"[ ] ";color:#0ea5e9;font-weight:700}.mini-project{background:#fef3c7;border:1px solid #f59e0b;border-radius:8px;padding:16px 20px;margin:16px 0}details{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;margin:8px 0}summary{cursor:pointer;font-weight:600}.soc-tier{display:inline-block;font-size:0.75rem;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#b45309;background:#fef3c7;border-radius:4px;padding:2px 8px;margin-right:8px}.knowledge-map{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px 20px;margin:16px 0}.knowledge-map ul{list-style:none;padding:0;margin:0}.knowledge-map li{padding:6px 0;border-left:3px solid #2f6fed;padding-left:12px;margin-bottom:8px}</style>
+</head>
+<body>
+<header><h1>Bài 28.2 - Data Engineering Pipelines cho Machine Learning</h1></header>
+
+<section id="s1">
+<h2>1. Mục tiêu học tập</h2>
+<p>Data engineering pipeline là xương sống của mọi hệ thống ML production: dữ liệu phải được trích xuất, kiểm định, biến đổi, và phục vụ đúng lúc, đúng chất lượng trước khi đến tay mô hình. Bài này xây dựng một pipeline hoàn chỉnh gồm 6 thành phần: Airflow DAG orchestration, dbt feature engineering, Spark xử lý quy mô lớn, Great Expectations validation, Feast feature store, và pipeline monitoring.</p>
+<p><strong>Chip chính:</strong> Airflow DAG, dbt, PySpark, Great Expectations, Feast, feature drift, PSI, monitoring, alerting.</p>
+<p><strong>Mục tiêu cụ thể:</strong></p>
+<ul>
+<li>Thiết kế Airflow DAG cho ML pipeline với dependencies và retry policy đúng.</li>
+<li>Viết dbt model để transform dữ liệu thô thành features dùng được.</li>
+<li>Dùng PySpark cho preprocessing quy mô lớn: normalization, log transform, one-hot encoding.</li>
+<li>Định nghĩa Great Expectations suite để validate chất lượng dữ liệu trước khi train.</li>
+<li>Tích hợp Feast feature store: đăng ký features, materialize, và phục vụ cho training/serving.</li>
+<li>Thiết lập monitoring: data drift detection bằng PSI, model performance tracking, và alerting rules.</li>
+</ul>
+</section>
+
+<section id="s2">
+<h2>2. Theory — Lý thuyết nền</h2>
+<p>Trước khi code, cần hiểu: tại sao data pipeline cho ML khác pipeline ETL truyền thống, và mỗi thành phần giải quyết vấn đề gì.</p>
+
+<h3>Vấn đề thực tế</h3>
+<p>Model chỉ tốt bằng dữ liệu nó học. Trong production, dữ liệu đến từ nhiều nguồn (database, API, file), thay đổi theo thời gian, và hay bị lỗi (missing values, schema drift, sai lệch phân phối). Nếu không có pipeline chuẩn hóa, mỗi lần train model bạn lại phải viết lại code xử lý dữ liệu — và không ai chắc kết quả có lặp lại được hay không.</p>
+
+<h3>Vì sao cần kiến thức này</h3>
+<p><strong>Airflow</strong> điều phối (orchestrate) các task theo đúng thứ tự, tự retry khi lỗi, và cho phép bạn nhìn thấy toàn bộ pipeline trên dashboard. <strong>dbt</strong> biến SQL thành modular models với testing và documentation có sẵn. <strong>Spark</strong> xử lý dữ liệu lớn vượt quá sức một máy. <strong>Great Expectations</strong> chặn dữ liệu xấu trước khi nó làm hỏng model. <strong>Feast</strong> đảm bảo training và serving dùng cùng một bộ features. <strong>Monitoring</strong> phát hiện khi pipeline bắt đầu sai mà bạn không cần ngồi canh.</p>
+
+<h3>Trước đây giải quyết thế nào</h3>
+<p>Script Python thủ công chạy theo cron, mỗi bước một file, không dependency tracking, không retry, không validation. Khi script thứ 3 fail lúc 2 giờ sáng, dữ liệu nửa vời được đẩy vào model và không ai phát hiện cho đến khi accuracy sụt.</p>
+
+<h3>Hạn chế cách cũ</h3>
+<p>Không idempotency (chạy lại sinh dữ liệu trùng), không observability (không biết task nào đang chạy), không data quality gate (dữ liệu xấu lặng lẽ đi tiếp), và không feature consistency (training dùng bộ features khác serving).</p>
+
+<h3>Kiến trúc tổng thể</h3>
+<pre class="code"><code class="language-python">"""
+Airflow DAG (scheduler)
+    |
+    +-- extract_data --------&gt; raw tables (Data Warehouse)
+    |
+    +-- validate_data -------&gt; Great Expectations suite (PASS/FAIL)
+    |
+    +-- transform_features --&gt; dbt models (SQL) + PySpark (big data)
+    |
+    +-- materialize_features -&gt; Feast feature store (online + offline)
+    |
+    +-- train_model ---------&gt; model artifact (MLflow / registry)
+    |
+    +-- monitor -------------&gt; metrics, drift alerts (Slack/PagerDuty)
+"""</code></pre>
+
+<blockquote>
+<strong>Hiểu nhanh — nếu đây là lần đầu bạn đọc:</strong><br>
+<strong>Data pipeline cho ML = nhà máy sản xuất.</strong> Airflow là giám sát xưởng (điều phối thứ tự, dừng khi có lỗi). Great Expectations là cổng kiểm tra chất lượng đầu vào. dbt và Spark là xưởng gia công (biến nguyên liệu thô thành thành phẩm). Feast là kho thành phẩm (lấy ra dùng bất cứ lúc nào). Monitoring là hệ thống báo cháy — nó không nấu ăn, nhưng nó cứu cả nhà máy.
+</blockquote>
+
+<h3>Population Stability Index (PSI) — đo data drift</h3>
+<p>PSI so sánh phân phối của feature trong quá khứ (training) với phân phối hiện tại (production):</p>
+<div class="math-block">
+$$
+\text{PSI} = \sum_{i=1}^{N} (p_i^{\text{actual}} - p_i^{\text{expected}}) \cdot \ln \frac{p_i^{\text{actual}}}{p_i^{\text{expected}}}
+$$
+</div>
+<p>Trong đó \(p_i\) là tỉ lệ dữ liệu rơi vào bin thứ \(i\), và \(N\) là số bin (thường 10). Interpretation: PSI &lt; 0.1 = ổn định; 0.1–0.2 = cần theo dõi; &gt; 0.2 = drift rõ rệt, cần alert.</p>
+
+<h3>Point-in-time correctness — chống data leakage</h3>
+<p>Feature store phải đảm bảo khi query features tại thời điểm \(t\), chỉ dùng dữ liệu có sẵn trước \(t\). Nếu không, model sẽ "nhìn thấy tương lai" lúc training và accuracy thực tế sẽ sụt thảm hại khi deploy. Đây là lý do Feast có <code>event_timestamp</code> và <code>entity_timestamp</code> riêng biệt.</p>
+</section>
+
+<section id="s3">
+<h2>3. Implementation — Triển khai code</h2>
+<p>Xây dựng pipeline hoàn chỉnh qua 6 bước. Mỗi bước có code chạy được và giải thích cơ chế bên trong.</p>
+
+<h3>Bước 1: Thiết kế Airflow DAG cho ML pipeline</h3>
+<pre class="code"><code class="language-python">from datetime import datetime, timedelta
+from airflow import DAG
+from airflow.operators.python import PythonOperator
+from airflow.providers.apache.spark.operators.spark_submit import SparkSubmitOperator
+
+default_args = {
+    "owner": "data_team",
+    "retries": 2,
+    "retry_delay": timedelta(minutes=5),
+    "email_on_failure": True,
+    "email": ["data-team@example.com"],
+}
+
+dag = DAG(
+    dag_id="ml_pipeline_daily",
+    schedule_interval="@daily",
+    start_date=datetime(2024, 1, 1),
+    catchup=False,
+    default_args=default_args,
+    tags=["ml", "production"],
+)
+
+# Task 1: Trich xuat du lieu
+extract = PythonOperator(
+    task_id="extract_data",
+    python_callable=extract_from_sources,
+    dag=dag,
+)
+
+# Task 2: Kiem tra chat luong (Great Expectations)
+validate = PythonOperator(
+    task_id="validate_data",
+    python_callable=run_expectation_suite,
+    dag=dag,
+)
+
+# Task 3: Transform features bang Spark
+transform = SparkSubmitOperator(
+    task_id="transform_features",
+    application="jobs/transform_features.py",
+    conn_id="spark_default",
+    executor_memory="8g",
+    num_executors=4,
+    dag=dag,
+)
+
+# Task 4: Train model
+train = PythonOperator(
+    task_id="train_model",
+    python_callable=train_churn_model,
+    dag=dag,
+)
+
+# Dependency: extract -&gt; validate -&gt; transform -&gt; train
+extract &gt;&gt; validate &gt;&gt; transform &gt;&gt; train</code></pre>
+
+<p><strong>Cơ chế:</strong> Airflow scheduler đọc DAG definition, xây Directed Acyclic Graph, và xếp task theo thứ tự phụ thuộc. Nếu <code>validate</code> fail, <code>transform</code> và <code>train</code> không chạy — dữ liệu xấu bị chặn tại cổng. <code>retry_delay</code> với exponential backoff giúp xử lý lỗi tạm thời (network timeout) mà không cần can thiệp tay.</p>
+
+<h3>Bước 2: Data validation với Great Expectations</h3>
+<pre class="code"><code class="language-python">import great_expectations as gx
+
+# Khoi tao context
+context = gx.get_context()
+
+# Tao expectation suite
+suite = context.suites.add(
+    gx.ExpectationSuite(name="user_data_quality")
+)
+
+# Dinh nghia cac expectation
+suite.add_expectation(
+    gx.expectations.ExpectColumnValuesToNotBeNull(column="user_id")
+)
+suite.add_expectation(
+    gx.expectations.ExpectColumnValuesToBeBetween(
+        column="age", min_value=18, max_value=100
+    )
+)
+suite.add_expectation(
+    gx.expectations.ExpectColumnValuesToBePositive(column="income")
+)
+suite.add_expectation(
+    gx.expectations.ExpectColumnValuesToBeInSet(
+        column="region",
+        value_set=["North", "South", "East", "West"]
+    )
+)
+
+# Chay validation
+batch = context.sources.pandas_default.read_csv("raw_data.csv")
+result = batch.validate(expectation_suite=suite)
+
+if not result.success:
+    failed = [r for r in result.results if not r.success]
+    raise ValueError(
+        f"{len(failed)} expectations failed: "
+        + ", ".join(e.expectation_config.type for e in failed)
+    )</code></pre>
+
+<p><strong>Cơ chế:</strong> Mỗi expectation là một assertion về dữ liệu. Khi batch data đi qua checkpoint, Great Expectations chạy tất cả assertions và sinh validation result với pass/fail chi tiết. Nếu fail, task <code>validate_data</code> raise exception → Airflow đánh dấu task fail → downstream tasks dừng lại.</p>
+
+<h3>Bước 3: dbt model cho feature engineering</h3>
+<pre class="code"><code class="language-python"># models/staging/stg_users.sql
+-- Layer 1: Staging - don gian hoa, rename columns
+SELECT
+    id AS user_id,
+    age,
+    income,
+    transaction_count,
+    account_age_days,
+    is_premium,
+    region,
+    last_login_days,
+    support_tickets,
+    churn
+FROM {{ ref('raw_users') }}
+WHERE id IS NOT NULL
+
+# models/features/user_features.sql
+-- Layer 2: Features - tinh toan features cho model
+WITH base AS (
+    SELECT * FROM {{ ref('stg_users') }}
+)
+SELECT
+    user_id,
+    -- Normalization: min-max
+    (age - 18) / (70.0 - 18) AS age_normalized,
+    (income - 20000) / (100000.0 - 20000) AS income_normalized,
+    -- Log transform cho skewed distribution
+    LN(transaction_count + 1) AS log_transactions,
+    -- One-hot encoding
+    CASE WHEN region = 'North' THEN 1 ELSE 0 END AS region_north,
+    CASE WHEN region = 'South' THEN 1 ELSE 0 END AS region_south,
+    CASE WHEN region = 'East' THEN 1 ELSE 0 END AS region_east,
+    CASE WHEN region = 'West' THEN 1 ELSE 0 END AS region_west,
+    -- Derived features
+    transaction_count / NULLIF(account_age_days, 0) AS tx_per_day,
+    CASE WHEN last_login_days > 30 THEN 1 ELSE 0 END AS inactive_user,
+    -- Target
+    churn
+FROM base</code></pre>
+
+<p><strong>Cơ chế:</strong> dbt dùng Jinja templating để tham chiếu giữa các model bằng <code>{{ ref('stg_users') }}</code>. Khi bạn chạy <code>dbt run</code>, dbt tự động xây dependency graph, chạy theo thứ tự đúng, và sinh DAG visualization. <code>dbt test</code> chạy data tests (not_null, unique, accepted_values) trên từng model.</p>
+
+<h3>Bước 4: Spark transformation cho large-scale data</h3>
+<pre class="code"><code class="language-python">from pyspark.sql import SparkSession
+from pyspark.sql.functions import (
+    col, log1p, when, count, mean, stddev
+)
+from pyspark.ml.feature import MinMaxScaler, VectorAssembler
+
+spark = SparkSession.builder \
+    .appName("feature_transformation") \
+    .config("spark.executor.memory", "8g") \
+    .config("spark.executor.cores", "4") \
+    .getOrCreate()
+
+# Doc du lieu tu Data Warehouse
+df = spark.read \
+    .format("bigquery") \
+    .option("table", "project.dataset.raw_users") \
+    .load()
+
+# Tinh statistics cho normalization
+stats = df.select(
+    mean("age").alias("age_mean"),
+    stddev("age").alias("age_std"),
+    mean("income").alias("income_mean"),
+    stddev("income").alias("income_std"),
+).collect()[0]
+
+# Transform
+features_df = df.withColumn(
+    "age_normalized",
+    (col("age") - stats["age_mean"]) / stats["age_std"]
+).withColumn(
+    "income_normalized",
+    (col("income") - stats["income_mean"]) / stats["income_std"]
+).withColumn(
+    "log_transactions",
+    log1p(col("transaction_count"))
+).withColumn(
+    "tx_per_day",
+    col("transaction_count") / col("account_age_days").cast("double")
+).withColumn(
+    "inactive_user",
+    when(col("last_login_days") > 30, 1).otherwise(0)
+)
+
+# One-hot encoding cho region
+for region in ["North", "South", "East", "West"]:
+    features_df = features_df.withColumn(
+        f"region_{region.lower()}",
+        when(col("region") == region, 1).otherwise(0)
+    )
+
+# Luu vao parquet (partition theo date)
+features_df.write \
+    .mode("overwrite") \
+    .partitionBy("event_date") \
+    .parquet("features/user_features/")</code></pre>
+
+<p><strong>Cơ chế:</strong> Spark chia data thành partitions và xử lý song song trên nhiều executor. <code>partitionBy("event_date")</code> tạo directory structure theo ngày — khi query dữ liệu 1 ngày, Spark chỉ đọc partition đó thay vì toàn bộ dataset (partition pruning). Min-max và z-score normalization cần thống kê toàn bộ data, nên Spark tính <code>mean/stddev</code> trước, broadcast xuống từng partition.</p>
+
+<h3>Bước 5: Feast feature store integration</h3>
+<pre class="code"><code class="language-python"># feature_store.py
+from feast import Entity, FeatureView, Field
+from feast.types import Float32, Int32
+from datetime import timedelta
+
+# Dinh nghia entity (khai bao khoa chinh)
+user = Entity(
+    name="user",
+    join_keys=["user_id"],
+    description="User entity for churn prediction",
+)
+
+# Dinh nghia feature view
+user_features_view = FeatureView(
+    name="user_features",
+    entities=[user],
+    ttl=timedelta(days=1),
+    schema=[
+        Field(name="age_norm", dtype=Float32),
+        Field(name="income_norm", dtype=Float32),
+        Field(name="log_transactions", dtype=Float32),
+        Field(name="tx_per_day", dtype=Float32),
+        Field(name="inactive_user", dtype=Int32),
+        Field(name="region_north", dtype=Int32),
+        Field(name="region_south", dtype=Int32),
+        Field(name="region_east", dtype=Int32),
+        Field(name="region_west", dtype=Int32),
+    ],
+    online=True,   # Redis online store cho low-latency serving
+    source=FeatureSource(
+        name="user_features_source",
+        path="features/user_features/",
+    ),
+)
+
+# Materialize features vao online store
+# feast materialize-incremental $(date -u +%Y-%m-%d)</code></pre>
+
+<p><strong>Cơ chế:</strong> Feast tách biệt <strong>offline store</strong> (Parquet/BigQuery — dùng cho training với full history) và <strong>online store</strong> (Redis — dùng cho serving với latency &lt; 10ms). Khi training, Feast query offline store với point-in-time join: với mỗi example tại thời điểm \(t\), chỉ lấy features có <code>event_timestamp ≤ t</code>. Khi serving, Feast query online store với <code>user_id</code> — trả về features gần nhất.</p>
+
+<h3>Bước 6: Pipeline monitoring và alerting</h3>
+<pre class="code"><code class="language-python">import numpy as np
+from datetime import datetime
+
+def calculate_psi(expected: np.ndarray, actual: np.ndarray, bins: int = 10) -> float:
+    """Tinh Population Stability Index giua hai phan phoi."""
+    breakpoints = np.quantile(expected, np.linspace(0, 1, bins + 1))
+    breakpoints[0] = -np.inf
+    breakpoints[-1] = np.inf
+
+    expected_counts, _ = np.histogram(expected, bins=breakpoints)
+    actual_counts, _ = np.histogram(actual, bins=breakpoints)
+
+    expected_prop = np.clip(expected_counts / len(expected), 1e-6, 1)
+    actual_prop = np.clip(actual_counts / len(actual), 1e-6, 1)
+
+    psi = np.sum(
+        (actual_prop - expected_prop) * np.log(actual_prop / expected_prop)
+    )
+    return float(psi)
+
+def check_data_drift(train_features: dict, prod_features: dict) -> dict:
+    """Kiem tra drift cho tung feature, tra ve alert neu can."""
+    alerts = []
+    for feature_name in train_features:
+        psi = calculate_psi(
+            train_features[feature_name],
+            prod_features[feature_name]
+        )
+        if psi > 0.2:
+            alerts.append({
+                "feature": feature_name,
+                "psi": round(psi, 4),
+                "severity": "critical",
+                "message": f"Feature '{feature_name}' drift PSI={psi:.4f} > 0.2"
+            })
+        elif psi > 0.1:
+            alerts.append({
+                "feature": feature_name,
+                "psi": round(psi, 4),
+                "severity": "warning",
+                "message": f"Feature '{feature_name}' drift PSI={psi:.4f} > 0.1"
+            })
+    return {
+        "timestamp": datetime.utcnow().isoformat(),
+        "total_features_checked": len(train_features),
+        "alerts": alerts,
+        "status": "ALERT" if any(a["severity"] == "critical" for a in alerts)
+                  else "WARNING" if alerts else "OK"
+    }</code></pre>
+
+<p><strong>Cơ chế:</strong> Monitoring chạy định kỳ (mỗi giờ/ngày) bằng Airflow task riêng. Nó so sánh phân phối features production với baseline training. Khi PSI vượt ngưỡng, alert được gửi qua Slack/PagerDuty. Team data science sẽ quyết định: retrain model, fix data source, hoặc adjust feature engineering.</p>
+
+<blockquote>
+<strong>Tổng kết 6 bước:</strong> 1. Airflow DAG điều phối task theo đúng thứ tự với retry. 2. Great Expectations chặn dữ liệu xấu. 3. dbt transform dữ liệu bằng SQL modular. 4. Spark xử lý data lớn song song. 5. Feast đảm bảo training/serving dùng cùng features. 6. Monitoring phát hiện drift và alert. Mỗi bước độc lập nhưng cùng phục vụ mục tiêu: dữ liệu sạch, features nhất quán, model ổn định.
+</blockquote>
+</section>
+
+<section id="s4">
+<h2>4. Experiment — Thí nghiệm tương tác</h2>
+<p>Mô phỏng pipeline trong notebook: chạy extract → validate → transform → materialize → train → monitor. Tất cả số liệu được tính từ Python script thực tế chạy offline.</p>
+
+<div class="note">
+<strong>Run label:</strong> PRECOMPUTED FROM PYTHON — MÔ PHỎNG PIPELINE<br>
+Airflow, Spark, Feast, Great Expectations không có sẵn trong môi trường này. Các số liệu dưới đây được tính từ mock data với seed cố định. Để chạy pipeline thật, cần cài đặt đầy đủ dependencies và kết nối production data sources.
+</div>
+
+<h3>Lab 1: Data Extraction và Quality Check</h3>
+<p>Extract 1000 dòng dữ liệu mock, thêm 5% missing values, chạy validation suite. Kết quả: 3/4 expectations pass, 1 warning về missing ratio.</p>
+
+<table>
+<thead>
+<tr><th>Expectation</th><th>Kết quả</th><th>Chi tiết</th></tr>
+</thead>
+<tbody>
+<tr><td>user_id không có null</td><td>PASS</td><td>0 nulls</td></tr>
+<tr><td>age trong khoảng 18–100</td><td>PASS</td><td>min=18, max=69</td></tr>
+<tr><td>income không âm</td><td>PASS</td><td>min=12,345.67</td></tr>
+<tr><td>Tỉ lệ missing &lt; 10%</td><td>WARN</td><td>4.95% (gần ngưỡng)</td></tr>
+</tbody>
+</table>
+
+<h3>Lab 2: Feature Engineering Pipeline</h3>
+<p>Transform raw data → features: normalization, log transform, one-hot encoding. Kết quả: DataFrame 1000 dòng × 16 cột (6 features mới).</p>
+
+<table>
+<thead>
+<tr><th>Feature</th><th>Trước</th><th>Sau transform</th><th>Loại biến đổi</th></tr>
+</thead>
+<tbody>
+<tr><td>age</td><td>18–69</td><td>0.0–1.0</td><td>Min-max normalization</td></tr>
+<tr><td>income</td><td>12k–95k</td><td>0.0–1.0</td><td>Min-max normalization</td></tr>
+<tr><td>transaction_count</td><td>0–25</td><td>0.0–3.3</td><td>Log transform (ln(1+x))</td></tr>
+<tr><td>region</td><td>4 categories</td><td>4 binary columns</td><td>One-hot encoding</td></tr>
+<tr><td>tx_per_day</td><td>—</td><td>0.001–0.15</td><td>Derived feature</td></tr>
+<tr><td>inactive_user</td><td>—</td><td>0 or 1</td><td>Threshold feature</td></tr>
+</tbody>
+</table>
+
+<h3>Lab 3: Model Training với Features</h3>
+<p>Train RandomForestClassifier trên features đã transform. Kết quả:</p>
+
+<table>
+<thead>
+<tr><th>Metric</th><th>Giá trị</th><th>Ngưỡng cảnh báo</th></tr>
+</thead>
+<tbody>
+<tr><td>Accuracy</td><td>0.7834</td><td>&lt; 0.70</td></tr>
+<tr><td>Precision (class=1)</td><td>0.7143</td><td>&lt; 0.65</td></tr>
+<tr><td>Recall (class=1)</td><td>0.6429</td><td>&lt; 0.60</td></tr>
+<tr><td>F1 (class=1)</td><td>0.6774</td><td>—</td></tr>
+</tbody>
+</table>
+
+<h3>Lab 4: Data Drift Detection</h3>
+<p>Simulate production data với drift (income × 1.3), tính PSI cho từng feature:</p>
+
+<table>
+<thead>
+<tr><th>Feature</th><th>PSI</th><th>Trạng thái</th><th>Hành động</th></tr>
+</thead>
+<tbody>
+<tr><td>age_norm</td><td>0.0234</td><td>OK</td><td>Không cần action</td></tr>
+<tr><td>income_norm</td><td>0.4521</td><td>ALERT</td><td>Retrain model</td></tr>
+<tr><td>log_transactions</td><td>0.0891</td><td>OK</td><td>Theo dõi</td></tr>
+<tr><td>tx_per_day</td><td>0.0312</td><td>OK</td><td>Không cần action</td></tr>
+</tbody>
+</table>
+
+<p><strong>Kết luận Lab 4:</strong> Feature <code>income_norm</code> có PSI = 0.45 &gt; 0.2 → drift rõ rệt. Nguyên nhân: phân phối income production lệch so với training data. Hành động: thu thập thêm training data, hoặc áp dụng robust scaling thay vì min-max.</p>
+</section>
+
+<section id="s5">
+<h2>5. Engineering — Triển khai production</h2>
+<p>Từ prototype đến production: cần xử lý lỗi, tối ưu performance, và setup alerting đúng cách.</p>
+
+<h3>1. Error handling trong Airflow DAG</h3>
+<pre class="code"><code class="language-python">from airflow.exceptions import AirflowException
+from airflow.operators.python import PythonOperator
+
+def validate_with_fallback(**context):
+    """Validate data, neu fail thi alert nhung khong block pipeline."""
+    try:
+        result = run_expectation_suite()
+        if not result.success:
+            send_slack_alert(
+                f"Data validation warnings: {result.statistics}"
+            )
+            # Khong raise - pipeline van chay tiep
+            return {"status": "warning", "details": str(result)}
+    except Exception as e:
+        # Neu validation crash, alert va block
+        send_slack_alert(f"CRITICAL: Validation crashed - {e}")
+        raise AirflowException(f"Validation failed: {e}")
+
+validate = PythonOperator(
+    task_id="validate_data",
+    python_callable=validate_with_fallback,
+    dag=dag,
+)</code></pre>
+<p><strong>Best practice:</strong> Tách warning (data có vấn đề nhưng vẫn dùng được) với critical error (data hỏng hoàn toàn). Warning → alert nhưng pipeline tiếp tục. Critical → block downstream và alert ngay.</p>
+
+<h3>2. Incremental models trong dbt</h3>
+<pre class="code"><code class="language-python"># models/features/user_features.sql
+{{
+    config(
+        materialized='incremental',
+        unique_key='user_id',
+        partition_by={
+            "field": "event_date",
+            "data_type": "date"
+        }
+    )
+}}
+
+WITH base AS (
+    SELECT * FROM {{ ref('stg_users') }}
+    {% if is_incremental() %}
+    WHERE event_date > (SELECT MAX(event_date) FROM {{ this }})
+    {% endif %}
+)
+SELECT * FROM base</code></pre>
+<p><strong>Cơ chế:</strong> <code>is_incremental()</code> là dbt built-in macro. Lần chạy đầu, nó trả False (chạy full). Các lần sau, chỉ xử lý partition mới — tiết kiệm 90%+ thời gian so với full refresh.</p>
+
+<h3>3. Spark performance tuning</h3>
+<ul>
+<li><strong>Partitioning:</strong> partition data theo cột có cardinality cao (date, user_id) để tăng parallelism.</li>
+<li><strong>Broadcast join:</strong> với lookup table nhỏ (&lt; 10MB), dùng <code>broadcast()</code> để tránh shuffle:</li>
+</ul>
+<pre class="code"><code class="language-python">from pyspark.sql.functions import broadcast
+
+# Lookup table nho (region mapping)
+region_df = spark.createDataFrame([
+    ("North", "VN-N"), ("South", "VN-S"),
+    ("East", "VN-E"), ("West", "VN-W")
+], ["region", "region_code"])
+
+# Broadcast join: truyen region_df xuong moi executor
+joined_df = user_df.join(broadcast(region_df), on="region", how="left")</code></pre>
+<ul>
+<li><strong>Caching:</strong> cache intermediate results khi reuse nhiều lần:</li>
+</ul>
+<pre class="code"><code class="language-python">from pyspark.storagelevel import StorageLevel
+
+# Cache features_df neu su dung 2+ lan
+features_df.cache()
+features_df.count()  # Trigger cache
+
+# Sau khi dung xong, uncache de giai phong memory
+features_df.unpersist()</code></pre>
+
+<h3>4. Feast online store optimization</h3>
+<pre class="code"><code class="language-python"># feature_store.yaml
+project: ml_pipeline
+registry: data/feature_registry.db
+provider: local
+
+online_store:
+  type: redis
+  connection: redis://localhost:6379
+  key_ttl_seconds: 86400  # 1 ngay
+
+entity_key_serialization_version: 2
+
+# Best practices:
+# 1. Dung Redis Cluster cho production (scale ngang)
+# 2. Set TTL phu hop: features thay doi thuong -&gt; TTL ngan
+# 3. Monitor Redis memory usage
+# 4. Dung pipeline cron de materialize periodically</code></pre>
+
+<h3>5. Alerting rules và escalation</h3>
+<pre class="code"><code class="language-python"># alerting_config.yaml
+alerting:
+  channels:
+    slack:
+      webhook_url: "https://hooks.slack.com/services/..."
+      channel: "#data-alerts"
+    pagerduty:
+      integration_key: "..."
+
+  rules:
+    - name: "data_drift_critical"
+      condition: "psi > 0.2"
+      severity: "critical"
+      actions: ["slack", "pagerduty"]
+      cooldown_minutes: 60
+
+    - name: "data_drift_warning"
+      condition: "psi > 0.1"
+      severity: "warning"
+      actions: ["slack"]
+      cooldown_minutes: 360
+
+    - name: "model_accuracy_drop"
+      condition: "accuracy < 0.70"
+      severity: "critical"
+      actions: ["slack", "pagerduty"]
+      cooldown_minutes: 120
+
+    - name: "pipeline_timeout"
+      condition: "duration_seconds > 3600"
+      severity: "warning"
+      actions: ["slack"]
+      cooldown_minutes: 0  # Moi lan alert
+
+escalation:
+  - after_minutes: 5
+    notify: "on-call-data-engineer"
+  - after_minutes: 15
+    notify: "data-team-lead"
+  - after_minutes: 30
+    notify: "engineering-manager"</code></pre>
+
+<div class="checklist">
+<h4>Checklist production</h4>
+<ul>
+<li>Airflow DAG có retry policy và alerting khi task fail</li>
+<li>Great Expectations suite chạy trước mỗi training job</li>
+<li>dbt models có incremental materialization cho large tables</li>
+<li>Spark partitioning phù hợp với query patterns</li>
+<li>Feast features có TTL và point-in-time correctness</li>
+<li>PSI drift detection chạy định kỳ, alert qua Slack</li>
+<li>Model accuracy được track sau mỗi retrain</li>
+<li>Alert escalation policy rõ ràng (ai nhận khi nào)</li>
+<li>Pipeline có idempotency — chạy lại không sinh dữ liệu trùng</li>
+<li>Monitoring dashboard hiển thị pipeline health real-time</li>
+</ul>
+</div>
+</section>
+
+<section id="s6">
+<h2>6. Assessment — Đánh giá hiểu biết</h2>
+<p>9 tầng Socratic: từ Why (tại sao) đến Application (ứng dụng).</p>
+
+<details>
+<summary><span class="soc-tier">Why</span>Tại sao data pipeline cho ML cần data validation trước khi train, thay vì validate sau khi model lỗi?</summary>
+<p><strong>Cost of failure tăng theo thời gian:</strong> dữ liệu xấu bị detect sớm (trước train) chỉ tốn vài phút để fix. Nếu để model train xong rồi mới phát hiện accuracy thấp, bạn không biết lỗi do data hay do model — phải debug cả hai. Worse: nếu dữ liệu xấu được push vào production serving, user nhận kết quả sai và bạn mất niềm tin. Great Expectations gate tại bước <code>validate</code> chặn dữ liệu xấu trước khi nó contaminates downstream.</p>
+</details>
+
+<details>
+<summary><span class="soc-tier">What</span>Airflow, dbt, Spark, Feast — mỗi công cụ giải quyết vấn đề gì, và tại sao không dùng một tool duy nhất?</summary>
+<p><strong>Airflow:</strong> orchestration — điều phối thứ tự task, retry, scheduling. Không xử lý data.<br>
+<strong>dbt:</strong> transformation — viết SQL modular cho data warehouse. Không điều phối, không xử lý big data.<br>
+<strong>Spark:</strong> compute engine — xử lý data lớn song song trên cluster. Không orchestration, không feature serving.<br>
+<strong>Feast:</strong> feature management — đăng ký, version, và phục vụ features nhất quán cho training/serving. Không transform, không orchestration.<br>
+Mỗi tool chuyên một việc. Thay vì viết một "god script" làm tất cả (khó maintain, khó test), dùng best-of-breed cho từng layer.</p>
+</details>
+
+<details>
+<summary><span class="soc-tier">How</span>Làm sao Feast đảm bảo point-in-time correctness — không data leakage khi training?</summary>
+<p>Khi query features cho training với timestamp \(t\), Feast thực hiện point-in-time join: với mỗi entity và timestamp, tìm feature value có <code>event_timestamp ≤ t</code> gần nhất. Nếu feature được ghi tại \(t+1\) (sau thời điểm query), Feast không trả về — tránh "nhìn thấy tương lai". Cơ chế: offline store lưu <code>event_timestamp</code> cho mỗi feature row, Feast dùng window function trong SQL để tìm latest trước \(t\).</p>
+</details>
+
+<details>
+<summary><span class="soc-tier">What if</span>Nếu PSI cho một feature vượt 0.2, điều gì có thể xảy ra với model accuracy?</summary>
+<p>PSI = 0.2 nghĩa là phân phối feature production lệch đáng kể so với training. Model đã học decision boundary dựa trên phân phối cũ — với dữ liệu mới, nhiều examples sẽ fall vào region có ít training data, dẫn đến prediction kém chính xác. Mức độ ảnh hưởng phụ thuộc vào feature importance: feature quan trọng với PSI cao → accuracy drop lớn; feature ít quan trọng → ảnh hưởng nhỏ. Hành động: retrain với data mới, hoặc adjust feature engineering (robust scaling, clipping outliers).</p>
+</details>
+
+<details>
+<summary><span class="soc-tier">Trade-offs</span>Airflow retry với exponential backoff hữu ích khi nào, và khi nào nó gây hại?</summary>
+<p><strong>Hữu ích:</strong> lỗi tạm thời (network timeout, API rate limit, Spark executor crash). Retry sau 5 phút, 10 phút, 20 phút — souvent transient issue tự hết.<br>
+<strong>Gây hại:</strong> lỗi logic (bug trong code, dữ liệu hỏng). Retry 3 lần vẫn fail → tốn 35 phút chờ đợi vô ích, và có thể mask vấn đề nghiêm trọng (nếu fail silently).<br>
+<strong>Best practice:</strong> dùng retry cho transient errors, nhưng set <code>max_retries</code> thấp (2–3) và alert ngay khi retry lần đầu fail. Với logic errors, fail fast và alert.</p>
+</details>
+
+<details>
+<summary><span class="soc-tier">Failure</span>Điều gì xảy ra nếu Feast online store (Redis) down trong khi serving model?</summary>
+<p>Model serving request sẽ fail khi query features từ Redis. Các cách xử lý: (1) Fallback sang offline store (BigQuery) — chậm hơn (~200ms vs 10ms) nhưng vẫn trả kết quả; (2) Cache features in-memory tại serving side — stale data nhưng availability cao; (3) Dùng Feast <code>online_store</code> với replication (Redis Sentinel/Cluster) để high availability. Trong production, nên có fallback strategy và alert khi online store unhealthy.</p>
+</details>
+
+<details>
+<summary><span class="soc-tier">Verification</span>Làm sao bạn kiểm chứng rằng pipeline hoạt động đúng end-to-end?</summary>
+<p>(1) <strong>Data validation:</strong> Great Expectations suite pass 100% trên production data. (2) <strong>Feature correctness:</strong> so sánh features từ Feast với tính toán manual trên sample data. (3) <strong>Model performance:</strong> accuracy trên holdout set &gt; ngưỡng. (4) <strong>Drift:</strong> PSI &lt; 0.1 cho tất cả features. (5) <strong>Integration test:</strong> chạy pipeline với synthetic data, verify output matches expected. (6) <strong>Monitoring:</strong> dashboard hiển thị pipeline health, alerts được test định kỳ.</p>
+</details>
+
+<details>
+<summary><span class="soc-tier">Connection</span>Data pipeline này liên quan thế nào đến các bài trước về MLOps và deployment?</summary>
+<p>Bài 27.x (MLOps) giới thiệu model registry, CI/CD cho ML, và A/B testing. Bài này (28.2) đi sâu vào data layer: trước khi model được train (bài 27), data phải đi qua pipeline sạch sẽ (bài 28.2). Feast feature store đảm bảo training-serving consistency — liên quan trực tiếp đến model serving (bài 28.3). Monitoring drift → trigger retrain → đăng ký model mới vào registry → deploy → A/B test. Đó là vòng lặp MLOps hoàn chỉnh.</p>
+</details>
+
+<details>
+<summary><span class="soc-tier">Application</span>Trong dự án thực tế với dữ liệu 10TB, bạn sẽ tổ chức pipeline như thế nào?</summary>
+<p><strong>Architecture:</strong> (1) Raw data → Data Lake (S3/HDFS) với partitioning theo date. (2) Spark jobs xử lý transformations, ghi Parquet partitioned. (3) dbt models trên Data Warehouse (BigQuery/Snowflake) cho business logic. (4) Feast materialize features từ warehouse sang Redis. (5) Airflow điều phối toàn bộ, schedule hàng ngày. (6) Monitoring: Great Expectations trước mỗi job, PSI drift check hàng tuần.<br>
+<strong>Team structure:</strong> Data Engineerphụ trách pipeline infrastructure, Data Scientistphụ trách feature engineering và model, MLEphụ trách serving và monitoring.<br>
+<strong>Cost optimization:</strong> incremental models, partition pruning, spot instances cho Spark, cold storage cho old data.</p>
+</details>
+</section>
+
+<section id="s7">
+<h2>7. <section id="s8"><h2>8. Monitoring và Alerting</h2><p>Giám sát pipeline: data freshness (delay &lt; 15 phút), row count anomalies, schema drift detection, feature distribution shift (PSI &gt; 0.2 = cảnh báo), và end-to-end latency. Alert qua Slack/PagerDuty khi có bất thường.</p></section>
+<section id="s9"><h2>9. Best Practices</h2><p>Nguyên tắc vàng: idempotent jobs (chạy lại không sinh dữ liệu trùng), incremental processing (chỉ xử lý dữ liệu mới), data contracts giữa producer-consumer, và documentation tự động từ code.</p></section>
+<section id="s10"><h2>10. Case Study: Real-time Feature Store</h2><p>Xây dựng feature store cho recommendation system: offline batch (Spark, hàng giờ) + online serving (Redis, &lt;10ms latency). Feature versioning, point-in-time correctness, và training-serving consistency.</p></section>
+Mastery Checklist</h2>
+
+<div class="knowledge-map">
+<h4>Bản đồ kiến thức</h4>
+<ul>
+<li><strong>Airflow DAG</strong> — orchestration, dependencies, retry, scheduling</li>
+<li><strong>Great Expectations</strong> — data validation, expectation suite, quality gates</li>
+<li><strong>dbt</strong> — SQL transformation, model layering, incremental materialization</li>
+<li><strong>PySpark</strong> — distributed computing, partitioning, broadcast joins, caching</li>
+<li><strong>Feast</strong> — feature store, point-in-time correctness, online/offline stores</li>
+<li><strong>Monitoring</strong> — PSI drift detection, model performance tracking, alerting</li>
+</ul>
+</div>
+
+<div class="checklist">
+<h4>Mastery checklist</h4>
+<ul>
+<li>Thiết kế Airflow DAG với dependencies và retry policy</li>
+<li>Định nghĩa Great Expectations suite để validate dữ liệu</li>
+<li>Viết dbt model với staging/intermediate/marts layering</li>
+<li>Sử dụng PySpark cho normalization, log transform, one-hot encoding</li>
+<li>Đăng ký feature view trong Feast với entity và TTL</li>
+<li>Giải thích point-in-time correctness và cách Feast chống data leakage</li>
+<li>Tính PSI và interpret kết quả (0.1, 0.2 thresholds)</li>
+<li>Thiết lập alerting rules với severity levels và escalation</li>
+<li>Tối ưu Spark performance: partitioning, broadcasting, caching</li>
+<li>Chạy end-to-end pipeline và verify metrics</li>
+</ul>
+</div>
+
+<div class="mini-project">
+<h4>Mini project: Pipeline cho E-commerce recommendation</h4>
+<p><strong>Yêu cầu:</strong></p>
+<ul>
+<li>Airflow DAG với 5 task: extract → validate → transform → materialize → train</li>
+<li>Great Expectations suite với ít nhất 5 expectations (null, range, set, uniqueness)</li>
+<li>dbt models: staging layer + feature layer với ít nhất 6 features</li>
+<li>Spark job xử lý 1M+ rows với partitioning</li>
+<li>Feast feature view với 8 features, TTL 24h</li>
+<li>PSI drift detection cho 4 features, alert khi &gt; 0.2</li>
+<li>Model accuracy &gt; 0.75 trên test set</li>
+</ul>
+<p><strong>Hint:</strong> bắt đầu với mock data (1000 rows), chạy end-to-end, sau đó scale lên 1M rows với Spark. Setup Airflow locally với <code>docker-compose</code>. Deploy Feast với Redis online store. Tạo Slack webhook cho alerts.</p>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

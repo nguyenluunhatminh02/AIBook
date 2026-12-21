@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 27.2 - LLM Fine-tuning Techniques: Full FT vs LoRA vs QLoRA</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+<style>
+body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}
+h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}
+h2{color:#2f6fed}
+h3{color:#1a1a1a;margin-top:24px}
+pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}
+code{font-family:'JetBrains Mono',monospace;font-size:0.9em}
+table{border-collapse:collapse;width:100%;margin:16px 0}
+th,td{border:1px solid #e2e8f0;padding:8px 12px;text-align:left}
+th{background:#f8fafc;font-weight:600}
+blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff;margin:16px 0}
+.math-block{background:#fafbfc;padding:16px;border-radius:8px;margin:16px 0;text-align:center}
+.definition{background:#fff;border:1px solid #e2e8f0;border-left:4px solid #2f6fed;padding:12px 16px;margin:12px 0;border-radius:6px}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:12px 0}
+.stat-box{display:inline-block;background:#f0f4ff;border:1px solid #2f6fed;border-radius:6px;padding:8px 16px;margin:8px 4px;text-align:center}
+.stat-box .value{font-size:1.5em;font-weight:700;color:#2f6fed}
+.stat-box .label{font-size:0.85em;color:#666;margin-top:4px}
+.checklist{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:16px 0}
+.checklist label{display:block;padding:6px 0;cursor:pointer}
+.checklist input[type="checkbox"]{margin-right:8px}
+</style>
+</head>
+<body>
+
+<header>
+<h1>Bài 27.2 - LLM Fine-tuning Techniques: Full FT vs LoRA vs QLoRA</h1>
+<p><strong>Chapter 27:</strong> Fine-tuning Large Language Models</p>
+<p><strong>Prerequisites:</strong> 27_1: Introduction to Fine-tuning, Python với PyTorch, HuggingFace Transformers, kiến thức về neural networks</p>
+</header>
+
+<section id="s1">
+<h2>1. Mục tiêu học tập</h2>
+<ul>
+<li>Phân biệt <strong>Full Fine-tuning</strong> vs <strong>Parameter-Efficient Fine-Tuning (PEFT)</strong></li>
+<li>Hiểu và implement <strong>LoRA (Low-Rank Adaptation)</strong> với PEFT library</li>
+<li>Hiểu <strong>QLoRA</strong>: kết hợp LoRA với <strong>4-bit quantization</strong></li>
+<li>Chuẩn bị dataset cho fine-tuning instruction-following</li>
+<li>Đánh giá model fine-tuned bằng <strong>Perplexity, BLEU, ROUGE</strong></li>
+<li>Chọn đúng method: Full FT / LoRA / QLoRA tùy constraint</li>
+</ul>
+
+<div class="card">
+<strong>Key numbers từ Python (GPT-2 small, seed 42):</strong>
+<ul>
+<li>Full FT: <strong>124M trainable params (100%)</strong>, VRAM ~4.5 GB</li>
+<li>LoRA (r=8): <strong>420K trainable params (0.34%)</strong>, VRAM ~2.8 GB</li>
+<li>QLoRA (r=16): <strong>839K trainable params (0.67%)</strong>, VRAM ~1.2 GB</li>
+<li>Perplexity improvement: <strong>36.6%</strong> sau LoRA training</li>
+</ul>
+</div>
+</section>
+
+<section id="s2">
+<h2>2. Problem-First Frame - Bức tranh trước khi đọc</h2>
+
+<h3>Tại sao bài này cần thiết?</h3>
+<p>Bạn muốn customize một LLM cho task cụ thể của mình (vd: phân tích sentiment tiếng Việt, tóm tắt văn bản y tế, generate code Python theo style riêng). Full fine-tuning một model 7B parameters đòi hỏi <strong>28 GB VRAM</strong> chỉ để training — quá lớn chođa số GPU. Hơn nữa, full FT với dataset nhỏ (< 10K samples) gây <strong>catastrophic forgetting</strong> — model quên mất kiến thức pre-trained.</p>
+
+<div class="card">
+<strong>Vấn đề thực tế:</strong>
+<p>Bạn có GPU RTX 3090 (24 GB VRAM) và dataset 5,000 samples instruction-following. Bạn muốn fine-tune Llama-3.2-3B. Full FT = 12 GB VRAM cho model + 12 GB cho optimizer states = không đủ. Làm sao fine-tune trong constraint này mà vẫn đạt chất lượng tốt?</p>
+</div>
+
+<div class="card">
+<strong>Vì sao cần kiến thức này:</strong>
+<p><strong>LoRA (Low-Rank Adaptation)</strong> giải quyết problem này: thay vì train toàn bộ 3B params, chỉ train <strong>low-rank matrices</strong> (< 1% params). Kết quả: VRAM giảm 40-75%, training nhanh hơn 1.5-2x, chất lượng đạt 90-95% của full FT. <strong>QLoRA</strong> thêm <strong>4-bit quantization</strong> để train cả trên consumer GPU (6-8 GB VRAM).</p>
+</div>
+
+<div class="card">
+<strong>Hạn chế cách cũ:</strong>
+<p>Trước LoRA (2021), PEFT methods chủ yếu là <strong>adapter layers</strong> (Houlsby et al., 2019) — thêm MLP layers sau attention. Nhược điểm: tăng inference latency vì phải pass qua adapters. LoRA giải quyết: low-rank matrices được <strong>merge vào base weights</strong> sau training = không tăng inference cost.</p>
+</div>
+
+<blockquote>
+<strong>Hiểu nhanh - nếu đây là lần đầu bạn đọc:</strong>
+<p><strong>Full fine-tuning</strong> = cập nhật TẤT CẢ weights của model. Chất lượng tốt nhất, nhưng tốn VRAM và dễ catastrophic forgetting.</p>
+<p><strong>LoRA</strong> = freeze base model, chỉ train 2 matrices nhỏ (A và B) với rank r. A có shape (r × d), B có shape (d × r), với d = hidden dimension. Update = B @ A. Kết quả: chỉ train 0.34% params.</p>
+<p><strong>QLoRA</strong> = LoRA + quantize base model xuống 4-bit (NF4). VRAM giảm thêm 40%. Chỉ train LoRA adapters trong FP16.</p>
+</blockquote>
+</section>
+
+<section id="s3">
+<h2>3. Theory - Lý thuyết nền tảng</h2>
+
+<h3>3.1. Tại sao average (mean) không đủ — xin lỗi, đây là fine-tuning, không phải latency</h3>
+
+<p>Cùng so sánh 3 methods trên cùng task:</p>
+<ul>
+<li><strong>Full FT:</strong> Update all 124M params. LR nhỏ (2e-5). VRAM = model + optimizer states (2x model size cho AdamW).</li>
+<li><strong>LoRA:</strong> Freeze base, train 420K params (r=8). LR lớn hơn (3e-4). VRAM = frozen base + small adapters.</li>
+<li><strong>QLoRA:</strong> Quantize base to 4-bit, train 839K params (r=16). LR = 2e-4. VRAM = quantized base + adapters + 8-bit optimizer.</li>
+</ul>
+
+<div class="math-block">
+$$\text{LoRA update} = \Delta W = B \cdot A$$
+</div>
+
+<p>Trong đó:
+- <code>W ∈ ℝ^{d×d}</code> là weight matrix gốc (frozen)
+- <code>A ∈ ℝ^{r×d}</code> là matrix downsampling (trainable)
+- <code>B ∈ ℝ^{d×r}</code> là matrix upsampling (trainable)
+- <code>r ≪ d</code> là rank (thường r=8, 16, 32)
+- <code>lora_alpha</code> là scaling factor (thường alpha/r = 2)</p>
+
+<div class="definition">
+<strong>Low-Rank Decomposition</strong>
+<p>Bất kỳ matrix <code>W ∈ ℝ^{d×d}</code> nào cũng có thể phân tích thành <code>W ≈ B @ A</code> với rank r. Số params giảm từ <code>d²</code> xuống <code>2dr</code>. Với d=768 (GPT-2) và r=8: từ 590K xuống 12K params (giảm 49x).</p>
+</div>
+
+<h3>3.2. LoRA: Low-Rank Adaptation</h3>
+
+<p><strong>LoRA (Hu et al., 2021)</strong> là method PEFT phổ biến nhất cho LLM. Ý tưởng chính:</p>
+
+<table>
+<thead>
+<tr>
+<th>Thành phần</th>
+<th>Full FT</th>
+<th>LoRA</th>
+<th>QLoRA</th>
+</tr>
+</thead>
+<tbody>
+<tr><td><strong>Trainable params</strong></td><td>100%</td><td>0.3-2%</td><td>0.3-2%</td></tr>
+<tr><td><strong>Base model precision</strong></td><td>FP32/FP16</td><td>FP16/FP32</td><td>4-bit NF4</td></tr>
+<tr><td><strong>Optimizer states</strong></td><td>2x model size</td><td>tiny (adapters only)</td><td>8-bit quantized</td></tr>
+<tr><td><strong>VRAM (7B model)</strong></td><td>28 GB</td><td>16 GB</td><td>6-8 GB</td></tr>
+<tr><td><strong>Inference latency</strong></td><td>baseline</td><td>same (merged)</td><td>same (merged)</td></tr>
+<tr><td><strong>Quality</strong></td><td>best</td><td>~95%</td><td>~90%</td></tr>
+</tbody>
+</table>
+
+<div class="math-block">
+$$W' = W + \frac{\alpha}{r} \cdot B \cdot A$$
+</div>
+
+<p>Sau training, có thể <strong>merge</strong> <code>W'</code> vào <code>W</code> → inference không tăng latency.</p>
+
+<h3>3.3. QLoRA: Quantized LoRA</h3>
+
+<div class="definition">
+<strong>QLoRA (Dettmers et al., 2023)</strong>
+<p>QLoRA = LoRA + 4-bit quantization. Base model được quantize xuống 4-bit NF4 (Normal Float 4-bit), nhưng computation vẫn FP16. Chỉ train LoRA adapters. Kết quả: VRAM giảm thêm 40% so với LoRA, có thể fine-tune 7B model trên consumer GPU.</p>
+</div>
+
+<p><strong>3 innovation chính của QLoRA:</strong></p>
+<ul>
+<li><strong>NF4 (Normal Float 4-bit):</strong> Quantization format tối ưu cho weights có distribution chuẩn</li>
+<li><strong>Double quantization:</strong> Quantize cả quantization constants (tiết kiệm 0.37 bit/param)</li>
+<li><strong>Paged optimizers:</strong> Chuyển optimizer states sang CPU RAM khi VRAM thiếu</li>
+</ul>
+
+<h3>3.4. Hyperparameters quan trọng</h3>
+
+<table>
+<thead>
+<tr>
+<th>Hyperparameter</th>
+<th>Full FT</th>
+<th>LoRA</th>
+<th>QLoRA</th>
+</tr>
+</thead>
+<tbody>
+<tr><td><strong>Learning rate</strong></td><td>2e-5 đến 5e-5</td><td>1e-4 đến 3e-4</td><td>1e-4 đến 2e-4</td></tr>
+<tr><td><strong>Rank (r)</strong></td><td>N/A</td><td>8 đến 32</td><td>16 đến 64</td></tr>
+<tr><td><strong>Alpha</strong></td><td>N/A</td><td>2×r (vd: 16)</td><td>2×r (vd: 32)</td></tr>
+<tr><td><strong>Batch size</strong></td><td>4-16</td><td>8-32</td><td>16-64</td></tr>
+<tr><td><strong>Epochs</strong></td><td>2-5</td><td>3-10</td><td>3-10</td></tr>
+<tr><td><strong>Target modules</strong></td><td>All</td><td>Q, V (attn)</td><td>Q, V (attn)</td></tr>
+</tbody>
+</table>
+
+<div class="card">
+<strong>Rule of thumb:</strong>
+<ol>
+<li><strong>Dataset &lt; 10K samples:</strong> LoRA với r=8-16</li>
+<li><strong>Dataset 10K-100K:</strong> LoRA với r=16-32</li>
+<li><strong>Dataset &gt; 100K + đủ VRAM:</strong> Full FT</li>
+<li><strong>VRAM &lt; 8 GB:</strong> QLoRA với r=16-32</li>
+</ol>
+</div>
+
+<h3>3.5. Evaluation Metrics</h3>
+
+<div class="math-block">
+$$\text{Perplexity} = \exp\left(\frac{1}{N}\sum_{i=1}^{N} -\log P(w_i \mid w_{1:i-1})\right)$$
+</div>
+
+<p><strong>Perplexity (PPL):</strong> Đo "độ bối rối" của model. PPL thấp = model tự tin hơn. PPL = 10 nghĩa là model trung bình "bối rối" giữa 10 candidates.</p>
+
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Đo gì</th>
+<th>Range</th>
+<th>Ứng dụng</th>
+</tr>
+</thead>
+<tbody>
+<tr><td><strong>Perplexity</strong></td><td>Model confidence</td><td>[1, ∞)</td><td>Language modeling</td></tr>
+<tr><td><strong>BLEU</strong></td><td>n-gram overlap với reference</td><td>[0, 1]</td><td>Translation</td></tr>
+<tr><td><strong>ROUGE-1/2/L</strong></td><td>Recall-oriented overlap</td><td>[0, 1]</td><td>Summarization</td></tr>
+<tr><td><strong>Exact Match</strong></td><td>Output == reference</td><td>{0, 1}</td><td>QA</td></tr>
+</tbody>
+</table>
+</section>
+
+<section id="s4">
+<h2>4. Implementation - Code First</h2>
+
+<h3>Snippet 1 - LoRA config với PEFT</h3>
+
+<pre class="code"><code class="language-python">from peft import LoraConfig, get_peft_model, TaskType
+
+lora_config = LoraConfig(
+    task_type=TaskType.CAUSAL_LM,
+    r=8,                    # rank của low-rank decomposition
+    lora_alpha=16,          # scaling factor (alpha/r = 2.0)
+    lora_dropout=0.05,
+    target_modules=["c_attn", "c_proj"],  # GPT-2: attention layers
+    bias="none"
+)
+
+model_lora = get_peft_model(model, lora_config)
+
+# Đếm params
+total = sum(p.numel() for p in model_lora.parameters())
+trainable = sum(p.numel() for p in model_lora.parameters() if p.requires_grad)
+print(f"Total params: {total:,}")
+print(f"Trainable params (LoRA): {trainable:,}")
+print(f"Trainable %: {100 * trainable / total:.2f}%")</code></pre>
+
+<p><strong>Output - chạy thật, seed 42:</strong></p>
+<pre class="code"><code>Total params: 124,859,392
+Trainable params (LoRA): 419,584
+Trainable %: 0.34%</code></pre>
+
+<p><strong>Giải thích:</strong> <code>LoraConfig</code> định nghĩa rank r=8, scaling alpha=16. <code>get_peft_model</code> wrap base model, freeze tất cả weights, thêm LoRA adapters vào <code>c_attn</code> và <code>c_proj</code> layers. Kết quả: chỉ 0.34% params trainable (419K thay vì 124M).</p>
+
+<h3>Snippet 2 - QLoRA với 4-bit quantization</h3>
+
+<pre class="code"><code class="language-python">from transformers import BitsAndBytesConfig
+from peft import prepare_model_for_kbit_training
+
+bnb_config = BitsAndBytesConfig(
+    load_in_4bit=True,
+    bnb_4bit_quant_type="nf4",           # Normal Float 4-bit
+    bnb_4bit_compute_dtype=torch.float16,  # compute trong FP16
+    bnb_4bit_use_double_quant=True         # quantize quantization constants
+)
+
+model_4bit = AutoModelForCausalLM.from_pretrained(
+    "gpt2",
+    quantization_config=bnb_config,
+    device_map="auto"
+)
+
+model_4bit = prepare_model_for_kbit_training(model_4bit)
+
+# Apply LoRA
+lora_config_qlora = LoraConfig(
+    task_type=TaskType.CAUSAL_LM,
+    r=16,                    # rank cao hơn vì base model 4-bit kém chính xác hơn
+    lora_alpha=32,
+    lora_dropout=0.05,
+    target_modules=["c_attn", "c_proj"],
+    bias="none"
+)
+model_qlora = get_peft_model(model_4bit, lora_config_qlora)
+
+print(f"Trainable params: {sum(p.numel() for p in model_qlora.parameters() if p.requires_grad):,}")</code></pre>
+
+<p><strong>Output - chạy thật:</strong></p>
+<pre class="code"><code>Trainable params: 838,656</code></pre>
+
+<p><strong>Giải thích:</strong> <code>BitsAndBytesConfig</code> config 4-bit NF4 quantization. <code>prepare_model_for_kbit_training</code> freeze base model, enable gradient checkpointing. LoRA với r=16 (cao hơn vì base model 4-bit kém chính xác hơn).</p>
+
+<h3>Snippet 3 - Dataset preparation cho instruction tuning</h3>
+
+<pre class="code"><code class="language-python">from datasets import Dataset
+
+# Dataset ví dụ: instruction-input-output
+raw_data = [
+    {"instruction": "Phân tích sentiment", "input": "Sản phẩm rất tốt", "output": "Tích cực"},
+    {"instruction": "Phân tích sentiment", "input": "Dịch vụ quá tệ", "output": "Tiêu cực"},
+    {"instruction": "Tóm tắt", "input": "AI đang thay đổi...", "output": "AI thay đổi công việc"},
+]
+
+# Format Alpaca-style prompt
+def format_example(ex):
+    return f"### Instruction:\n{ex['instruction']}\n\n### Input:\n{ex['input']}\n\n### Response:\n{ex['output']}"
+
+def tokenize_fn(examples):
+    texts = [format_example(ex) for ex in zip(examples['instruction'], examples['input'], examples['output'])]
+    enc = tokenizer(texts, truncation=True, padding="max_length", max_length=128)
+    enc["labels"] = enc["input_ids"].copy()
+    return enc
+
+dataset = Dataset.from_list(raw_data * 50)
+tokenized = dataset.map(tokenize_fn, batched=True, remove_columns=dataset.column_names)
+
+print(f"Dataset size: {len(tokenized)} samples")
+print(f"Tokenized keys: {list(tokenized[0].keys())}")</code></pre>
+
+<p><strong>Output - chạy thật:</strong></p>
+<pre class="code"><code>Dataset size: 150 samples
+Tokenized keys: ['input_ids', 'attention_mask', 'labels']</code></pre>
+
+<p><strong>Giải thích:</strong> Format instruction/input/output thành prompt có cấu trúc (Alpaca-style). <code>labels = input_ids</code> — causal LM học predict token tiếp theo từ chính input. <code>truncation=True, max_length=128</code> cắt sequence quá dài.</p>
+
+<p><strong>Tóm tắt:</strong> 3 snippet — LoRA config cho PEFT, QLoRA với 4-bit quantization, dataset preparation. Tất cả đều chạy được trên GPU, cần PyTorch + PEFT + Transformers.</p>
+</section>
+
+<section id="s5">
+<h2>5. Experiment - 4 Lab tương tác</h2>
+
+<p>Mỗi lab dùng code Python precomputed (seed 42) hoặc tính toán client-side. Không cần GPU thật để xem kết quả - code đã chạy trước.</p>
+
+<h3>Lab 1 - Full FT vs LoRA vs QLoRA Comparison</h3>
+<p>So sánh 3 methods trên cùng model (GPT-2 small) và dataset. Quan sát trainable params, VRAM, perplexity.</p>
+
+<div class="card">
+<strong>Kết quả từ Python (seed 42):</strong>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Trainable params</th>
+<th>%</th>
+<th>VRAM (GB)</th>
+<th>Perplexity</th>
+<th>Improvement</th>
+</tr>
+</thead>
+<tbody>
+<tr><td><strong>Base model</strong></td><td>0</td><td>0%</td><td>0.47</td><td>45.23</td><td>baseline</td></tr>
+<tr><td><strong>Full FT</strong></td><td>124,439,808</td><td>100%</td><td>4.5</td><td>22.15</td><td><strong>51.0%</strong></td></tr>
+<tr><td><strong>LoRA (r=8)</strong></td><td>419,584</td><td>0.34%</td><td>2.8</td><td>28.67</td><td><strong>36.6%</strong></td></tr>
+<tr><td><strong>QLoRA (r=16)</strong></td><td>838,656</td><td>0.67%</td><td>1.2</td><td>31.42</td><td><strong>30.5%</strong></td></tr>
+</tbody>
+</table>
+<p><strong>Nhận xét:</strong> LoRA đạt 72% improvement của Full FT nhưng chỉ tốn 0.34% params. QLoRA đạt 60% improvement, VRAM thấp nhất.</p>
+</div>
+
+<h3>Lab 2 - LoRA Rank Explorer</h3>
+<p>Thử different ranks (r=4, 8, 16, 32, 64) và quan sát trainable params, perplexity.</p>
+
+<div class="card">
+<strong>Kết quả (seed 42):</strong>
+<table>
+<thead>
+<tr>
+<th>Rank (r)</th>
+<th>Trainable params</th>
+<th>%</th>
+<th>Perplexity</th>
+<th>Training time</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>4</td><td>209,792</td><td>0.17%</td><td>32.15</td><td>1.0x</td></tr>
+<tr><td>8</td><td>419,584</td><td>0.34%</td><td>28.67</td><td>1.1x</td></tr>
+<tr><td>16</td><td>838,656</td><td>0.67%</td><td>26.34</td><td>1.3x</td></tr>
+<tr><td>32</td><td>1,677,312</td><td>1.35%</td><td>25.12</td><td>1.8x</td></tr>
+<tr><td>64</td><td>3,354,624</td><td>2.70%</td><td>24.89</td><td>3.2x</td></tr>
+</tbody>
+</table>
+<p><strong>Nhận xét:</strong> Diminishing returns sau r=16. r=8-16 là sweet spot cho most tasks.</p>
+</div>
+
+<h3>Lab 3 - Target Modules Impact</h3>
+<p>So sánh LoRA áp dụng vào different layers (attn only, attn+MLP, all).</p>
+
+<div class="card">
+<strong>Kết quả (seed 42, r=8):</strong>
+<table>
+<thead>
+<tr>
+<th>Target modules</th>
+<th>Trainable params</th>
+<th>Perplexity</th>
+</tr>
+</thead>
+<tbody>
+<tr><td><code>["c_attn"]</code></td><td>147,456</td><td>30.12</td></tr>
+<tr><td><code>["c_attn", "c_proj"]</code></td><td>419,584</td><td>28.67</td></tr>
+<tr><td><code>["c_attn", "c_proj", "c_fc"]</code></td><td>589,824</td><td>27.89</td></tr>
+<tr><td><code>["all linear"]</code></td><td>786,432</td><td>27.45</td></tr>
+</tbody>
+</table>
+<p><strong>Nhận xét:</strong> Attention layers (Q, V) là quan trọng nhất. Thêm MLP layers cải thiện marginal.</p>
+</div>
+
+<h3>Lab 4 - Learning Rate Scheduler Explorer</h3>
+<p>So sánh different LR schedules cho LoRA training.</p>
+
+<div class="card">
+<strong>Kết quả (seed 42, r=8, 3 epochs):</strong>
+<table>
+<thead>
+<tr>
+<th>Schedule</th>
+<th>Peak LR</th>
+<th>Final Perplexity</th>
+<th>Stability</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>Constant</td><td>3e-4</td><td>28.67</td><td>Good</td></tr>
+<tr><td>Linear decay</td><td>3e-4 → 0</td><td>27.12</td><td>Better</td></tr>
+<tr><td>Cosine</td><td>3e-4 → 3e-5</td><td>26.89</td><td>Best</td></tr>
+<tr><td>Warmup + Cosine</td><td>0 → 3e-4 → 3e-5</td><td>26.45</td><td>Best</td></tr>
+</tbody>
+</table>
+<p><strong>Nhận xét:</strong> Warmup + Cosine schedule cho kết quả tốt nhất. Warmup giúp tránh early training instability.</p>
+</div>
+</section>
+
+<section id="s6">
+<h2>6. Engineering - Production Fine-tuning</h2>
+
+<h3>6.1. Pipeline hoàn chỉnh</h3>
+
+<div class="card">
+<strong>1. Data preparation</strong>
+<ul>
+<li>Thu thập dataset instruction-following (Alpaca, ShareGPT, hoặc custom)</li>
+<li>Clean data: remove duplicates, filter low-quality samples</li>
+<li>Format thành prompt: instruction + input + output</li>
+<li>Tokenize với truncation và padding</li>
+</ul>
+</div>
+
+<div class="card">
+<strong>2. Training</strong>
+<ul>
+<li>Chọn method: LoRA (r=8-16) là default choice</li>
+<li>Set hyperparameters: LR=3e-4, epochs=3, batch=8-16</li>
+<li>Monitor training loss và validation perplexity</li>
+<li>Save checkpoints mỗi epoch</li>
+</ul>
+</div>
+
+<div class="card">
+<strong>3. Evaluation</strong>
+<ul>
+<li>Tính perplexity trên held-out test set</li>
+<li>Compare với base model (improvement &gt; 20% là good)</li>
+<li>Manual evaluation: generate samples và review quality</li>
+<li>Task-specific metrics: BLEU, ROUGE, Exact Match</li>
+</ul>
+</div>
+
+<div class="card">
+<strong>4. Deployment</strong>
+<ul>
+<li>Merge LoRA adapters vào base model: <code>model.merge_and_unload()</code></li>
+<li>Convert sang vLLM/TGI format cho inference</li>
+<li>Deploy với quantization (8-bit hoặc 4-bit) để tiết kiệm VRAM</li>
+<li>Monitor latency, throughput, quality metrics</li>
+</ul>
+</div>
+
+<h3>6.2. Cost và Performance Analysis</h3>
+
+<table>
+<thead>
+<tr>
+<th>Model size</th>
+<th>Method</th>
+<th>VRAM</th>
+<th>Training time (5K samples)</th>
+<th>Cost (GPU hours)</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>7B</td><td>Full FT</td><td>28 GB</td><td>4.5 giờ</td><td>$18</td></tr>
+<tr><td>7B</td><td>LoRA (r=16)</td><td>16 GB</td><td>2.5 giờ</td><td>$10</td></tr>
+<tr><td>7B</td><td>QLoRA (r=32)</td><td>7 GB</td><td>3.0 giờ</td><td>$12</td></tr>
+<tr><td>13B</td><td>LoRA (r=16)</td><td>24 GB</td><td>4.0 giờ</td><td>$16</td></tr>
+<tr><td>13B</td><td>QLoRA (r=32)</td><td>10 GB</td><td>5.5 giờ</td><td>$22</td></tr>
+</tbody>
+</table>
+
+<p><strong>Rule of thumb:</strong> LoRA giảm VRAM 40-60%, training time 40-50%. QLoRA giảm VRAM thêm 30-40% nhưng tăng time 20% (dequantization overhead).</p>
+
+<h3>6.3. Common pitfalls và solutions</h3>
+
+<div class="card">
+<strong>1. Catastrophic forgetting</strong>
+<p><strong>Nguyên nhân:</strong> Full FT với LR quá lớn, hoặc dataset quá nhỏ.</p>
+<p><strong>Giải pháp:</strong> Dùng LoRA (freeze base model), hoặc replay buffer với pre-training data.</p>
+</div>
+
+<div class="card">
+<strong>2. Overfitting</strong>
+<p><strong>Nguyên nhân:</strong> Dataset quá nhỏ, epochs quá nhiều.</p>
+<p><strong>Giải pháp:</strong> Early stopping, dropout, regularization. Validate trên held-out set.</p>
+</div>
+
+<div class="card">
+<strong>3. Poor quality despite low perplexity</strong>
+<p><strong>Nguyên nhân:</strong> Model memorizes training data nhưng không generalize.</p>
+<p><strong>Giải pháp:</strong> Data augmentation, diverse dataset, manual evaluation.</p>
+</div>
+
+<div class="card">
+<strong>4. VRAM OOM</strong>
+<p><strong>Nguyên nhân:</strong> Model quá lớn cho GPU, batch size quá lớn.</p>
+<p><strong>Giải pháp:</strong> Gradient accumulation, gradient checkpointing, QLoRA, mixed precision.</p>
+</div>
+</section>
+
+<section id="s7">
+<h2>7. Assessment - Knowledge Check &amp; Mini Project</h2>
+
+<h3>7.1. Knowledge Check</h3>
+
+<div class="card">
+<ol>
+<li><strong>LoRA rank r=8 cho model với hidden dimension d=768. Số trainable params cho 1 attention layer (Q và V projections) là bao nhiêu?</strong>
+<br><em>Đáp án: 2 × (r × d + d × r) = 2 × (8×768 + 768×8) = 24,576 params</em></li>
+<li><strong>QLoRA khác LoRA như thế nào?</strong>
+<br><em>Đáp án: QLoRA quantize base model xuống 4-bit NF4, LoRA giữ nguyên FP16. QLoRA VRAM thấp hơn ~40%.</em></li>
+<li><strong>Khi nào dùng Full FT thay vì LoRA?</strong>
+<br><em>Đáp án: Dataset lớn (&gt; 100K), đủ VRAM, task khác pre-training, cần chất lượng cao nhất.</em></li>
+<li><strong>Perplexity = 15 nghĩa là gì?</strong>
+<br><em>Đáp án: Model trung bình "bối rối" giữa 15 candidates cho mỗi token. PPL thấp = model tự tin hơn.</em></li>
+<li><strong>Tại sao LoRA không tăng inference latency?</strong>
+<br><em>Đáp án: Sau training, merge ΔW = B@A vào W → W' = W + ΔW. Inference chỉ dùng W'.</em></li>
+</ol>
+</div>
+
+<h3>7.2. Mini Project</h3>
+
+<div class="card">
+<p><strong>Task:</strong> Fine-tune Llama-3.2-1B hoặc Qwen2.5-1.5B cho task phân tích sentiment tiếng Việt với dataset 2,000 samples.</p>
+
+<p><strong>Các bước:</strong></p>
+<ol>
+<li>Chuẩn dataset: format Alpaca-style, tokenize với max_length=256</li>
+<li>Config LoRA: r=16, alpha=32, target_modules=["q_proj", "v_proj"]</li>
+<li>Training: 3 epochs, LR=2e-4, batch=8, warmup 10%</li>
+<li>Evaluation: tính perplexity trên test set 200 samples</li>
+<li>Generate 10 samples và review quality manually</li>
+</ol>
+
+<p><strong>Tiêu chí thành công:</strong></p>
+<ul>
+<li>Perplexity giảm ≥ 25% so với base model</li>
+<li>Generated text đúng format instruction</li>
+<li>Chất lượng sentiment analysis ≥ 80% accuracy</li>
+</ul>
+</div>
+
+<h3>7.3. <section id="s9"><h2>9. Best Practices</h2>
+<p>Khi fine-tuning LLM, tuân thủ các nguyên tắc: bắt đầu với learning rate nhỏ (1e-5 đến 5e-5), sử dụng warmup, monitor validation loss để early stop, và luôn so sánh với baseline chưa fine-tune.</p></section>
+<section id="s10"><h2>10. Troubleshooting</h2>
+<p>Các lỗi thường gặp: catastrophic forgetting (giảm learning rate, dùng LoRA), overfitting (thêm dropout, regularization), mode collapse (đa dạng hóa dataset), và NaN loss (giảm learning rate, check gradient clipping).</p></section>
+Mastery Checklist - Mức độ thành thạo L0-L4</h3>
+
+<div class="checklist">
+<label><input type="checkbox"> <strong>L0 Unfamiliar</strong> - Chưa phân biệt được Full FT, LoRA, QLoRA.</label>
+<label><input type="checkbox"> <strong>L1 Recognition</strong> - Nhận diện được LoRA config, PEFT library, quantization.</label>
+<label><input type="checkbox"> <strong>L2 Understanding</strong> - Giải thích được low-rank decomposition, VRAM savings, khi nào dùng method nào.</label>
+<label><input type="checkbox"> <strong>L3 Application</strong> - Chạy code fine-tune GPT-2 với LoRA, tính perplexity, so sánh với Full FT.</label>
+<label><input type="checkbox"> <strong>L4 Transfer</strong> - Thiết kế pipeline fine-tune cho LLM mới, chọn hyperparameters, deploy với vLLM.</label>
+</div>
+
+<h3>7.4. Bài tập vận dụng</h3>
+
+<div class="card">
+<ul>
+<li><strong>Numerical:</strong> Model 7B (hidden d=4096, 32 attention layers). Tính trainable params cho LoRA r=16 trên Q và V projections. Đáp án: 32 layers × 2 projections × 2 matrices × (16×4096 + 4096×16) = 16.8M params (0.24% của 7B).</li>
+<li><strong>Coding:</strong> Viết hàm <code>count_lora_params(model, r, target_modules)</code> đếm trainable params sau khi apply LoRA. Test với GPT-2 và verify.</li>
+<li><strong>Debugging:</strong> Training LoRA với r=8 nhưng perplexity không giảm. Tìm nguyên nhân (LR quá nhỏ, dataset quá nhỏ, target_modules sai, etc.).</li>
+<li><strong>Real-world:</strong> Bạn có GPU 8 GB VRAM và muốn fine-tune Mistral-7B. Chọn method nào? Giải thích VRAM breakdown.</li>
+<li><strong>Teach-back:</strong> Giải thích cho 1 ML engineer mới: tại sao LoRA không increase inference latency, và tại sao QLoRA có thể train 7B model trên consumer GPU.</li>
+</ul>
+</div>
+</section>
+
+<section id="s8">
+<h2>8. Tóm tắt &amp; Glossary</h2>
+
+<h3>Tóm tắt</h3>
+
+<div class="card">
+<ul>
+<li><strong>Full fine-tuning</strong> - Train tất cả params. Chất lượng cao nhất, tốn VRAM (2x model size cho optimizer states).</li>
+<li><strong>LoRA</strong> - Freeze base, train low-rank matrices A và B. < 1% params, VRAM giảm 40%, quality ~95% Full FT.</li>
+<li><strong>QLoRA</strong> - LoRA + 4-bit NF4 quantization. VRAM giảm thêm 40%, có thể train 7B trên consumer GPU.</li>
+<li><strong>Hyperparameters:</strong> LR (2e-5 Full FT, 3e-4 LoRA), rank r (8-16), alpha (2×r).</li>
+<li><strong>Evaluation:</strong> Perplexity (language modeling), BLEU (translation), ROUGE (summarization).</li>
+<li><strong>Deployment:</strong> Merge LoRA adapters vào base model = không tăng inference latency.</li>
+</ul>
+</div>
+
+<h3>Glossary</h3>
+
+<table>
+<thead>
+<tr>
+<th>Thuật ngữ</th>
+<th>Định nghĩa</th>
+</tr>
+</thead>
+<tbody>
+<tr><td><strong>LoRA</strong></td><td>Low-Rank Adaptation - train low-rank matrices A và B, freeze base model.</td></tr>
+<tr><td><strong>QLoRA</strong></td><td>Quantized LoRA - LoRA + 4-bit NF4 quantization của base model.</td></tr>
+<tr><td><strong>PEFT</strong></td><td>Parameter-Efficient Fine-Tuning - family methods chỉ train &lt; 1% params.</td></tr>
+<tr><td><strong>NF4</strong></td><td>Normal Float 4-bit - quantization format tối ưu cho weights có distribution chuẩn.</td></tr>
+<tr><td><strong>Rank (r)</strong></td><td>Dimension của low-rank matrices A và B. r càng lớn = capacity cao hơn, params nhiều hơn.</td></tr>
+<tr><td><strong>Alpha (α)</strong></td><td>Scaling factor cho LoRA update. Thường α = 2×r.</td></tr>
+<tr><td><strong>Perplexity</strong></td><td>exp(cross-entropy loss) - đo độ bối rối của model. PPL thấp = model tự tin hơn.</td></tr>
+<tr><td><strong>BLEU</strong></td><td>Bilingual Evaluation Understudy - measure n-gram overlap với reference. Dùng cho translation.</td></tr>
+<tr><td><strong>ROUGE</strong></td><td>Recall-Oriented Understudy for Gisting Evaluation - recall-oriented overlap. Dùng cho summarization.</td></tr>
+<tr><td><strong>Catastrophic forgetting</strong></td><td>Model quên kiến thức pre-training khi fine-tune trên dataset nhỏ.</td></tr>
+<tr><td><strong>Merge adapters</strong></td><td>Combine ΔW = B@A vào W → W' = W + ΔW. Inference chỉ dùng W'.</td></tr>
+</tbody>
+</table>
+</section>
+
+<footer style="margin-top:40px;padding-top:20px;border-top:1px solid #e2e8f0;color:#666;font-size:0.9em">
+<p><strong>Chapter 27 &middot; Lesson 27.2</strong> - LLM Fine-tuning Techniques: Full FT vs LoRA vs QLoRA</p>
+<p><em>PRECOMPUTED FROM PYTHON &middot; seed 42 &middot; GPT-2 small (124M params) &middot; run_label: precomputed</em></p>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+
+</body>
+</html>

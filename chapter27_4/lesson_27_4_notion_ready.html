@@ -1,0 +1,777 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 27.4 - LLM Cost Optimization</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+<style>
+body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7;color:#1a1a1a}
+h1{border-bottom:3px solid #2f6fed;padding-bottom:8px;color:#1a1a1a}
+h2{color:#2f6fed;margin-top:2em;border-bottom:1px solid #e2e8f0;padding-bottom:4px}
+h3{color:#1a1a1a;margin-top:1.5em}
+pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto;font-size:0.88em;line-height:1.55}
+code{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:0.92em}
+p code, li code, td code{background:#eef1f6;padding:1px 5px;border-radius:4px;color:#b35400}
+table{border-collapse:collapse;width:100%;margin:12px 0}
+th,td{border:1px solid #e2e8f0;padding:8px 12px;text-align:left}
+th{background:#f4f4f8;font-weight:600;font-size:0.88em;text-transform:uppercase;letter-spacing:0.03em}
+td.num{text-align:right;font-family:"JetBrains Mono",monospace}
+blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff;margin:14px 0}
+.math-block{background:#f4f4f8;padding:14px;border-radius:8px;margin:12px 0;text-align:center;overflow-x:auto}
+.card{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px 18px;margin:10px 0}
+.card h3{margin-top:0;color:#2f6fed;font-size:1rem}
+.defn{background:#f0f4ff;border-left:4px solid #2f6fed;padding:12px 16px;margin:12px 0;border-radius:0 8px 8px 0}
+.warn{background:#fff5f0;border-left:4px solid #d62728;padding:12px 16px;margin:12px 0;border-radius:0 8px 8px 0}
+.tip{background:#f0fff4;border-left:4px solid #24734d;padding:12px 16px;margin:12px 0;border-radius:0 8px 8px 0}
+.eyebrow{font-size:0.75rem;font-weight:600;letter-spacing:0.14em;text-transform:uppercase;color:#5d6675}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0;padding:0;list-style:none}
+.chips li{font-family:"JetBrains Mono",monospace;font-size:0.78rem;background:#fff;border:1px solid #e2e8f0;border-radius:999px;padding:5px 12px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media (max-width:720px){.grid2{grid-template-columns:1fr}}
+.tasklist{list-style:none;padding:0}
+.tasklist li{padding:8px 12px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:6px;font-size:0.9rem}
+.muted{color:#5d6675}
+.frame{border:1px solid #e2e8f0;border-radius:12px;background:#fff;overflow:hidden;margin:14px 0}
+.frame-row{display:grid;grid-template-columns:200px 1fr;gap:14px;padding:12px 16px;border-bottom:1px solid #e2e8f0}
+.frame-row:last-child{border-bottom:none}
+@media (max-width:720px){.frame-row{grid-template-columns:1fr}}
+.frame-k{font-weight:600;font-size:0.88rem;color:#17608f}
+</style>
+</head>
+<body>
+<header>
+<p class="eyebrow">Chapter 27 &middot; Lesson 27.4 &middot; AI Engineering phần 2</p>
+<h1>Bài 27.4 - LLM Cost Optimization: Prompt Caching, Batch, Model Selection &amp; Monitoring</h1>
+</header>
+
+<section id="s1">
+<h2>1. Mục tiêu học tập</h2>
+<p>Bài này giới thiệu <strong>tối ưu chi phí LLM</strong> &mdash; những kỹ thuật giúp giảm 50&ndash;90% chi phí API mà chất lượng đầu ra vẫn đạt yêu cầu. Bạn sẽ học <strong>Prompt Caching</strong> để tái sử dụng prefix, <strong>Batch Processing vs Streaming</strong> để chọn kênh xử lý đúng nhu cầu, <strong>Model Selection</strong> để chọn model vừa đủ, <strong>Token Optimization</strong> để cắt giảm input/output thừa, <strong>Rate Limiting &amp; Throttling</strong> để bảo vệ quota, và <strong>Cost Monitoring &amp; Alerting</strong> để không bao giờ "cháy ngân sách" mà không hay biết.</p>
+
+<ul class="chips">
+<li>Prompt Caching &middot; Cache Hit Rate</li>
+<li>Batch (-50%) &middot; Streaming (UX)</li>
+<li>Model Router &middot; Size vs Quality</li>
+<li>Token Optimization</li>
+<li>Token Bucket &middot; Backoff</li>
+<li>Cost Tracker &middot; Alerting</li>
+</ul>
+
+<div class="card">
+<h3>Mục tiêu cụ thể</h3>
+<ul>
+<li><strong>Hiểu</strong> tại sao chi phí LLM có thể phình to: gọi đồng bộ mọi request, không tái sử dụng prefix, dùng model lớn cho task đơn giản, output lan man, và thiếu giám sát chi phí.</li>
+<li><strong>Giải thích được</strong> cơ chế: cache read rẻ gấp 10 lần input thường, batch API giảm 50%, router 70/30 tiết kiệm ~66%, output đắt gấp 4 lần input.</li>
+<li><strong>Tự chạy/code được</strong>: tính chi phí theo token, mô phỏng cache hit rate, chạy pipeline batch, build model router, implement Token Bucket &amp; Sliding Window, xây CostTracker và CostAlert.</li>
+<li><strong>Vận dụng vào</strong> production: đặt shared prefix ở đầu prompt, route task đơn giản xuống model nhỏ, giới hạn output, log chi phí từng request, cảnh báo ở 80% ngân sách.</li>
+</ul>
+</div>
+</section>
+
+<section id="s2">
+<h2>2. Problem First &mdash; Vấn đề thực tế</h2>
+
+<div class="frame">
+<div class="frame-row"><span class="frame-k">Vấn đề thực tế</span><span>Startup chạy chatbot RAG với 30.000 request/ngày, dùng một model lớn cho mọi câu hỏi, không cache, output dài dòng. Hóa đơn cuối tháng: 750 USD/ngày &mdash; vượt ngân sách 10 lần mà team không phát hiện cho đến khi thẻ bị trừ.</span></div>
+<div class="frame-row"><span class="frame-k">Vì sao cần kiến thức này</span><span>Prompt caching giảm ~45% chi phí nhờ tái sử dụng prefix; batch API giảm đúng 50%; model router tiết kiệm ~66% bằng cách đưa task đơn giản xuống model nhỏ; giới hạn output tiết kiệm tới 73% chi phí output. Kết hợp lại, chi phí từ 750 xuống ~72 USD/ngày (tiết kiệm ~90%).</span></div>
+<div class="frame-row"><span class="frame-k">Trước đây giải quyết thế nào</span><span>Trước khi có các kỹ thuật này, dev chỉ "cắt giảm bằng cách giảm tần suất gọi" &mdash; làm giảm chất lượng sản phẩm. Không ai biết token nào thực sự tốn tiền, không có alert, không phân biệt task đơn giản/phức tạp.</span></div>
+<div class="frame-row"><span class="frame-k">Hạn chế cách cũ</span><span>Gọi đồng bộ (sync) mọi request <strong>lãng phí 50%</strong> so với batch cho task không real-time. Không cache &mdash; <strong>trả tiền cho cùng một system prompt hàng nghìn lần</strong>. Một model cho mọi task &mdash; <strong>trả 16.7 lần giá model nhỏ cho việc phân loại sentiment</strong>. Không giám sát &mdash; phát hiện sai lệch ngân sách quá muộn.</span></div>
+</div>
+
+<h3>Bức tranh trước khi đọc: Chi phí đến từ đâu?</h3>
+<p>Chi phí = số request &times; (token input &times; giá input + token output &times; giá output). Có 5 "vòi ròng" cần khóa: <strong>gọi sai kênh</strong> (sync thay vì batch), <strong>trả trùng prefix</strong> (không cache), <strong>chọn sai model</strong> (lớn cho task nhỏ), <strong>token thừa</strong> (output lan man), và <strong>không có van an toàn</strong> (thiếu alerting).</p>
+</section>
+
+<section id="s3">
+<h2>3. Prompt Caching Strategies</h2>
+
+<h3>Hiểu nhanh &mdash; nếu đây là lần đầu bạn đọc</h3>
+<div class="card">
+<p><strong>Ví dụ đời thường:</strong> Mỗi ngày bạn đến quán cà phê, gọi "cà phê đen, ít đường, đá viên" &mdash; quán đã nhớ order cố định của bạn nên chỉ cần hỏi "vẫn như cũ phải không?". Prompt caching cũng vậy: phần đầu prompt giống nhau qua các request (system prompt, tài liệu RAG) thì hệ thống <strong>lưu một lần, đọc lại nhiều lần với giá rẻ hơn nhiều</strong>.</p>
+<p><strong>Thuật ngữ &harr; ngôn ngữ thường:</strong></p>
+<ul>
+<li><strong>Shared prefix</strong> = phần đầu prompt giống hệt nhau giữa các request</li>
+<li><strong>Cache write</strong> = ghi cache (đắt hơn input thường 25%, tính một lần)</li>
+<li><strong>Cache read</strong> = đọc lại từ cache (chỉ 10% giá input thường)</li>
+<li><strong>Cache hit rate</strong> = tỷ lệ request tìm thấy cache (càng cao càng rẻ)</li>
+<li><strong>Cache TTL</strong> = thời gian cache sống (hết hạn thì phải ghi lại)</li>
+</ul>
+</div>
+
+<div class="defn">
+<p><em>Prompt caching là cơ chế lưu lại phần prefix cố định của prompt và tái sử dụng cho các request tiếp theo, với giá cache read chỉ bằng 10% giá input thông thường.</em></p>
+</div>
+
+<h3>3.1 &mdash; Kinh tế của cache: write đắt, read rẻ</h3>
+
+<p>Ghi cache đắt hơn input thường 25% (hệ số 1.25) nhưng chỉ tính <strong>một lần</strong>; sau đó mỗi request chỉ trả <strong>10% giá input</strong> (hệ số 0.10) cho phần prefix. Với prefix 5.000 token trên model lớn:</p>
+
+<div class="math-block">
+<p><strong>Công thức chi phí theo loại token:</strong></p>
+<p>\[ C = \frac{n_{fresh} \cdot p_{in} + n_{cache\_read} \cdot p_{in} \cdot 0.10 + n_{out} \cdot p_{out}}{10^{6}} \]</p>
+<p class="muted" style="font-size:0.85rem;margin-top:8px">Trong đó \( n_{fresh} \) là token chưa cache, \( p_{in}, p_{out} \) là giá mỗi triệu token. Cache read rẻ gấp 10 lần input thường.</p>
+</div>
+
+<pre class="code"><code class="language-python">def cache_economics(model: str, shared_prefix_tokens: int) -&gt; dict:
+    """So sánh chi phí input thường vs cache write vs cache read."""
+    p = PRICE_TABLE[model]
+    normal = shared_prefix_tokens * p["input"] / 1e6
+    write  = shared_prefix_tokens * p["input"] * p["cache_write_mult"] / 1e6
+    read   = shared_prefix_tokens * p["input"] * p["cache_read_mult"] / 1e6
+    return {"normal": normal, "cache_write": write, "cache_read": read}
+
+# 5000 token shared prefix trên model large ($2.50/1M input):
+#   Input thường : $0.0125
+#   Cache write  : $0.0156  (x1.25, tính 1 lần)
+#   Cache read   : $0.0013  (x0.10, mỗi request sau)
+# -&gt; Cache read rẻ hơn input thường GẤP 10 LẦN</code></pre>
+
+<h3>3.2 &mdash; Chiến lược đặt prompt để cache hit cao</h3>
+
+<div class="grid2">
+<div class="card">
+<h3>Nên làm</h3>
+<ul style="padding-left:20px;font-size:0.9rem">
+<li>Đặt <strong>system prompt + context dài ở ĐẦU</strong> prompt</li>
+<li>Giữ prefix <strong>ổn định tuyệt đối</strong> &mdash; đổi 1 ký tự là mất cache</li>
+<li>Đặt phần biến đổi (câu hỏi người dùng) ở <strong>CUỐI</strong></li>
+<li>Theo dõi cache read tokens trong usage metadata</li>
+</ul>
+</div>
+<div class="card">
+<h3>Tránh</h3>
+<ul style="padding-left:20px;font-size:0.9rem">
+<li>Đặt timestamp/ID ngẫu nhiên ở đầu prompt</li>
+<li>Xen user input vào giữa system prompt</li>
+<li>Đảo thứ tự section giữa các request</li>
+<li>Bỏ qua TTL &mdash; cache hết hạn mà không ghi lại chủ động</li>
+</ul>
+</div>
+</div>
+
+<h3>3.3 &mdash; Mô phỏng cache hit rate trong thực tế</h3>
+
+<p>Không phải request nào cũng hit cache. Mô phỏng 10.000 request/ngày, prefix 5.000 token, hit rate 95%:</p>
+
+<pre class="code"><code class="language-python">def simulate_cache_day(requests=10_000, shared_prefix=5000,
+                       unique_suffix=3000, output_tokens=500,
+                       hit_rate=0.95, model="large"):
+    """Mô phỏng chi phí 1 ngày có/không prompt caching."""
+    p = PRICE_TABLE[model]
+    writes = 24  # ghi cache mỗi giờ cho prefix ổn định
+    hits = int(requests * hit_rate) - writes
+
+    # Không cache: mọi request trả full input
+    full_in = shared_prefix + unique_suffix
+    no_cache = requests * (full_in * p["input"] + output_tokens * p["output"]) / 1e6
+
+    # Có cache: write 1 lần + read hit + input thường phần unique
+    cache_cost = writes * shared_prefix * p["input"] * p["cache_write_mult"] / 1e6
+    cache_cost += hits * shared_prefix * p["input"] * p["cache_read_mult"] / 1e6
+    cache_cost += requests * (unique_suffix * p["input"] + output_tokens * p["output"]) / 1e6
+    return {"no_cache": no_cache, "with_cache": cache_cost,
+            "saving_pct": 100 * (1 - cache_cost / no_cache)}
+
+# Kết quả (đã tự chạy xác minh):
+#   Không cache : $250.00/ngày
+#   Có cache    : $137.22/ngày
+#   Tiết kiệm  : 45.11%</code></pre>
+
+<div class="tip">
+<p><strong>Kết quả mong đợi:</strong> Với hit rate 95%, cache tiết kiệm khoảng <strong>45%</strong> chi phí input &mdash; chỉ riêng kỹ thuật này đã gần nửa hóa đơn.</p>
+</div>
+
+</section>
+
+<section id="s4">
+<h2>4. Batch Processing vs Streaming</h2>
+
+<h3>4.1 &mdash; Batch: rẻ hơn 50%, đổi lấy thời gian chờ</h3>
+
+<p><strong>Batch API</strong> cho phép gửi hàng loạt request, xử lý trong vài giờ (thường &lt; 24h) với <strong>giá giảm 50%</strong>. Phù hợp cho task không real-time: classification hàng loạt, data enrichment, chạy eval dataset.</p>
+
+<div class="math-block">
+<p><strong>Chi phí batch:</strong></p>
+<p>\[ C_{batch} = (1 - 0.50) \cdot \frac{n_{req} \cdot (n_{in} \cdot p_{in} + n_{out} \cdot p_{out})}{10^{6}} \]</p>
+<p class="muted" style="font-size:0.85rem;margin-top:8px">Giảm đúng 50% &mdash; đây là mức discount tiêu chuẩn của các provider lớn cho batch workloads.</p>
+</div>
+
+<pre class="code"><code class="language-python">def compare_sync_vs_batch(requests=10_000, input_tokens=8000,
+                          output_tokens=500, model="large"):
+    """So sánh chi phí sync (real-time) vs batch."""
+    sync  = requests * calculate_cost(model, input_tokens, output_tokens)
+    batch = requests * calculate_cost(model, input_tokens, output_tokens, batch=True)
+    return {"sync": sync, "batch": batch, "saving_pct": 100 * (1 - batch / sync)}
+
+# Kết quả (đã tự chạy xác minh):
+#   Sync (real-time): $250.00/ngày
+#   Batch (24h)     : $125.00/ngày
+#   Tiết kiệm      : 50%</code></pre>
+
+<p>Trong thực tế, pipeline batch chia request thành các job (ví dụ 1.000 request/job), gửi song song, nhận file kết quả JSONL:</p>
+
+<pre class="code"><code class="language-python">@dataclass
+class BatchJob:
+    job_id: int
+    n_requests: int
+    status: str = "pending"
+    cost: float = 0.0
+
+def run_batch_pipeline(total_requests=10_000, batch_size=1000, model="large"):
+    """Chia request thành các job batch và 'xử lý' từng job."""
+    jobs = []
+    n_jobs = math.ceil(total_requests / batch_size)
+    for i in range(n_jobs):
+        n = min(batch_size, total_requests - i * batch_size)
+        cost = n * calculate_cost(model, 8000, 500, batch=True)
+        jobs.append(BatchJob(job_id=i + 1, n_requests=n,
+                             status="completed", cost=cost))
+    return jobs
+
+# Kết quả: 10 job, 10000 request, tổng chi phí batch $125.00</code></pre>
+
+<h3>4.2 &mdash; Streaming: không tiết kiệm tiền, tiết kiệm thời gian chờ</h3>
+
+<div class="warn">
+<p><strong>Quan trọng:</strong> Streaming (SSE) gửi token dần dần &mdash; chi phí token <strong>hoàn toàn giống hệt</strong> non-streaming. Nó cải thiện <strong>UX</strong> (thấy token đầu sau ~0.3s thay vì phải chờ ~5s &mdash; nhanh hơn 4.7 giây), không cải thiện hóa đơn.</p>
+</div>
+
+<pre class="code"><code class="language-python">def simulate_response_time(output_tokens=500, tokens_per_second=100,
+                           ttft_streaming=0.3):
+    """So sánh TTFT và chi phí (cùng token -&gt; cùng chi phí)."""
+    gen_time = output_tokens / tokens_per_second   # 500 / 100 = 5.0s
+    return {
+        "streaming_ttft": ttft_streaming,           # 0.3s
+        "streaming_total": ttft_streaming + gen_time,
+        "non_streaming_ttft": gen_time,             # 5.0s, phải chờ toàn bộ
+        "non_streaming_total": gen_time,
+        "cost_streaming": calculate_cost("large", 8000, 500),
+        "cost_non_streaming": calculate_cost("large", 8000, 500),
+    }
+
+# Kết quả (đã tự chạy xác minh):
+#   Streaming     : TTFT 0.3s, tổng 5.3s, chi phí $0.0250
+#   Non-streaming : TTFT 5.0s, tổng 5.0s, chi phí $0.0250
+#   Khác biệt chi phí: $0.0000 (bằng nhau)</code></pre>
+
+<table>
+<thead>
+<tr><th>Tiêu chí</th><th>Sync (non-stream)</th><th>Streaming</th><th>Batch</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Chi phí</strong></td><td>Giá chuẩn</td><td>Giá chuẩn (bằng sync)</td><td><strong>-50%</strong></td></tr>
+<tr><td><strong>TTFT</strong></td><td>~5s (chờ toàn bộ)</td><td><strong>~0.3s</strong></td><td>Giờ đến ngày</td></tr>
+<tr><td><strong>Use case</strong></td><td>API tích hợp đơn giản</td><td>Chat UX</td><td>ETL, classification, eval</td></tr>
+<tr><td><strong>Khi nào chọn</strong></td><td>Cần JSON gọn, ít quan tâm UX</td><td>Giao diện người dùng</td><td>Không real-time</td></tr>
+</tbody>
+</table>
+
+<div class="tip">
+<p><strong>Quy tắc chọn:</strong> Task không real-time &rarr; <strong>Batch (-50%)</strong>. Chat &rarr; <strong>Streaming</strong> (để UX tốt, không mong tiết kiệm tiền). JSON API nội bộ &rarr; sync cho đơn giản.</p>
+</div>
+
+</section>
+
+<section id="s5">
+<h2>5. Model Selection &mdash; Size vs Quality Tradeoffs</h2>
+
+<h3>5.1 &mdash; Bảng so sánh chi phí giữa các model</h3>
+
+<p>Chọn model là <strong>quyết định chi phí lớn nhất</strong>: model lớn đắt gấp ~16.7 lần model nhỏ nhưng không phải task nào cũng cần. Nguyên tắc: <strong>"đủ tốt là đủ"</strong> &mdash; chọn model nhỏ nhất đạt chất lượng yêu cầu.</p>
+
+<table>
+<thead>
+<tr><th>Model</th><th class="num">Giá input (/1M)</th><th class="num">Giá output (/1M)</th><th class="num">Chi phí 1.000 request*</th><th>Phù hợp</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>large</strong></td><td class="num">$2.50</td><td class="num">$10.00</td><td class="num">$25.00</td><td>Reasoning, toán, phân tích sâu</td></tr>
+<tr><td><strong>small</strong></td><td class="num">$0.15</td><td class="num">$0.60</td><td class="num">$1.50</td><td>Classify, extract, tóm tắt</td></tr>
+</tbody>
+</table>
+<p class="muted" style="font-size:0.85rem">* Mỗi request 8.000 input + 500 output token. Tỷ lệ large/small = <strong>16.7 lần</strong> (đã tự chạy xác minh).</p>
+
+<div class="math-block">
+<p><strong>Tradeoff chi phí &ndash; chất lượng:</strong></p>
+<p>\[ \text{cost ratio} = \frac{p_{large}}{p_{small}} = \frac{2.50}{0.15} \approx 16.7 \]</p>
+<p class="muted" style="font-size:0.85rem;margin-top:8px">Chỉ upgrade lên model lớn khi chất lượng đầu ra <strong>thực sự cần</strong> &mdash; không phải vì "phòng hờ".</p>
+</div>
+
+<h3>5.2 &mdash; Model Router: tự chọn model theo độ phức tạp</h3>
+
+<p>Router phân loại request heuristic: task đơn giản đi model nhỏ, task phức tạp đi model lớn. Giả lập 70% đơn giản + 30% phức tạp:</p>
+
+<pre class="code"><code class="language-python">def route_task(prompt: str) -&gt; str:
+    """Chọn model theo độ phức tạp heuristic của prompt."""
+    hard_signals = ["suy luận", "chứng minh", "phân tích sâu", "tính toán",
+                    "so sánh nhiều", "reasoning", "step by step",
+                    "giải thích chi tiết"]
+    score = sum(1 for s in hard_signals if s in prompt.lower())
+    return "large" if score &gt;= 2 else "small"
+
+def simulate_router_day(requests=10_000, easy_share=0.70,
+                        input_tokens=8000, output_tokens=500):
+    """Mô phỏng chi phí 1 ngày với routing vs tất cả dùng model lớn."""
+    all_large = requests * calculate_cost("large", input_tokens, output_tokens)
+    easy = int(requests * easy_share)
+    hard = requests - easy
+    mixed = (easy * calculate_cost("small", input_tokens, output_tokens)
+             + hard * calculate_cost("large", input_tokens, output_tokens))
+    return {"all_large": all_large, "routed": mixed,
+            "saving_pct": 100 * (1 - mixed / all_large)}
+
+# "Phân loại sentiment: 'Sản phẩm tốt'" -&gt; model small
+# "Chứng minh định lý ... giải thích chi tiết từng bước" -&gt; model large
+#
+# Kết quả (đã tự chạy xác minh):
+#   Tất cả large : $250.00/ngày
+#   Có router    : $85.50/ngày
+#   Tiết kiệm   : 65.80%</code></pre>
+
+<div class="card">
+<h3>Khi nào nâng cấp model lớn?</h3>
+<ul>
+<li><strong>Không cần:</strong> phân loại sentiment, trích xuất field, tóm tắt ngắn, sửa lỗi chính tả &rarr; model nhỏ.</li>
+<li><strong>Cần:</strong> chứng minh toán, phân tích đa bước, ra quyết định y tế/tài chính, viết code phức tạp &rarr; model lớn.</li>
+<li><strong>Luôn làm:</strong> A/B test chất lượng trước khi hạ cấp vĩnh viễn &mdash; tiết kiệm không được đánh đổi bằng chất lượng.</li>
+</ul>
+</div>
+
+</section>
+
+<section id="s6">
+<h2>6. Token Optimization Techniques</h2>
+
+<h3>6.1 &mdash; Ước lượng token trước khi gọi</h3>
+
+<p>Token là đơn vị tính tiền. Trước khi có tokenizer thật, heuristic <strong>4 ký tự = 1 token</strong> (tiếng Anh; tiếng Việt thường 2&ndash;3 ký tự/token) đủ để ước tính chi phí trước khi gọi API.</p>
+
+<pre class="code"><code class="language-python">def estimate_tokens(text: str, chars_per_token: int = 4) -&gt; int:
+    """Ước lượng số token bằng heuristic ký tự/token."""
+    if not text:
+        return 0
+    return max(1, len(text) // chars_per_token)
+
+# "Đây là bài học tối ưu chi phí LLM cho production systems."
+# 57 ký tự -&gt; 14 token (57 // 4 = 14)</code></pre>
+
+<h3>6.2 &mdash; Công thức chi phí nền tảng</h3>
+
+<div class="math-block">
+<p><strong>Chi phí một request:</strong></p>
+<p>\[ C = \frac{n_{in} \cdot p_{in} + n_{out} \cdot p_{out}}{10^{6}} \]</p>
+<p class="muted" style="font-size:0.85rem;margin-top:8px">Ví dụ: 8.000 input &times; $2.50 + 500 output &times; $10.00 = $0.025/request. Với 1.000 request = <strong>$25.00/ngày</strong> (đã tự chạy xác minh).</p>
+</div>
+
+<h3>6.3 &mdash; Cắt prompt: whitespace, trùng lặp, dòng thừa</h3>
+
+<p>Mỗi ký tự cắt được là tiền tiết kiệm được. Ba kỹ thuật: xóa dòng trống thừa, khử dòng trùng lặp, truncate phần không quan trọng.</p>
+
+<pre class="code"><code class="language-python">def optimize_prompt(text: str) -&gt; dict:
+    """Giảm token: xóa khoảng trắng thừa, khử dòng trùng lặp."""
+    before = estimate_tokens(text)
+    lines = text.splitlines()
+    # 1) Khử dòng trống nhiều lần liên tiếp
+    cleaned, prev_blank = [], False
+    for line in lines:
+        stripped = line.strip()
+        is_blank = stripped == ""
+        if is_blank and prev_blank:
+            continue
+        cleaned.append(stripped)
+        prev_blank = is_blank
+    # 2) Khử dòng trùng lặp (giữ lần xuất hiện đầu)
+    seen, deduped = set(), []
+    for line in cleaned:
+        key = line.lower()
+        if key in seen and key:
+            continue
+        seen.add(key)
+        deduped.append(line)
+    after = estimate_tokens("\\n".join(deduped))
+    return {"before": before, "after": after,
+            "saved": before - after,
+            "saved_pct": 100 * (before - after) / before}
+
+# Prompt mẫu: 100 dòng unique + 40 dòng trùng lặp + 30 dòng whitespace
+# Kết quả (đã tự chạy xác minh):
+#   Trước : ~2675 token
+#   Sau   : ~2067 token
+#   Tiết kiệm: 608 token (22.7%)</code></pre>
+
+<h3>6.4 &mdash; Kiểm soát output tokens &mdash; nguồn đắt nhất</h3>
+
+<div class="warn">
+<p><strong>Output đắt gấp 4 lần input</strong> ($10.00 vs $2.50/1M trên model lớn). Giới hạn output bằng <code>max_tokens</code> và yêu cầu ngắn gọn trong prompt.</p>
+</div>
+
+<pre class="code"><code class="language-python">def output_savings(requests=1000, default_output=1500,
+                   limited_output=400, model="large"):
+    """Tiết kiệm chi phí khi cắt giảm output tokens."""
+    p = PRICE_TABLE[model]
+    cost_before = requests * default_output * p["output"] / 1e6
+    cost_after  = requests * limited_output * p["output"] / 1e6
+    return {"before": cost_before, "after": cost_after,
+            "saved": cost_before - cost_after,
+            "saved_pct": 100 * (1 - cost_after / cost_before)}
+
+# Kết quả (đã tự chạy xác minh):
+#   Output 1500 token x 1000 request: $15.00
+#   Output  400 token x 1000 request: $4.00
+#   Tiết kiệm: $11.00 (73.3%)</code></pre>
+
+<div class="tip">
+<p><strong>Ba đòn bẩy token:</strong> (1) cắt input thừa, (2) giới hạn output bằng <code>max_tokens</code>, (3) dùng structured output (JSON) thay vì văn bản lan man. Kết hợp: input giảm ~23%, output giảm tới ~73%.</p>
+</div>
+
+</section>
+
+<section id="s7">
+<h2>7. Rate Limiting and Throttling</h2>
+
+<h3>7.1 &mdash; Token Bucket Algorithm</h3>
+
+<p><strong>Token Bucket</strong> cho phép burst ngắn nhưng giữ average rate ổn định: bucket có dung lượng <code>capacity</code>, tự nạp <code>refill_rate</code> token/giây. Request chỉ đi qua khi còn token &mdash; bảo vệ quota, tránh bị khóa API.</p>
+
+<div class="math-block">
+<p><strong>Điều kiện cho phép request:</strong></p>
+<p>\[ \text{allow} \iff tokens \geq 1, \quad tokens = \min\big(cap,\; tokens + \Delta t \cdot r\big) \]</p>
+<p class="muted" style="font-size:0.85rem;margin-top:8px">Trong đó \( cap \) là dung lượng bucket, \( r \) là tốc độ nạp (token/giây), \( \Delta t \) là thời gian kể từ lần kiểm tra trước.</p>
+</div>
+
+<pre class="code"><code class="language-python">class TokenBucket:
+    """Token Bucket rate limiter: capacity + refill theo thời gian."""
+
+    def __init__(self, capacity: int, refill_rate: float):
+        self.capacity = capacity
+        self.refill_rate = refill_rate   # token/giây
+        self.tokens = float(capacity)
+        self.last_refill = time.monotonic()
+
+    def _refill(self):
+        now = time.monotonic()
+        elapsed = now - self.last_refill
+        self.tokens = min(self.capacity,
+                          self.tokens + elapsed * self.refill_rate)
+        self.last_refill = now
+
+    def allow(self, n: int = 1) -&gt; bool:
+        self._refill()
+        if self.tokens &gt;= n:
+            self.tokens -= n
+            return True
+        return False
+
+# Thử: burst 100 request, capacity=50, refill=10/s
+# Kết quả (đã tự chạy xác minh): 50 request đầu đi qua, 50 bị chặn</code></pre>
+
+<h3>7.2 &mdash; Sliding Window: giới hạn N request / W giây</h3>
+
+<p><strong>Sliding Window</strong> đếm request trong cửa sổ thời gian trượt &mdash; chính xác hơn fixed window (không bị burst kép ở ranh giới cửa sổ).</p>
+
+<pre class="code"><code class="language-python">class SlidingWindowLimiter:
+    """Giới hạn N request trong cửa sổ W giây."""
+
+    def __init__(self, max_requests: int, window_seconds: int):
+        self.max_requests = max_requests
+        self.window = window_seconds
+        self.timestamps = deque()
+
+    def allow(self) -&gt; bool:
+        now = time.time()
+        while self.timestamps and self.timestamps[0] &lt;= now - self.window:
+            self.timestamps.popleft()
+        if len(self.timestamps) &lt; self.max_requests:
+            self.timestamps.append(now)
+            return True
+        return False
+
+# Kết quả (đã tự chạy xác minh): cửa sổ 60 req/s, đi qua 60/100, bị chặn 40</code></pre>
+
+<h3>7.3 &mdash; Exponential Backoff + Jitter khi gặp HTTP 429</h3>
+
+<p>Khi bị rate limit, <strong>không retry ngay</strong>. Chờ theo cấp số nhân: 1s &rarr; 2s &rarr; 4s &rarr; 8s... cộng jitter ngẫu nhiên để tránh "thundering herd" (mọi client retry cùng lúc).</p>
+
+<div class="math-block">
+<p><strong>Công thức backoff:</strong></p>
+<p>\[ delay = \min\big(cap,\; base \cdot 2^{attempt}\big) + jitter \]</p>
+<p class="muted" style="font-size:0.85rem;margin-top:8px">Với base=1s, cap=60s: sequence = [1, 2, 4, 8, ...] giây. Jitter thường thêm 0&ndash;25% thời gian chờ ngẫu nhiên.</p>
+</div>
+
+<pre class="code"><code class="language-python">def exponential_backoff(attempt: int, base: float = 1.0,
+                        cap: float = 60.0, jitter: bool = False) -&gt; float:
+    """Thời gian chờ: min(cap, base * 2^attempt) + jitter."""
+    delay = min(cap, base * (2 ** attempt))
+    if jitter:
+        delay += random.uniform(0, delay * 0.25)
+    return delay
+
+# Kết quả (đã tự chạy xác minh):
+#   Backoff sequence: [1.0, 2.0, 4.0, 8.0] giây</code></pre>
+
+<div class="tip">
+<p><strong>Best practice:</strong> Token Bucket cho gate nội bộ, Sliding Window cho quota theo phút/giờ, backoff có jitter cho mọi call ra ngoài. Không retry ngay lập tức &mdash; tránh bị khóa IP/key.</p>
+</div>
+
+</section>
+
+<section id="s8">
+<h2>8. Cost Monitoring and Alerting</h2>
+
+<h3>8.1 &mdash; CostTracker: ghi chi phí từng request</h3>
+
+<p>Không thể tối ưu cái gì mình không đo. <strong>CostTracker</strong> log mỗi request: model, token in/out, chi phí &mdash; rồi tổng hợp theo model và trung bình.</p>
+
+<pre class="code"><code class="language-python">@dataclass
+class CostRecord:
+    request_id: int
+    model: str
+    input_tokens: int
+    output_tokens: int
+    cost: float
+    timestamp: float = field(default_factory=time.time)
+
+class CostTracker:
+    """Ghi và tổng hợp chi phí theo request."""
+
+    def __init__(self):
+        self.records = []
+        self._next_id = 1
+
+    def log(self, model: str, input_tokens: int, output_tokens: int):
+        c = calculate_cost(model, input_tokens, output_tokens)
+        rec = CostRecord(self._next_id, model, input_tokens, output_tokens, c)
+        self.records.append(rec)
+        self._next_id += 1
+        return rec
+
+    def total(self) -&gt; float:
+        return sum(r.cost for r in self.records)
+
+    def by_model(self) -&gt; dict:
+        agg = {}
+        for r in self.records:
+            agg[r.model] = agg.get(r.model, 0.0) + r.cost
+        return agg
+
+    def avg_per_request(self) -&gt; float:
+        return self.total() / len(self.records) if self.records else 0.0
+
+# Kết quả (đã tự chạy xác minh): 5 request,
+#   tổng ~$0.0840, trung bình ~$0.0168, large=$0.0830, small=$0.0010</code></pre>
+
+<h3>8.2 &mdash; CostAlert: ngưỡng cảnh báo &amp; ngân sách</h3>
+
+<p>Nguyên tắc <strong>"fail fast"</strong>: cảnh báo ở <strong>80% ngân sách</strong>, không đợi hết tiền. Song song đó, phát hiện <strong>outlier</strong> &mdash; request đột biến bất thường (ví dụ agent bị lặp loop).</p>
+
+<pre class="code"><code class="language-python">class CostAlert:
+    """Kiểm tra chi phí và phát cảnh báo theo ngưỡng."""
+    WARNING_PCT = 0.80
+    CRITICAL_PCT = 1.00
+
+    def __init__(self, daily_budget: float, single_request_limit: float = 0.50):
+        self.daily_budget = daily_budget
+        self.single_request_limit = single_request_limit
+        self.alerts = []
+
+    def check_single(self, cost: float, request_id: int):
+        if cost &gt; self.single_request_limit:
+            msg = (f"OUTLIER: request #{request_id} chi phí ${cost:.4f} "
+                   f"vượt giới hạn ${self.single_request_limit:.2f}")
+            self.alerts.append(msg)
+            return msg
+        return None
+
+    def check_daily(self, spent: float):
+        pct = spent / self.daily_budget
+        if pct &gt;= self.CRITICAL_PCT:
+            level = "BUDGET_EXCEEDED"
+        elif pct &gt;= self.WARNING_PCT:
+            level = "WARNING"
+        else:
+            return None
+        msg = f"{level}: đã chi ${spent:.2f}/{self.daily_budget:.2f} ({pct:.0%})"
+        self.alerts.append(msg)
+        return msg
+
+# Ngân sách $100/ngày, đã chi $137.22 (từ mô phỏng cache):
+#   80%   -&gt; WARNING: đã chi $80.00/100.00 (80%)
+#   138%  -&gt; BUDGET_EXCEEDED: đã chi $137.22/100.00 (138%)
+#   Outlier: request chi phí $0.62 &gt; giới hạn $0.50 -&gt; OUTLIER</code></pre>
+
+<table>
+<thead>
+<tr><th>Cảnh báo</th><th>Ngưỡng</th><th>Hành động</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>WARNING</strong></td><td>80% ngân sách ngày</td><td>Review top consumers, cân nhắc hạ cấp model</td></tr>
+<tr><td><strong>BUDGET_EXCEEDED</strong></td><td>100% ngân sách ngày</td><td>Dừng non-critical workloads, escalate</td></tr>
+<tr><td><strong>OUTLIER</strong></td><td>&gt; $0.50/request</td><td>Điều tra agent loop / prompt lỗi</td></tr>
+</tbody>
+</table>
+
+<div class="tip">
+<p><strong>Ba lớp bảo vệ chi phí:</strong> (1) log mọi request, (2) alert ở 80% ngân sách, (3) bắt outlier. Chỉ khi có cả ba, team mới kịp hành động trước khi "cháy thẻ".</p>
+</div>
+
+</section>
+
+<section id="s9">
+<h2>9. So sánh Toàn bộ &amp; Best Practices</h2>
+
+<h3>9.1 &mdash; Business case: Before vs After</h3>
+
+<p>Gộp toàn bộ chiến lược cho workload 30.000 request/ngày:</p>
+
+<table>
+<thead>
+<tr><th>Kịch bản</th><th class="num">Chi phí/ngày</th><th>Chiến lược áp dụng</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Baseline</strong></td><td class="num">$750.00</td><td>Model lớn, sync, không cache, output đầy đủ</td></tr>
+<tr><td><strong>Tối ưu</strong></td><td class="num">$72.40</td><td>Router 70/30 + batch -50% + cache hit 95% + cắt output</td></tr>
+<tr><td><strong>Tiết kiệm</strong></td><td class="num"><strong>90.3%</strong></td><td>Cùng chất lượng, khác cách vận hành</td></tr>
+</tbody>
+</table>
+<p class="muted" style="font-size:0.85rem">Số liệu đã tự chạy xác minh bằng code trong typing notebook.</p>
+
+<h3>9.2 &mdash; Best Practices theo 6 chủ đề</h3>
+
+<div class="grid2">
+<div class="card">
+<h3>1. Prompt Caching</h3>
+<ul style="padding-left:20px;font-size:0.9rem">
+<li>Đặt system prompt + context dài ở ĐẦU prompt</li>
+<li>Giữ prefix ổn định &mdash; đổi 1 ký tự là mất cache</li>
+<li>Nhắm cache hit rate &gt; 90%, theo dõi cache_read tokens</li>
+</ul>
+</div>
+<div class="card">
+<h3>2. Batch vs Streaming</h3>
+<ul style="padding-left:20px;font-size:0.9rem">
+<li>Task không real-time &rarr; Batch API (-50%)</li>
+<li>Chat UX &rarr; Streaming (không tiết kiệm tiền)</li>
+<li>Đặt batch job chạy đêm, nhận JSONL sáng hôm sau</li>
+</ul>
+</div>
+<div class="card">
+<h3>3. Model Selection</h3>
+<ul style="padding-left:20px;font-size:0.9rem">
+<li>Route: task đơn giản &rarr; model nhỏ (tiết kiệm tới ~66%)</li>
+<li>Chỉ dùng model lớn khi quality thực sự cần</li>
+<li>A/B test chất lượng trước khi hạ cấp model</li>
+</ul>
+</div>
+<div class="card">
+<h3>4. Token Optimization</h3>
+<ul style="padding-left:20px;font-size:0.9rem">
+<li>Cắt whitespace, khử trùng lặp, xóa ví dụ thừa</li>
+<li>Giới hạn output bằng max_tokens + yêu cầu ngắn gọn</li>
+<li>Ước tính chi phí TRƯỚC khi gọi (estimate_tokens)</li>
+</ul>
+</div>
+<div class="card">
+<h3>5. Rate Limiting</h3>
+<ul style="padding-left:20px;font-size:0.9rem">
+<li>Token Bucket cho burst có kiểm soát</li>
+<li>Exponential backoff + jitter khi gặp HTTP 429</li>
+<li>Không retry ngay lập tức &rarr; tránh bị khóa IP</li>
+</ul>
+</div>
+<div class="card">
+<h3>6. Cost Monitoring</h3>
+<ul style="padding-left:20px;font-size:0.9rem">
+<li>Log chi phí MỖI request (CostTracker)</li>
+<li>Alert ở 80% ngân sách, không đợi hết tiền</li>
+<li>Phát hiện outlier request (chi phí bất thường)</li>
+</ul>
+</div>
+</div>
+
+<div class="card">
+<h3>Bảng tổng hợp 6 kỹ thuật &mdash; tiết kiệm bao nhiêu?</h3>
+<table>
+<thead>
+<tr><th>Kỹ thuật</th><th class="num">Tiết kiệm</th><th>Điều kiện áp dụng</th></tr>
+</thead>
+<tbody>
+<tr><td>Prompt Caching</td><td class="num">~45%</td><td>Prefix ổn định, hit rate cao</td></tr>
+<tr><td>Batch API</td><td class="num">50%</td><td>Không real-time (&lt; 24h)</td></tr>
+<tr><td>Model Router</td><td class="num">~66%</td><td>Có mix task đơn giản/phức tạp</td></tr>
+<tr><td>Cắt output</td><td class="num">~73%*</td><td>Output có thể giới hạn</td></tr>
+<tr><td>Token Bucket</td><td class="num">Tránh phạt</td><td>Luôn luôn</td></tr>
+<tr><td>Alerting</td><td class="num">Tránh cháy ngân sách</td><td>Luôn luôn</td></tr>
+</tbody>
+</table>
+<p class="muted" style="font-size:0.85rem">* Trên phần output của workload. Kết hợp tổng thể: tới ~90% chi phí.</p>
+</div>
+
+</section>
+
+<section id="s10">
+<h2>10. Knowledge Map</h2>
+
+<div class="card">
+<h3>Bản đồ kiến thức bài 27.4</h3>
+<pre class="code"><code class="language-text">LLM Cost Optimization
+├── Chi phí cơ sở
+│   ├── cost = (n_in * p_in + n_out * p_out) / 1e6
+│   ├── Token estimate: 4 ký tự ~ 1 token
+│   └── Output đắt gấp 4 lần input
+│
+├── Giảm giá trực tiếp
+│   ├── Prompt Caching
+│   │   ├── Shared prefix ở ĐẦU prompt
+│   │   ├── Cache write x1.25 (1 lần) / cache read x0.10
+│   │   └── Tiết kiệm ~45% (hit rate 95%)
+│   └── Batch API (-50%)
+│       ├── Phù hợp task không real-time
+│       └── Pipeline: chia job -&gt; JSONL kết quả
+│
+├── Giảm tiêu thụ
+│   ├── Model Selection
+│   │   ├── Large/Small ratio ~16.7x
+│   │   └── Router 70/30 -&gt; tiết kiệm ~66%
+│   ├── Token Optimization
+│   │   ├── Cắt whitespace + dedup (~23% input)
+│   │   └── Giới hạn output (~73% output)
+│   └── Streaming (UX, không tiết kiệm tiền)
+│
+├── Bảo vệ quota
+│   ├── Token Bucket (burst có kiểm soát)
+│   ├── Sliding Window (N req / W giây)
+│   └── Exponential backoff + jitter (HTTP 429)
+│
+└── Giám sát chi phí
+    ├── CostTracker (log từng request)
+    ├── CostAlert (WARNING 80%, BUDGET_EXCEEDED 100%)
+    └── Outlier detection (request đột biến)</code></pre>
+</div>
+
+</section>
+
+<section id="s11">
+<h2>11. Mastery Checklist</h2>
+
+<ul class="tasklist">
+<li>&#9744; Tính được chi phí một request bằng công thức <code>(n_in * p_in + n_out * p_out) / 1e6</code></li>
+<li>&#9744; Giải thích được cache write x1.25 (một lần) vs cache read x0.10 (mỗi request) và cách đặt shared prefix ở đầu prompt</li>
+<li>&#9744; Mô phỏng được cache hit rate và tính % tiết kiệm (~45% với hit rate 95%)</li>
+<li>&#9744; Phân biệt được Batch (-50%, không real-time) vs Streaming (UX, chi phí bằng sync)</li>
+<li>&#9744; So sánh được size vs quality: model lớn đắt gấp ~16.7 lần, chọn "đủ tốt là đủ"</li>
+<li>&#9744; Implement được model router heuristic và đo % tiết kiệm (~66% với mix 70/30)</li>
+<li>&#9744; Cắt giảm được token thừa: dedup/whitespace cho input, max_tokens cho output</li>
+<li>&#9744; Code được Token Bucket và Sliding Window rate limiter</li>
+<li>&#9744; Áp dụng exponential backoff + jitter khi nhận HTTP 429</li>
+<li>&#9744; Xây được CostTracker log từng request và CostAlert với ngưỡng 80%/100% + outlier</li>
+</ul>
+
+<div class="tip">
+<p><strong>Bước tiếp theo:</strong> Bài 27.5 sẽ cover <strong>Advanced RAG Patterns</strong> &mdash; hierarchical indexing, hybrid search, và re-ranking strategies để cải thiện retrieval quality.</p>
+</div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

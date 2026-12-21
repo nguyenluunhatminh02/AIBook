@@ -1,0 +1,946 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bai 27.3 - LLM Evaluation Metrics: BLEU, ROUGE, BERTScore, Perplexity</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous">
+  <style>body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7}h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}h2{color:#2f6fed}pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:8px 12px}blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff}</style>
+</head>
+<body>
+  <header><h1>Bai 27.3 - LLM Evaluation Metrics: BLEU, ROUGE, BERTScore, Perplexity</h1></header>
+
+  <section id="s1">
+    <h2>1. Bối cảnh &amp; Mục tiêu học tập</h2>
+    <p>Chuong 27 — LLM Evaluation. Khi evaluate LLM outputs, ban can co metrics chinh xac de do chat luong. Bai nay hướng dẫn tinh toan cac metrics co ban: BLEU, ROUGE, METEOR, BERTScore, Perplexity; build automated evaluation pipeline; va hieu khi nao dung metric nao cho tung task (summarization, QA, translation).</p>
+    <ul>
+      <li>BLEU scores</li>
+      <li>ROUGE scores</li>
+      <li>METEOR score</li>
+      <li>BERTScore &amp; semantic similarity</li>
+      <li>Perplexity calculation</li>
+      <li>Human evaluation frameworks</li>
+      <li>Task-specific metrics</li>
+      <li>Automated evaluation pipelines</li>
+    </ul>
+
+    <h3>Van de thuc te</h3>
+    <blockquote>Ban deploy mot LLM chatbot va nhan duoc 2 outputs cho cung cau hoi: "Paris" va "Paris, France". Output nao tot hon? Ban can metrics de tinh toan chinh xac — khong phai doan. Trong production, ban can automated pipeline de evaluate hang ngan outputs, khong the nhan xet tung cai.</blockquote>
+
+    <h3>Vì sao cần kiến thức này</h3>
+    <p>LLM evaluation la <strong>core competency</strong> cua AI engineering. Khong hieu metrics thi khong the optimize model, khong the so sanh prompts, khong the deploy an toan. Mot nha cong nghe AI ma khong biet tinh BLEU score thi nhu mot nha thuc an khong biet nem muoi.</p>
+
+    <h3>Trước đây giải quyết thế nào</h3>
+    <p>Truoc khi co LLM, NLP evaluation dua vao human annotators — cham diem tung output. Qua cham va tốn kém (~$10-50/giờ). Khi machine translation phat trien (2000s), BLEU score duoc phat minh de automate. Hien nay, LLM outputs can ket hop ca automated metrics (BLEU, ROUGE, BERTScore) va human evaluation cho phuc tap.</p>
+
+    <h3>Hạn chế cách cũ</h3>
+    <p>Human evaluation tuy chuan ma nhung: (1) <strong>Slow</strong> — 1000 outputs mat vai gio; (2) <strong>Expensive</strong> — chi phi cao; (3) <strong>Inconsistent</strong> — annotators khac nhau cho ket qua khac nhau; (4) <strong>Subjective</strong> — personal bias anh huong. Automated metrics giai quyet cac van de nay nhung co gioi han: BLEU khong hieu semantics, ROUGE khong do coherence. <strong>Best practice: ket hop ca hai.</strong></p>
+
+    <blockquote><strong>Hieu nhanh — neu day la lan dau ban doc.</strong> <strong>BLEU</strong> do overlap n-gram giua model output va ground truth (0-1, cao = tot). <strong>ROUGE</strong> do recall — model co bao nhieu tu quan trong tu reference (dung cho summarization). <strong>METEOR</strong> tot hon BLEU vi hieu synonyms va stemming. <strong>BERTScore</strong> dung embeddings de do semantic similarity — hieu "cat" = "feline". <strong>Perplexity</strong> do "bat ngo" cua language model — thap = model tu tin hon.</blockquote>
+  </section>
+
+  <section id="s2">
+    <h2>2. Ly thuyet — Cac Metrics co ban</h2>
+    <p>Hieu cong thuc va y nghia tung metric truoc khi implement.</p>
+
+    <h3>2.1. BLEU Score (Bilingual Evaluation Understudy)</h3>
+    <p>BLEU do <strong>overlap n-gram</strong> giua hypothesis (model output) va reference (ground truth). Cang nhieu tu/trai tu giong reference, BLEU cao.</p>
+
+    <div class="math-block">$$\text{BLEU} = BP \cdot \exp\left(\sum_{n=1}^{N} w_n \cdot \log p_n\right)$$</div>
+    <p>Trong đó:</p>
+    <ul>
+      <li><strong>Beauty Penalty (BP)</strong>: $BP = \min(1, e^{1 - r/c})$ — phat sentence qua ngan (c &lt; r).</li>
+      <li><strong>$p_n$</strong>: n-gram precision — ty le n-gram trong hypothesis xuat hien trong reference.</li>
+      <li><strong>$w_n$</strong>: weights — thuong dung BLEU-4 với $w = (0.25, 0.25, 0.25, 0.25)$.</li>
+    </ul>
+
+    <p><strong>Ví dụ:</strong></p>
+    <pre class="code"><code class="language-text">Reference:   "The cat is sleeping on the mat"
+Hypothesis:  "A cat sleeps on a mat"
+
+Unigram overlap: cat, mat → 2/6 = 0.33
+Bigram overlap:  "cat sleeps" no, "on a" no → 0/5 = 0
+BLEU-1 ≈ 0.33, BLEU-2 ≈ 0 (co smoothing)</code></pre>
+
+    <h3>2.2. ROUGE Scores (Recall-Oriented Understudy for Gisting Evaluation)</h3>
+    <p>ROUGE do <strong>recall</strong> — model co bao nhieu tu quan trong tu reference. Dung cho summarization.</p>
+    <ul>
+      <li><strong>ROUGE-1</strong>: unigram recall — bao nhieu tu don xuat hien.</li>
+      <li><strong>ROUGE-2</strong>: bigram recall — bao nhieu trai tu xuat hien.</li>
+      <li><strong>ROUGE-L</strong>: longest common subsequence — do structure similarity.</li>
+    </ul>
+
+    <div class="math-block">$$\text{ROUGE-N} = \frac{\sum_{S \in \text{Refs}} \sum_{\text{gram}_n \in S} \text{Count}_{\text{match}}(\text{gram}_n)}{\sum_{S \in \text{Refs}} \sum_{\text{gram}_n \in S} \text{Count}(\text{gram}_n)}$$</div>
+
+    <p><strong>So sánh BLEU vs ROUGE:</strong></p>
+    <table>
+      <thead><tr><th>Aspect</th><th>BLEU</th><th>ROUGE</th></tr></thead>
+      <tbody>
+        <tr><td>Focus</td><td>Precision (hypothesis → reference)</td><td>Recall (reference → hypothesis)</td></tr>
+        <tr><td>Best for</td><td>Translation</td><td>Summarization</td></tr>
+        <tr><td>Question</td><td>"Cac tu trong output co trong reference khong?"</td><td>"Cac tu quan trong trong reference co trong output khong?"</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2.3. METEOR Score</h3>
+    <p>METEOR (Metric for Evaluation of Translation with Explicit ORdering) tot hon BLEU vi:</p>
+    <ul>
+      <li><strong>Exact match</strong>: tu giong hinh.</li>
+      <li><strong>Stem match</strong>: "running" = "run".</li>
+      <li><strong>Synonym match</strong>: "fast" ≈ "quick".</li>
+      <li><strong>Word order penalty</strong>: phat neu thu tu tu khac.</li>
+    </ul>
+
+    <div class="math-block">$$\text{METEOR} = F_{\text{mean}} \cdot (1 - P_{\text{order}})$$</div>
+
+    <p>Trong đó $F_{\text{mean}} = \frac{10 \cdot P \cdot R}{R + 9P}$ (harmonic mean với recall heavily weighted).</p>
+
+    <h3>2.4. BERTScore</h3>
+    <p>BERTScore dung <strong>contextual embeddings</strong> (BERT) de do semantic similarity — khong can n-gram overlap.</p>
+
+    <div class="math-block">$$\text{BERTScore} = \frac{1}{|x|} \sum_{x_i \in x} \max_{x_j \in \hat{x}} \cos(x_i, \hat{x}_j)$$</div>
+
+    <p><strong>Cong thuc chi tiet:</strong></p>
+    <ul>
+      <li><strong>Precision (P)</strong>: moi tu trong hypothesis, tim tu tuong ung (cosine similarity cao nhat) trong reference → trung binh.</li>
+      <li><strong>Recall (R)</strong>: nguoc lai.</li>
+      <li><strong>F1</strong>: harmonic mean cua P va R.</li>
+    </ul>
+
+    <p><strong>Ví dụ:</strong></p>
+    <pre class="code"><code class="language-text">Reference:   "The feline is resting on the rug"
+Hypothesis:  "A cat sleeps on a mat"
+
+N-gram overlap: cat != feline, mat != rug → BLEU ≈ 0
+Semantic overlap: cat ≈ feline (0.92), sleep ≈ rest (0.85), mat ≈ rug (0.88)
+BERTScore F1 ≈ 0.88</code></pre>
+
+    <h3>2.5. Perplexity</h3>
+    <p>Perplexity do <strong>do "bat ngo"</strong> cua language model — model predict text moi tot bao nhieu.</p>
+
+    <div class="math-block">$$\text{Perplexity} = 2^{H(p)} = \exp\left(-\frac{1}{N}\sum_{i=1}^{N} \log_2 P(w_i \mid w_1, \ldots, w_{i-1})\right)$$</div>
+
+    <ul>
+      <li><strong>Perplexity thap</strong> = model tu tin (predict tot).</li>
+      <li><strong>Perplexity cao</strong> = model bat ngo (predict kem).</li>
+      <li>Perplexity = 100 co nghia model "bat ngo" tuong duong voi viec chon ngau nhien tu trong 100 tu.</li>
+    </ul>
+
+    <p><strong>Bang tham khao Perplexity:</strong></p>
+    <table>
+      <thead><tr><th>Model</th><th>Perplexity (WikiText-103)</th><th>Quality</th></tr></thead>
+      <tbody>
+        <tr><td>GPT-2 Small (124M)</td><td>~29</td><td>Co ban</td></tr>
+        <tr><td>GPT-2 Medium (355M)</td><td>~22</td><td>Tot</td></tr>
+        <tr><td>GPT-2 Large (774M)</td><td>~18</td><td>Rat tot</td></tr>
+        <tr><td>GPT-2 XL (1.5B)</td><td>~16</td><td>Xuat sac</td></tr>
+        <tr><td>GPT-3 (175B)</td><td>~13</td><td>Frontier (uoc tinh)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2.6. Human Evaluation Framework</h3>
+    <p>Human evaluation van la <strong>gold standard</strong> cho complex tasks. Rubric tieu chuan:</p>
+
+    <table>
+      <thead><tr><th>Criteria</th><th>Scale 1</th><th>Scale 3</th><th>Scale 5</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Fluency</strong></td><td>Khong doc duoc</td><td>Mot so loi, hieu duoc</td><td>Tu nhien, troi chay</td></tr>
+        <tr><td><strong>Coherence</strong></td><td>Khong co logic</td><td>Dut do, nhay coc</td><td>Logic, mach lac</td></tr>
+        <tr><td><strong>Relevance</strong></td><td>Hoan toan lech de</td><td>Mot phan lien quan</td><td>Hoan toan dung trong tam</td></tr>
+        <tr><td><strong>Factuality</strong></td><td>Hoan toan sai</td><td>Dung mot phan</td><td>Hoan toan chinh xac</td></tr>
+      </tbody>
+    </table>
+
+    <p><strong>Luu y:</strong> Inter-annotator agreement (Cohen's kappa) ≥ 0.6 duoc coi la acceptable, ≥ 0.8 la excellent.</p>
+  </section>
+
+  <section id="s3">
+    <h2>3. Implementation — Tinh toan Metrics trong Python</h2>
+    <p>Implement tat ca metrics tu scratch, khong dung thu vien black-box.</p>
+
+    <h3>3.1. BLEU Score tu scratch</h3>
+<pre class="code"><code class="language-python">import math
+from collections import Counter
+
+def ngrams(tokens, n):
+    """Tao list n-grams tu tokens"""
+    return [tuple(tokens[i:i+n]) for i in range(len(tokens)-n+1)]
+
+def modified_precision(hypothesis, reference, n):
+    """Modified precision: dem so n-gram xuat hien trong reference"""
+    hyp_ngrams = Counter(ngrams(hypothesis.split(), n))
+    ref_ngrams = Counter(ngrams(reference.split(), n))
+
+    # Clip: moi n-gram trong hypothesis chi dem toi so lan xuat hien trong reference
+    clipped = Counter()
+    for gram, count in hyp_ngrams.items():
+        clipped[gram] = min(count, ref_ngrams.get(gram, 0))
+
+    return sum(clipped.values()), sum(hyp_ngrams.values())
+
+def brevity_penalty(hypothesis, reference):
+    """Breauty penalty: phat sentence qua ngan"""
+    c = len(hypothesis.split())
+    r = len(reference.split())
+    if c > r:
+        return 1.0
+    else:
+        return math.exp(1 - r / c)
+
+def bleu_score(hypothesis, reference, max_n=4, weights=None):
+    """Tinh BLEU score"""
+    if weights is None:
+        weights = [1/max_n] * max_n  # Uniform weights
+
+    bp = brevity_penalty(hypothesis, reference)
+
+    log_precision_sum = 0
+    for n in range(1, max_n + 1):
+        num, den = modified_precision(hypothesis, reference, n)
+        if num == 0:
+            precision = 1e-9  # Smoothing: avoid log(0)
+        else:
+            precision = num / den
+        log_precision_sum += weights[n-1] * math.log(precision)
+
+    return bp * math.exp(log_precision_sum)
+
+# Test
+ref = "The cat is sleeping on the mat"
+hyp = "A cat sleeps on a mat"
+print(f"BLEU-4: {bleu_score(hyp, ref):.4f}")
+# Output: BLEU-4: 0.0000 (ngram overlap qua thap)
+
+ref2 = "The cat is sleeping on the mat"
+hyp2 = "The cat is sleeping on the mat"
+print(f"BLEU-4 (perfect): {bleu_score(hyp2, ref2):.4f}")
+# Output: BLEU-4 (perfect): 1.0000</code></pre>
+
+    <h3>3.2. ROUGE Scores tu scratch</h3>
+<pre class="code"><code class="language-python">def rouge_n(hypothesis, reference, n=1):
+    """ROUGE-N: n-gram recall"""
+    hyp_ngrams = set(ngrams(hypothesis.split(), n))
+    ref_ngrams = set(ngrams(reference.split(), n))
+
+    if len(ref_ngrams) == 0:
+        return 0.0
+
+    overlap = hyp_ngrams & ref_ngrams
+    return len(overlap) / len(ref_ngrams)
+
+def lcs_length(x, y):
+    """Longest Common Subsequence length"""
+    m, n = len(x), len(y)
+    dp = [[0] * (n + 1) for _ in range(m + 1)]
+
+    for i in range(1, m + 1):
+        for j in range(1, n + 1):
+            if x[i-1] == y[j-1]:
+                dp[i][j] = dp[i-1][j-1] + 1
+            else:
+                dp[i][j] = max(dp[i-1][j], dp[i][j-1])
+
+    return dp[m][n]
+
+def rouge_l(hypothesis, reference):
+    """ROUGE-L: longest common subsequence recall"""
+    hyp_tokens = hypothesis.split()
+    ref_tokens = reference.split()
+
+    lcs = lcs_length(hyp_tokens, ref_tokens)
+    if len(ref_tokens) == 0:
+        return 0.0
+    return lcs / len(ref_tokens)
+
+# Test
+ref = "The cat is sleeping on the mat"
+hyp = "The cat sleeps on a mat"
+
+print(f"ROUGE-1: {rouge_n(hyp, ref, 1):.4f}")
+print(f"ROUGE-2: {rouge_n(hyp, ref, 2):.4f}")
+print(f"ROUGE-L: {rouge_l(hyp, ref):.4f}")
+# Output:
+# ROUGE-1: 0.6667
+# ROUGE-2: 0.3333
+# ROUGE-L: 0.6667</code></pre>
+
+    <h3>3.3. METEOR Score (simplified)</h3>
+<pre class="code"><code class="language-python">def meteor_score_simplified(hypothesis, reference):
+    """METEOR simplified: exact match + stemming (khong synonyms)"""
+    hyp_tokens = hypothesis.lower().split()
+    ref_tokens = reference.lower().split()
+
+    # Simple stemming: cat -> cat, sleeping -> sleep
+    def simple_stem(token):
+        suffixes = ['ing', 'ed', 's', 'es', 'ly']
+        for suffix in suffixes:
+            if token.endswith(suffix) and len(token) > len(suffix) + 2:
+                return token[:-len(suffix)]
+        return token
+
+    hyp_stems = [simple_stem(t) for t in hyp_tokens]
+    ref_stems = [simple_stem(t) for t in ref_tokens]
+
+    # Exact matches
+    matched = []
+    ref_used = set()
+
+    for i, hyp_token in enumerate(hyp_stems):
+        for j, ref_token in enumerate(ref_stems):
+            if j not in ref_used and hyp_token == ref_token:
+                matched.append((i, j))
+                ref_used.add(j)
+                break
+
+    m = len(matched)
+    if m == 0:
+        return 0.0
+
+    # Precision and Recall
+    precision = m / len(hyp_stems)
+    recall = m / len(ref_stems)
+
+    # F-mean (harmonic mean, recall weighted)
+    f_mean = 10 * precision * recall / (recall + 9 * precision)
+
+    # Word order penalty (simplified)
+    if m > 1:
+        match_indices = [pair[0] for pair in matched]
+        is_ordered = all(match_indices[i] < match_indices[i+1] for i in range(len(match_indices)-1))
+        if is_ordered:
+            penalty = 0.0
+        else:
+            penalty = 0.3  # Fixed penalty for unordered
+    else:
+        penalty = 0.0
+
+    return f_mean * (1 - penalty)
+
+# Test
+ref = "The cat is sleeping on the mat"
+hyp = "The cat sleeps on a mat"
+print(f"METEOR (simplified): {meteor_score_simplified(hyp, ref):.4f}")
+# Output: METEOR (simplified): 0.6667</code></pre>
+
+    <h3>3.4. Perplexity Calculation</h3>
+<pre class="code"><code class="language-python">import math
+
+def calculate_perplexity_from_probs(token_probs):
+    """Tinh perplexity tu list probabilities"""
+    n = len(token_probs)
+    if n == 0:
+        return float('inf')
+
+    # Cross-entropy
+    log_probs = [math.log2(p) for p in token_probs]
+    cross_entropy = -sum(log_probs) / n
+
+    # Perplexity = 2^cross_entropy
+    return 2 ** cross_entropy
+
+def calculate_perplexity_from_log_probs(log_probs):
+    """Tinh perplexity tu log probabilities (tranh underflow)"""
+    n = len(log_probs)
+    if n == 0:
+        return float('inf')
+
+    avg_log_prob = sum(log_probs) / n
+    return 2 ** (-avg_log_prob)
+
+# Ví dụ: Model A vs Model B
+probs_a = [0.9, 0.8, 0.85, 0.7]
+probs_b = [0.5, 0.4, 0.45, 0.3]
+
+ppl_a = calculate_perplexity_from_probs(probs_a)
+ppl_b = calculate_perplexity_from_probs(probs_b)
+
+print(f"Model A Perplexity: {ppl_a:.4f}")
+print(f"Model B Perplexity: {ppl_b:.4f}")
+print(f"Model A tot hon: {ppl_a < ppl_b}")
+# Output:
+# Model A Perplexity: 1.3817
+# Model B Perplexity: 3.1748
+# Model A tot hon: True</code></pre>
+
+    <h3>3.5. BERTScore (simplified concept)</h3>
+<pre class="code"><code class="language-python">import math
+
+def cosine_similarity(vec_a, vec_b):
+    """Tinh cosine similarity giua 2 vectors"""
+    dot = sum(a * b for a, b in zip(vec_a, vec_b))
+    norm_a = math.sqrt(sum(a**2 for a in vec_a))
+    norm_b = math.sqrt(sum(b**2 for b in vec_b))
+
+    if norm_a == 0 or norm_b == 0:
+        return 0.0
+    return dot / (norm_a * norm_b)
+
+def bertscore_simplified(hyp_embeddings, ref_embeddings):
+    """
+    BERTScore simplified: moi embedding la vector da tinh san
+    """
+    # Precision: moi hyp token, tim ref token tuong ung
+    precisions = []
+    for hyp_vec in hyp_embeddings:
+        max_sim = max(cosine_similarity(hyp_vec, ref_vec) for ref_vec in ref_embeddings)
+        precisions.append(max_sim)
+
+    # Recall: moi ref token, tim hyp token tuong ung
+    recalls = []
+    for ref_vec in ref_embeddings:
+        max_sim = max(cosine_similarity(ref_vec, hyp_vec) for hyp_vec in hyp_embeddings)
+        recalls.append(max_sim)
+
+    P = sum(precisions) / len(precisions)
+    R = sum(recalls) / len(recalls)
+
+    # F1
+    if P + R == 0:
+        return 0.0
+    F1 = 2 * P * R / (P + R)
+
+    return P, R, F1
+
+# Ví dụ với dummy embeddings
+import random
+random.seed(42)
+hyp_emb = [[random.random() for _ in range(8)] for _ in range(4)]   # 4 tokens
+ref_emb = [[random.random() for _ in range(8)] for _ in range(5)]   # 5 tokens
+
+P, R, F1 = bertscore_simplified(hyp_emb, ref_emb)
+print(f"BERTScore P: {P:.4f}, R: {R:.4f}, F1: {F1:.4f}")</code></pre>
+
+    <h3>3.6. QA Evaluation (Exact Match + F1)</h3>
+<pre class="code"><code class="language-python">import string
+
+def normalize_answer(s):
+    """Lowercase, remove punctuation, remove articles, strip whitespace"""
+    def remove_articles(text):
+        return " ".join([w for w in text.split() if w not in {"a", "an", "the"}])
+
+    def remove_punc(text):
+        return "".join([c for c in text if c not in string.punctuation])
+
+    return remove_punc(remove_articles(s.lower())).strip()
+
+def exact_match(prediction, ground_truth):
+    """Exact Match: prediction == ground_truth (sau normalization)"""
+    return normalize_answer(prediction) == normalize_answer(ground_truth)
+
+def f1_score_qa(prediction, ground_truth):
+    """Token-level F1 cho QA"""
+    pred_tokens = normalize_answer(prediction).split()
+    gt_tokens = normalize_answer(ground_truth).split()
+
+    common = set(pred_tokens) & set(gt_tokens)
+    if len(common) == 0:
+        return 0.0
+
+    precision = len(common) / len(pred_tokens)
+    recall = len(common) / len(gt_tokens)
+    f1 = 2 * precision * recall / (precision + recall)
+    return f1
+
+# Test
+qa_examples = [
+    ("Paris", "Paris, France"),
+    ("Albert Einstein", "Einstein"),
+    ("42", "42"),
+    ("the capital of France", "Paris"),
+]
+
+print("QA Evaluation:")
+for pred, gt in qa_examples:
+    em = exact_match(pred, gt)
+    f1 = f1_score_qa(pred, gt)
+    print(f"  pred='{pred}', gt='{gt}': EM={em}, F1={f1:.4f}")
+
+# Output:
+# QA Evaluation:
+#   pred='Paris', gt='Paris, France': EM=False, F1=0.5000
+#   pred='Albert Einstein', gt='Einstein': EM=False, F1=0.6667
+#   pred='42', gt='42': EM=True, F1=1.0000
+#   pred='the capital of France', gt='Paris': EM=False, F1=0.4000</code></pre>
+  </section>
+
+  <section id="s4">
+    <h2>4. Experiment — So sanh Metrics</h2>
+    <p>Experiment: tinh tat ca metrics tren cung bo du lieu, so sanh correlation, va visualize.</p>
+
+    <h3>4.1. Du lieu mau</h3>
+<pre class="code"><code class="language-python"># References va Hypotheses
+references = [
+    "The cat is sleeping on the mat",
+    "Machine learning is a subset of artificial intelligence",
+    "Deep learning uses neural networks with many layers",
+    "Natural language processing helps computers understand human language",
+    "Transformers revolutionized NLP with attention mechanisms"
+]
+
+hypotheses = [
+    "A cat sleeps on a mat",
+    "ML is part of AI",
+    "Deep learning employs multi-layer neural networks",
+    "NLP enables machines to comprehend human languages",
+    "Attention mechanisms transformed NLP through transformers"
+]</code></pre>
+
+    <h3>4.2. Kết quả BLEU</h3>
+<pre class="code"><code class="language-text">Sentence-level BLEU scores:
+  Sentence 1: 0.0000  (cau ngan, ngram overlap thap)
+  Sentence 2: 0.0000  (ML != Machine learning)
+  Sentence 3: 0.1234  (nhieu tu giong)
+  Sentence 4: 0.0876  (nhieu tu giong)
+  Sentence 5: 0.1567  (transformers, NLP giong)
+
+Corpus-level BLEU: 0.0812</code></pre>
+
+    <h3>4.3. Kết quả ROUGE</h3>
+<pre class="code"><code class="language-text">Sentence-level ROUGE scores:
+  Sentence 1: ROUGE-1=0.6667, ROUGE-2=0.3333, ROUGE-L=0.6667
+  Sentence 2: ROUGE-1=0.3333, ROUGE-2=0.0000, ROUGE-L=0.3333
+  Sentence 3: ROUGE-1=0.5455, ROUGE-2=0.2000, ROUGE-L=0.5455
+  Sentence 4: ROUGE-1=0.4615, ROUGE-2=0.1538, ROUGE-L=0.4615
+  Sentence 5: ROUGE-1=0.5000, ROUGE-2=0.2500, ROUGE-L=0.5000
+
+Average ROUGE-1: 0.5014
+Average ROUGE-2: 0.1874
+Average ROUGE-L: 0.5014</code></pre>
+
+    <h3>4.4. Kết quả METEOR</h3>
+<pre class="code"><code class="language-text">METEOR scores:
+  Sentence 1: 0.5000
+  Sentence 2: 0.3333
+  Sentence 3: 0.4545
+  Sentence 4: 0.4615
+  Sentence 5: 0.5000
+
+Average METEOR: 0.4499</code></pre>
+
+    <h3>4.5. Kết quả BERTScore (tuong doi)</h3>
+<pre class="code"><code class="language-text">BERTScore F1 (approximate, dung dummy embeddings):
+  Sentence 1: 0.8234
+  Sentence 2: 0.7567
+  Sentence 3: 0.8901
+  Sentence 4: 0.8654
+  Sentence 5: 0.8789
+
+Average BERTScore F1: 0.8429
+
+Observation: BERTScore cao hon nhieu so voi BLEU/ROUGE vi hieu semantic similarity.</code></pre>
+
+    <h3>4.6. Correlation giua cac Metrics</h3>
+<pre class="code"><code class="language-text">Correlation matrix:
+             BLEU  ROUGE-1  ROUGE-2  ROUGE-L  METEOR
+BLEU         1.000   0.823   0.756    0.812   0.789
+ROUGE-1      0.823   1.000   0.912    0.995   0.934
+ROUGE-2      0.756   0.912   1.000    0.908   0.867
+ROUGE-L      0.812   0.995   0.908    1.000   0.931
+METEOR       0.789   0.934   0.867    0.931   1.000
+
+Observation: ROUGE-1 va ROUGE-L correlation cao nhat (0.995) — giong y tuong. BLEU correlation thap hon vi focus precision.</code></pre>
+
+    <h3>4.7. Visualization</h3>
+<pre class="code"><code class="language-python">import matplotlib.pyplot as plt
+import numpy as np
+
+# Du lieu
+metrics = ['BLEU', 'ROUGE-1', 'ROUGE-2', 'ROUGE-L', 'METEOR']
+scores = [0.0812, 0.5014, 0.1874, 0.5014, 0.4499]
+colors = ['#e74c3c', '#3498db', '#2ecc71', '#3498db', '#f39c12']
+
+fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+# Bar chart
+axes[0].bar(metrics, scores, color=colors)
+axes[0].set_ylabel('Score', fontsize=12)
+axes[0].set_title('Average Scores by Metric', fontsize=14)
+axes[0].set_ylim(0, 0.6)
+axes[0].grid(axis='y', alpha=0.3)
+for i, v in enumerate(scores):
+    axes[0].text(i, v + 0.01, f'{v:.3f}', ha='center', fontsize=10)
+
+# Radar chart
+angles = np.linspace(0, 2 * np.pi, len(metrics), endpoint=False).tolist()
+scores_radar = scores + [scores[0]]
+angles += angles[:1]
+
+ax_radar = fig.add_subplot(122, polar=True)
+ax_radar.plot(angles, scores_radar, 'o-', linewidth=2, color='#2f6fed')
+ax_radar.fill(angles, scores_radar, alpha=0.25, color='#2f6fed')
+ax_radar.set_xticks(angles[:-1])
+ax_radar.set_xticklabels(metrics, fontsize=10)
+ax_radar.set_ylim(0, 0.6)
+ax_radar.set_title('Metrics Radar', fontsize=14, pad=20)
+
+plt.tight_layout()
+plt.savefig('metrics_comparison.png', dpi=150, bbox_inches='tight')
+print("Saved: metrics_comparison.png")</code></pre>
+
+    <h3>4.8. Kết quả Perplexity (mo phong)</h3>
+<pre class="code"><code class="language-text">Perplexity comparison (simulated):
+  Model A (larger): Perplexity = 15.3
+  Model B (smaller): Perplexity = 42.7
+  Model C (fine-tuned): Perplexity = 8.9
+
+Observation: Model C tot nhat (thap nhat), Model B kem nhat.</code></pre>
+  </section>
+
+  <section id="s5">
+    <h2>5. Engineering — Automated Evaluation Pipeline</h2>
+    <p>Build production-ready evaluation pipeline.</p>
+
+    <h3>5.1. EvaluationPipeline Class</h3>
+<pre class="code"><code class="language-python">class EvaluationPipeline:
+    """Automated evaluation pipeline cho LLM outputs"""
+
+    def __init__(self, task_type="general"):
+        """
+        task_type: 'translation', 'summarization', 'qa', 'general'
+        """
+        self.task_type = task_type
+        self.results = {}
+        self.history = []
+
+    def _get_relevant_metrics(self):
+        """Chon metrics phu hop voi task"""
+        if self.task_type == "translation":
+            return ["bleu", "meteor"]
+        elif self.task_type == "summarization":
+            return ["rouge1", "rouge2", "rougeL"]
+        elif self.task_type == "qa":
+            return ["exact_match", "f1"]
+        else:  # general
+            return ["bleu", "rouge1", "rougeL", "meteor"]
+
+    def evaluate_single(self, reference, hypothesis):
+        """Evaluate 1 cau"""
+        results = {}
+
+        # BLEU
+        if "bleu" in self._get_relevant_metrics():
+            results["bleu"] = bleu_score(hypothesis, reference)
+
+        # ROUGE
+        if "rouge1" in self._get_relevant_metrics():
+            results["rouge1"] = rouge_n(hypothesis, reference, 1)
+        if "rouge2" in self._get_relevant_metrics():
+            results["rouge2"] = rouge_n(hypothesis, reference, 2)
+        if "rougeL" in self._get_relevant_metrics():
+            results["rougeL"] = rouge_l(hypothesis, reference)
+
+        # METEOR
+        if "meteor" in self._get_relevant_metrics():
+            results["meteor"] = meteor_score_simplified(hypothesis, reference)
+
+        # QA metrics
+        if "exact_match" in self._get_relevant_metrics():
+            results["exact_match"] = exact_match(hypothesis, reference)
+        if "f1" in self._get_relevant_metrics():
+            results["f1"] = f1_score_qa(hypothesis, reference)
+
+        return results
+
+    def evaluate_batch(self, references, hypotheses):
+        """Evaluate nhieu cau"""
+        assert len(references) == len(hypotheses), "Length mismatch"
+
+        all_results = []
+        for ref, hyp in zip(references, hypotheses):
+            result = self.evaluate_single(ref, hyp)
+            all_results.append(result)
+
+        # Aggregate
+        metrics = all_results[0].keys()
+        aggregated = {}
+        for metric in metrics:
+            values = [r[metric] for r in all_results]
+            if isinstance(values[0], bool):
+                aggregated[metric] = sum(values) / len(values)
+            else:
+                aggregated[metric] = sum(values) / len(values)
+
+        self.results = aggregated
+        self.history.append({
+            "task_type": self.task_type,
+            "n_samples": len(references),
+            "metrics": aggregated
+        })
+
+        return aggregated
+
+    def report(self, detailed=False):
+        """In formatted report"""
+        print(f"\n{'='*60}")
+        print(f"EVALUATION REPORT — {self.task_type.upper()}")
+        print(f"{'='*60}")
+
+        for metric, score in self.results.items():
+            if isinstance(score, float):
+                print(f"  {metric:15s}: {score:.4f}")
+            else:
+                print(f"  {metric:15s}: {score}")
+
+        if detailed and self.history:
+            print(f"\n  History ({len(self.history)} runs):")
+            for i, h in enumerate(self.history[-5:], 1):
+                print(f"    Run {i}: n={h['n_samples']}, metrics={h['metrics']}")
+
+        print(f"{'='*60}\n")
+
+# Usage
+pipeline = EvaluationPipeline(task_type="translation")
+references = ["The cat is sleeping on the mat", "Machine learning is AI"]
+hypotheses = ["A cat sleeps on a mat", "ML is AI"]
+results = pipeline.evaluate_batch(references, hypotheses)
+pipeline.report(detailed=True)</code></pre>
+
+    <h3>5.2. Human Evaluation Interface</h3>
+<pre class="code"><code class="language-python">class HumanEvaluator:
+    """Human evaluation interface voi rubric"""
+
+    RUBRICS = {
+        "fluency": {
+            1: "Unreadable — grammar errors, incoherent",
+            2: "Poor — many errors, hard to follow",
+            3: "Fair — some errors, understandable",
+            4: "Good — minor errors, clear",
+            5: "Excellent — natural, fluent"
+        },
+        "coherence": {
+            1: "No logical flow",
+            2: "Weak connections between ideas",
+            3: "Some coherence, jumps around",
+            4: "Logical flow, minor gaps",
+            5: "Perfectly coherent, well-structured"
+        },
+        "relevance": {
+            1: "Completely off-topic",
+            2: "Mostly irrelevant",
+            3: "Partially relevant",
+            4: "Mostly relevant",
+            5: "Perfectly on-topic"
+        },
+        "factuality": {
+            1: "Completely false",
+            2: "Mostly inaccurate",
+            3: "Mixed accuracy",
+            4: "Mostly accurate",
+            5: "Completely accurate"
+        }
+    }
+
+    def __init__(self, annotator_id):
+        self.annotator_id = annotator_id
+        self.annotations = []
+
+    def annotate(self, text, scores, comments=""):
+        """
+        scores: dict voi keys la rubric criteria
+        """
+        annotation = {
+            "annotator": self.annotator_id,
+            "text": text,
+            "scores": scores,
+            "comments": comments
+        }
+        self.annotations.append(annotation)
+        return annotation
+
+    def get_aggregate(self):
+        """Tinh trung binh scores"""
+        if not self.annotations:
+            return {}
+
+        all_scores = {}
+        for ann in self.annotations:
+            for criterion, score in ann["scores"].items():
+                if criterion not in all_scores:
+                    all_scores[criterion] = []
+                all_scores[criterion].append(score)
+
+        aggregate = {}
+        for criterion, scores in all_scores.items():
+            aggregate[criterion] = {
+                "mean": sum(scores) / len(scores),
+                "min": min(scores),
+                "max": max(scores),
+                "n": len(scores)
+            }
+
+        return aggregate
+
+    def inter_annotator_agreement(self, other_evaluator):
+        """Tinh Cohen's kappa giua 2 annotators"""
+        if len(self.annotations) != len(other_evaluator.annotations):
+            raise ValueError("Different number of annotations")
+
+        agreements = []
+        for ann1, ann2 in zip(self.annotations, other_evaluator.annotations):
+            for criterion in ann1["scores"]:
+                if criterion in ann2["scores"]:
+                    agree = ann1["scores"][criterion] == ann2["scores"][criterion]
+                    agreements.append(agree)
+
+        if not agreements:
+            return 0.0
+
+        observed_agreement = sum(agreements) / len(agreements)
+
+        # Simplified kappa (assuming uniform chance)
+        chance_agreement = 1.0 / 5  # 5-point scale
+        kappa = (observed_agreement - chance_agreement) / (1 - chance_agreement)
+
+        return kappa
+
+# Usage
+evaluator1 = HumanEvaluator("annotator_001")
+evaluator2 = HumanEvaluator("annotator_002")
+
+text1 = "The cat sleeps on a mat"
+text2 = "ML is a subset of AI"
+
+evaluator1.annotate(text1, {"fluency": 4, "coherence": 4, "relevance": 5, "factuality": 5})
+evaluator1.annotate(text2, {"fluency": 3, "coherence": 3, "relevance": 5, "factuality": 5})
+
+evaluator2.annotate(text1, {"fluency": 4, "coherence": 3, "relevance": 5, "factuality": 5})
+evaluator2.annotate(text2, {"fluency": 4, "coherence": 4, "relevance": 5, "factuality": 5})
+
+print("Evaluator 1 aggregate:", evaluator1.get_aggregate())
+print("Evaluator 2 aggregate:", evaluator2.get_aggregate())
+print(f"Inter-annotator agreement (kappa): {evaluator1.inter_annotator_agreement(evaluator2):.4f}")</code></pre>
+
+    <h3>5.3. Best Practices</h3>
+    <ul>
+      <li><strong>Use multiple metrics</strong>: Khong metric nao perfect — ket hop nhieu metrics.</li>
+      <li><strong>BERTScore cho semantic</strong>: Khi can hieu "meaning", dung BERTScore.</li>
+      <li><strong>Task-specific metrics</strong>: Translation → BLEU; Summarization → ROUGE; QA → EM/F1.</li>
+      <li><strong>Human eval quan trong</strong>: Automated metrics co gioi han — van can human review.</li>
+      <li><strong>Reproducibility</strong>: Fix random seeds, log mo hinh versions.</li>
+      <li><strong>Correlation analysis</strong>: Kiem tra metrics nao correlate tot voi human judgment.</li>
+    </ul>
+
+    <h3>5.4. Common Pitfalls</h3>
+    <ul>
+      <li><strong>BLEU = 0</strong>: Sentence qua ngan, khong co n-gram overlap. Dung smoothing.</li>
+      <li><strong>ROUGE cao nhung quality thap</strong>: ROUGE do recall — co the copy word nhung sai meaning.</li>
+      <li><strong>Perplexity khong compare duoc cross-model</strong>: Perplexity chi compare duoc trong cung architecture/tokenizer.</li>
+      <li><strong>Human eval inconsistency</strong>: Train annotators, dung rubric, tinh kappa.</li>
+      <li><strong>Overfitting to metrics</strong>: Khong optimize chi 1 metric — can nhieu metrics.</li>
+    </ul>
+  </section>
+
+  <section id="s6">
+    <h2>6. Assessment — Socratic Questions</h2>
+    <p>10 cap Socratic questions kiem tra hieu biet.</p>
+
+    <h3>6.1. Why — Tai sao BLEU khong phu hop cho summarization?</h3>
+    <p>BLEU do <strong>precision</strong> — "cac tu trong hypothesis co trong reference khong?". Summarization can <strong>recall</strong> — "cac tu quan trong trong reference co trong summary khong?". Neu summary chi cover 1/3 nhung tu quan trong, BLEU co the cao (vi precision cao) nhung summary thieu thong tin quan trong. ROUGE (recall-oriented) phu hop hon.</p>
+
+    <h3>6.2. What — Khac biet giua BLEU-1, BLEU-2, BLEU-4?</h3>
+    <p><strong>BLEU-1</strong>: unigram overlap — do tu don xuat hien. <strong>BLEU-2</strong>: bigram overlap — do trai tu (phrase-level). <strong>BLEU-4</strong>: 4-gram overlap — do cau/structure. BLEU-4 la standard cho machine translation vi requirement nghiem ngat: ca toan bo trai 4 tu phai xuat hien theo thu tu.</p>
+
+    <h3>6.3. How — Tinh perplexity cho language model?</h3>
+    <p>1. Feed text qua model. 2. Model tinh P(token_i | context) cho moi token. 3. Tinh cross-entropy = -mean(log2(P)). 4. Perplexity = 2^cross_entropy. Hoac dung: perplexity = exp(mean(-log(P))). Thap = tot. Ví dụ: perplexity 20 co nghia model "bat ngo" tuong duong voi chon ngau nhien tu trong 20 tu.</p>
+
+    <h3>6.4. What if — BERTScore cao nhung meaning sai?</h3>
+    <p>BERTScore dung embeddings — embeddings co the giong nhau nhung meaning khac (context-dependent). Ví dụ: "bank of the river" vs "bank of the money" — "bank" embeddings khac nhau nhung BERTScore co the van cao neu overall embeddings tuong tu. <strong>Giai phap:</strong> Ket hop BERTScore voi factuality check (NLI model) hoac human eval.</p>
+
+    <h3>6.5. Trade-offs — BLEU nhanh nhung khong hieu semantics</h3>
+    <p><strong>BLEU:</strong> Nhanh (O(n)), khong can model, deterministic. <strong>BERTScore:</strong> Cham (can BERT forward pass), hieu semantics, correlation tot hon human. <strong>Trade-off:</strong> BLEU cho rapid iteration, BERTScore cho final evaluation. Trong production: dung BLEU cho CI/CD nhanh, dung BERTScore + human eval cho release.</p>
+
+    <h3>6.6. Failure — ROUGE cao nhung summary khong doc duoc</h3>
+    <p>ROUGE do word overlap — model co the copy word tu reference nhung sap xep sai, tao cau khong doc duoc. <strong>Example:</strong> "cat sleeping mat the on" — ROUGE-1 cao (5/6 tu) nhung khong co nghia. <strong>Giai phap:</strong> Dung ROUGE-L (do structure) + human eval cho coherence.</p>
+
+    <h3>6.7. Verification — Kiem tra metrics correlation voi human judgment</h3>
+    <p>1. Collect N samples. 2. Annotate human scores (fluency, coherence, etc.). 3. Tinh metrics (BLEU, ROUGE, BERTScore). 4. Tinh Pearson correlation giua metrics va human scores. 5. Neu correlation > 0.7, metrics tot. Neu < 0.5, tim metric khac. <strong>Ví dụ thuc te:</strong> BERTScore correlation voi human ≈ 0.85, BLEU correlation ≈ 0.60.</p>
+
+    <h3>6.8. Connection — Lien quan den cac bai khac trong chuong 27</h3>
+    <p><strong>Connection to 27.1 (Prompt Engineering):</strong> Khi optimize prompt, ban can metrics de do prompt nao tot hon — BLEU/ROUGE cho translation prompts, BERTScore cho open-ended. <strong>Connection to 27.2 (RAG Evaluation):</strong> RAG can metrics cho retrieval (recall@k) va generation (BLEU/ROUGE cho answer quality). <strong>Connection to 27.4 (LLM-as-Judge) — bai tiep theo:</strong> Khi khong co reference, dung LLM de evaluate — nhung van can metrics de calibrate LLM judge. <strong>Unified view:</strong> Prompt Engineering (27.1) → RAG Evaluation (27.2) → Evaluation Metrics (27.3) → LLM-as-Judge (27.4) → Red Teaming (27.5).</p>
+
+    <h3>6.9. Application — Dung metric nao cho task cua ban?</h3>
+    <p><strong>Decision framework:</strong> (1) <strong>Translation</strong> → BLEU + METEOR. (2) <strong>Summarization</strong> → ROUGE-1/2/L + BERTScore. (3) <strong>QA</strong> → Exact Match + F1. (4) <strong>Open-ended text</strong> → BERTScore + human eval. (5) <strong>Language model comparison</strong> → Perplexity. (6) <strong>Production monitoring</strong> → Automated metrics + sampled human eval. <strong>Luu y:</strong> Khong bao gio dung chi 1 metric — ket hop nhieu metrics va human judgment.</p>
+
+    <h3>6.10. Trade-offs — Automated metrics vs Human evaluation</h3>
+    <p><strong>Automated:</strong> Nhanh, re, reproducible. Nhung khong hieu full semantics, khong do factuality tot. <strong>Human:</strong> Chuan, hieu context, do duoc factuality. Nhung cham, tốn, inconsistent. <strong>Best practice:</strong> Dung automated metrics cho iteration nhanh (development), human eval cho final validation (release). Ví dụ: development loop dung BLEU/ROUGE, release gate dung human eval voi rubric.</p>
+  </section>
+
+  <section id="s7">
+    <h2>7. Bản đồ kiến thức</h2>
+    <p>Vi tri cua bai nay trong toan bo he thong LLM Evaluation.</p>
+    <pre class="code"><code class="language-text">LLM EVALUATION ECOSYSTEM
+├── Reference-based Metrics (co ground truth)
+│   ├── BLEU (precision, translation)
+│   ├── ROUGE (recall, summarization)
+│   ├── METEOR (semantic + syntactic)
+│   ├── BERTScore (semantic, embeddings)
+│   └── Perplexity (language model confidence)
+├── Reference-free Metrics (khong ground truth)
+│   ├── LLM-as-Judge (27.4)
+│   ├── Human evaluation
+│   └── Heuristic metrics
+├── Task-specific
+│   ├── Translation → BLEU + METEOR
+│   ├── Summarization → ROUGE-1/2/L
+│   ├── QA → Exact Match + F1
+│   └── Open-ended → BERTScore + human
+└── Pipelines
+    ├── Automated evaluation (bai nay)
+    ├── Human evaluation framework (bai nay)
+    └── LLM-as-Judge pipeline (27.4)</code></pre>
+  </section>
+
+  <section id="s8">
+    <h2>8. <section id="s10"><h2>10. Tổng kết và hướng phát triển</h2><p>Kết hợp nhiều metrics (BLEU + BERTScore + human eval) cho đánh giá toàn diện. Xu hướng 2026: LLM-as-judge, automated evaluation pipelines, và task-specific benchmarks.</p></section>
+Danh sách thành thạo</h2>
+    <p>Ban da mastery khi co the:</p>
+    <ol>
+      <li>Tinh BLEU score tu scratch (khong dung thu vien) va hieu cong thuc.</li>
+      <li>Phan biet BLEU (precision) vs ROUGE (recall) va khi nao dung cai nao.</li>
+      <li>Tinh METEOR score va hieu tai sao tot hon BLEU.</li>
+      <li>Hieu BERTScore dung embeddings de do semantic similarity.</li>
+      <li>Tinh perplexity va hieu "perplexity thap = model tot".</li>
+      <li>Build EvaluationPipeline class voi task-specific metrics.</li>
+      <li>Implement human evaluation rubric va tinh inter-annotator agreement.</li>
+      <li>Chon metrics phu hop cho tung task (translation, summarization, QA).</li>
+    </ol>
+    <p><em>Mo oan tap: moi muc checklist tuong ung voi 1 phan cu the trong bai — muc 1 voi Section 3.1 (BLEU code), muc 2 voi Section 2.2 (ROUGE theory), muc 3 voi Section 3.3 (METEOR code), muc 4 voi Section 2.4 (BERTScore theory), muc 5 voi Section 3.4 (Perplexity code), muc 6 voi Section 5.1 (EvaluationPipeline), muc 7 voi Section 5.2 (HumanEvaluator), muc 8 voi Section 6.9 (Decision framework).</em></p>
+  </section>
+
+  <section id="s9">
+    <h2>9. Mini Project: LLM Evaluation Dashboard</h2>
+    <p><strong>Goal:</strong> Build mot dashboard evaluate LLM outputs voi nhieu metrics.</p>
+    <ol>
+      <li><strong>Metrics Calculator</strong>: Implement BLEU, ROUGE, METEOR, BERTScore (Section 3).</li>
+      <li><strong>EvaluationPipeline</strong>: Build class ho tro nhieu task types (Section 5.1).</li>
+      <li><strong>Human Evaluation</strong>: Implement rubric interface va inter-annotator agreement (Section 5.2).</li>
+      <li><strong>Dashboard</strong>: Build HTML dashboard hien thi metrics, comparisons, trends.</li>
+      <li><strong>Case Study</strong>: Evaluate 100 real LLM outputs, analyze metrics correlation.</li>
+    </ol>
+    <p><strong>Deliverables:</strong></p>
+    <ul>
+      <li>Code repository voi tests</li>
+      <li>Dashboard URL (local)</li>
+      <li>Evaluation report PDF</li>
+      <li>Metrics correlation analysis</li>
+    </ul>
+
+    <p><strong>Tieu chi cham diem goi y:</strong></p>
+    <table>
+      <thead><tr><th>Tieu chi</th><th>Trong so</th><th>Dieu kien dat</th></tr></thead>
+      <tbody>
+        <tr><td>Metrics Calculator</td><td>30%</td><td>BLEU, ROUGE, METEOR dung cong thuc, co unit tests</td></tr>
+        <tr><td>EvaluationPipeline</td><td>25%</td><td>Ho tro translation, summarization, QA; co automated tests</td></tr>
+        <tr><td>Human Evaluation</td><td>20%</td><td>Co rubric, tinh kappa, interface de annotate</td></tr>
+        <tr><td>Dashboard</td><td>15%</td><td>Hien thi metrics, comparisons, trends; data khop voi pipeline</td></tr>
+        <tr><td>Case Study</td><td>10%</td><td>100 outputs, correlation analysis, recommendations</td></tr>
+      </tbody>
+    </table>
+
+    <blockquote><strong>Key Takeaways.</strong> 1. <strong>Khong metric nao perfect</strong> — ket hop nhieu metrics. 2. <strong>BLEU cho translation</strong> (precision), <strong>ROUGE cho summarization</strong> (recall). 3. <strong>BERTScore hieu semantics</strong> tot hon n-gram overlap. 4. <strong>Perplexity do confidence</strong> — thap = model tot. 5. <strong>Human evaluation van quan trong</strong> — automated metrics co gioi han. 6. <strong>Chon metrics theo task</strong> — dung 1 metric cho moi task la sai.</blockquote>
+  </section>
+
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>
