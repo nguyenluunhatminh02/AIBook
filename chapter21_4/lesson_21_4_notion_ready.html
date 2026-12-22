@@ -113,7 +113,7 @@ CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]</code></pre>
 
 <h3>Multi-stage builds</h3>
 <pre class="code"><code class="language-dockerfile"># Stage 1: Build
-FROM python:3.11 as builder
+FROM python:3.11-slim as builder
 WORKDIR /build
 COPY requirements.txt .
 RUN pip install --user --no-cache-dir -r requirements.txt
@@ -126,7 +126,7 @@ COPY ./app .
 ENV PATH=/root/.local/bin:$PATH
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]</code></pre>
 
-<p>Stage 1 (<code>builder</code>) dùng <code>python:3.11</code> full (900MB) để cài dependencies. Stage 2 dùng <code>python:3.11-slim</code> (120MB) và chỉ copy installed packages từ stage 1. Final image chỉ chứa runtime dependencies, không có build tools (gcc, make).</p>
+<p>Stage 1 (<code>builder</code>) dùng <code>python:3.11-slim</code> (120MB) để cài dependencies. Stage 2 cũng dùng <code>python:3.11-slim</code> (120MB) và chỉ copy installed packages từ stage 1. Final image chỉ chứa runtime dependencies, không có build tools (gcc, make).</p>
 
 <h3>Layer caching strategy</h3>
 <p>Docker cache mỗi layer dựa trên instruction và input files. Nếu instruction và input không đổi, Docker reuse cached layer. Nếu bất kỳ thứ gì thay đổi, layer đó và tất cả layer sau đều phải rebuild.</p>
@@ -457,12 +457,12 @@ $$\text{Gain} = \frac{57.1\% - 33.3\%}{33.3\%} \times 100\% \approx 71.5\%$$
 </thead>
 <tbody>
 <tr><td>1</td><td><code>FROM python:3.11-slim</code></td><td>Không</td><td>✓ Cache hit</td></tr>
-<tr><td>2</td><td><code>WORKDIR /build</code></td><td>Không</td><td>✓ Cache hit</td></tr>
+<tr><td>2</td><td><code>WORKDIR /app</code></td><td>Không</td><td>✓ Cache hit</td></tr>
 <tr><td>3</td><td><code>COPY requirements.txt .</code></td><td>Không (requirements giữ nguyên)</td><td>✓ Cache hit</td></tr>
-<tr><td>4</td><td><code>RUN pip install --user ...</code></td><td>Không</td><td>✓ Cache hit — tiết kiệm vài phút</td></tr>
-<tr><td>5</td><td><code>FROM python:3.11-slim</code> (stage 2)</td><td>Không</td><td>✓ Cache hit</td></tr>
-<tr><td>6</td><td><code>COPY --from=builder /root/.local ...</code></td><td>Không</td><td>✓ Cache hit</td></tr>
-<tr><td>7</td><td><code>COPY ./app .</code></td><td><strong>Có</strong> (app.py đổi)</td><td>✗ Rebuild từ đây</td></tr>
+<tr><td>4</td><td><code>RUN pip install --no-cache-dir ...</code></td><td>Không</td><td>✓ Cache hit — tiết kiệm vài phút</td></tr>
+<tr><td>5</td><td><code>COPY . .</code></td><td><strong>Có</strong> (app.py đổi)</td><td>✗ Rebuild từ đây</td></tr>
+<tr><td>6</td><td><code>EXPOSE 8000</code></td><td>Bị ảnh hưởng</td><td>✗ Rebuild</td></tr>
+<tr><td>7</td><td><code>CMD ["uvicorn", ...]</code></td><td>Bị ảnh hưởng</td><td>✗ Rebuild</td></tr>
 </tbody>
 </table>
 <p><strong>Kết quả: 4/7 layers cached = 57.1%</strong> — việc tốn nhất (<code>pip install</code>) không phải chạy lại.</p>
@@ -474,49 +474,11 @@ $$\text{Gain} = \frac{57.1\% - 33.3\%}{33.3\%} \times 100\% \approx 71.5\%$$
 </thead>
 <tbody>
 <tr><td>1</td><td><code>FROM python:3.11-slim</code></td><td>Không</td><td>✓ Cache hit</td></tr>
-<tr><td>2</td><td><code>WORKDIR /build</code></td><td>Không</td><td>✓ Cache hit</td></tr>
+<tr><td>2</td><td><code>WORKDIR /app</code></td><td>Không</td><td>✓ Cache hit</td></tr>
 <tr><td>3</td><td><code>COPY . .</code></td><td><strong>Có</strong> (app.py đổi)</td><td>✗ Rebuild — invalidate mọi thứ sau</td></tr>
-<tr><td>4</td><td><code>RUN pip install --user ...</code></td><td>Bị ảnh hưởng</td><td>✗ Phải cài lại dependencies</td></tr>
-<tr><td>5</td><td><code>FROM python:3.11-slim</code> (stage 2)</td><td>Không</td><td>✓ Cache hit</td></tr>
-<tr><td>6</td><td><code>COPY --from=builder /root/.local ...</code></td><td>Bị ảnh hưởng</td><td>✗ Phải copy lại</td></tr>
-</tbody>
-</table>
-<p><strong>Kết quả: 2/6 layers cached = 33.3%</strong> — mỗi lần sửa code đều phải cài lại toàn bộ dependencies.</p>
-
-<p><strong>Khi <code>requirements.txt</code> thay đổi</strong> (hiếm — nâng cấp numpy, sklearn): cả hai ordering đều mất gần như toàn bộ cache: chỉ 2/11 layers cached = 18.2%. Đây là trade-off chấp nhận được vì requirements ít thay đổi.</p>
-
-<h3>Kịch bản rebuild chi tiết</h3>
-<p>Giả sử bạn sửa 1 dòng code trong <code>app.py</code> (thay đổi thường xuyên nhất). Docker so sánh từng layer:</p>
-
-<p><strong>Good ordering</strong> — <code>COPY requirements.txt</code> → <code>RUN pip install</code> → <code>COPY . .</code>:</p>
-<table>
-<thead>
-<tr><th>#</th><th>Instruction</th><th>Input thay đổi?</th><th>Kết quả</th></tr>
-</thead>
-<tbody>
-<tr><td>1</td><td><code>FROM python:3.11-slim</code></td><td>Không</td><td>✓ Cache hit</td></tr>
-<tr><td>2</td><td><code>WORKDIR /build</code></td><td>Không</td><td>✓ Cache hit</td></tr>
-<tr><td>3</td><td><code>COPY requirements.txt .</code></td><td>Không (requirements giữ nguyên)</td><td>✓ Cache hit</td></tr>
-<tr><td>4</td><td><code>RUN pip install --user ...</code></td><td>Không</td><td>✓ Cache hit — tiết kiệm vài phút</td></tr>
-<tr><td>5</td><td><code>FROM python:3.11-slim</code> (stage 2)</td><td>Không</td><td>✓ Cache hit</td></tr>
-<tr><td>6</td><td><code>COPY --from=builder /root/.local ...</code></td><td>Không</td><td>✓ Cache hit</td></tr>
-<tr><td>7</td><td><code>COPY ./app .</code></td><td><strong>Có</strong> (app.py đổi)</td><td>✗ Rebuild từ đây</td></tr>
-</tbody>
-</table>
-<p><strong>Kết quả: 4/7 layers cached = 57.1%</strong> — việc tốn nhất (<code>pip install</code>) không phải chạy lại.</p>
-
-<p><strong>Bad ordering</strong> — <code>COPY . .</code> → <code>RUN pip install</code>:</p>
-<table>
-<thead>
-<tr><th>#</th><th>Instruction</th><th>Input thay đổi?</th><th>Kết quả</th></tr>
-</thead>
-<tbody>
-<tr><td>1</td><td><code>FROM python:3.11-slim</code></td><td>Không</td><td>✓ Cache hit</td></tr>
-<tr><td>2</td><td><code>WORKDIR /build</code></td><td>Không</td><td>✓ Cache hit</td></tr>
-<tr><td>3</td><td><code>COPY . .</code></td><td><strong>Có</strong> (app.py đổi)</td><td>✗ Rebuild — invalidate mọi thứ sau</td></tr>
-<tr><td>4</td><td><code>RUN pip install --user ...</code></td><td>Bị ảnh hưởng</td><td>✗ Phải cài lại dependencies</td></tr>
-<tr><td>5</td><td><code>FROM python:3.11-slim</code> (stage 2)</td><td>Không</td><td>✓ Cache hit</td></tr>
-<tr><td>6</td><td><code>COPY --from=builder /root/.local ...</code></td><td>Bị ảnh hưởng</td><td>✗ Phải copy lại</td></tr>
+<tr><td>4</td><td><code>RUN pip install --no-cache-dir ...</code></td><td>Bị ảnh hưởng</td><td>✗ Phải cài lại dependencies</td></tr>
+<tr><td>5</td><td><code>EXPOSE 8000</code></td><td>Bị ảnh hưởng</td><td>✗ Rebuild</td></tr>
+<tr><td>6</td><td><code>CMD ["uvicorn", ...]</code></td><td>Bị ảnh hưởng</td><td>✗ Rebuild</td></tr>
 </tbody>
 </table>
 <p><strong>Kết quả: 2/6 layers cached = 33.3%</strong> — mỗi lần sửa code đều phải cài lại toàn bộ dependencies.</p>
