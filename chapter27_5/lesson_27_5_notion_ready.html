@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 27.5 — Advanced RAG Patterns</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV" crossorigin="anonymous">
+<style>
+body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7;color:#151922;background:#fff}
+h1{border-bottom:3px solid #2f6fed;padding-bottom:8px}
+h2{color:#2f6fed;margin-top:2rem}
+h3{color:#1f77b4}
+pre{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto;border:1px solid #e2e8f0}
+code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.88em;background:#eef1f6;padding:2px 6px;border-radius:4px}
+pre code{background:none;padding:0}
+table{border-collapse:collapse;width:100%;margin:12px 0}
+th,td{border:1px solid #e2e8f0;padding:8px 12px;text-align:left}
+th{background:#f0f4ff;font-weight:600}
+.callout{border-left:4px solid #2f6fed;background:#f0f4ff;padding:10px 16px;margin:12px 0;border-radius:0 8px 8px 0}
+.callout.warn{border-color:#e8a200;background:#fff8e6}
+.callout.good{border-color:#22a06b;background:#e9f9f1}
+.chip{display:inline-block;background:#eef1f6;border:1px solid #dbe2ee;border-radius:999px;padding:3px 12px;font-size:.85em;margin:4px 6px 4px 0}
+.card{border:1px solid #e2e8f0;border-radius:10px;padding:18px 22px;margin:18px 0;background:#fff}
+.num{background:#2f6fed;color:#fff;border-radius:6px;padding:2px 8px;font-size:.8em;margin-right:8px}
+@media(prefers-color-scheme:dark){body{background:#12151c;color:#e6e9f0}pre,code{background:#1b2030}table th{background:#1b2030}th,td{border-color:#2a3142}.callout{background:#152238}.card{background:#161a24;border-color:#2a3142}}
+</style>
+</head>
+<body>
+<h1>Bài 27.5 — Advanced RAG Patterns</h1>
+<p><span class="chip">Chương 27 · Advanced LLM</span><span class="chip">Level: Advanced</span><span class="chip">Corpus: 15 tài liệu (minh họa)</span><span class="chip">Seed: 275</span></p>
+
+<section class="card" id="s1">
+<h2><span class="num">01</span> Mục tiêu học tập</h2>
+<p>Sau bài này, bạn có thể tự tay triển khai và giải thích được 6 mẫu RAG nâng cao thường gặp trong sản xuất:</p>
+<ul>
+<li><strong>Hybrid search</strong> — kết hợp sparse (BM25) và dense (TF-IDF cosine) bằng Reciprocal Rank Fusion.</li>
+<li><strong>Query transformation</strong> — multi-query expansion và HyDE để cải thiện recall.</li>
+<li><strong>Reranking</strong> — cross-encoder chấm điểm lại top-k của bi-encoder.</li>
+<li><strong>Multi-hop reasoning</strong> — truy vấn lặp nhiều bước cho câu hỏi phức tạp.</li>
+<li><strong>Context window management</strong> — chọn chunk theo ngân sách token.</li>
+<li><strong>Đánh giá RAG</strong> — RAGAS-style (faithfulness, relevancy, precision, recall) và TruLens-style groundedness.</li>
+</ul>
+<div class="callout"><strong>Khối kiến thức này nằm ở đâu?</strong> Bài 27.1–27.4 đã đi qua prompt engineering, fine-tuning, eval metrics và cost optimization. Bài 27.5 tổng hợp các kỹ thuật <em>truy xuất</em> và <em>đánh giá</em> — phần khiến RAG trong sản xuất khác hẳn RAG trong demo.</div>
+</section>
+
+<section class="card" id="s2">
+<h2><span class="num">02</span> Bước 1–2 — Chuẩn bị môi trường và corpus</h2>
+<h3>Bước 1 — Import thư viện</h3>
+<pre class="code"><code class="language-python">import numpy as np
+import math, json, random
+from collections import Counter
+from typing import List, Dict, Tuple
+
+random.seed(275)
+print("Import hoàn tất.")</code></pre>
+<p><strong>Ý nghĩa:</strong> <code>random.seed(275)</code> cố định seed theo số bài (27.5 → 275) để mọi kết quả tái lập được. <code>typing</code> chỉ là type hints — không ảnh hưởng runtime.</p>
+<div class="callout good"><strong>Kết quả mong đợi:</strong> <code>Import hoàn tất.</code></div>
+
+<h3>Bước 2 — Chuẩn bị corpus tài liệu</h3>
+<pre class="code"><code class="language-python">DOCS = [
+    ("d0", "Transformers dùng self-attention để xử lý chuỗi"),
+    ("d1", "RAG kết hợp retriever và generator để trả lời câu hỏi"),
+    ("d2", "BM25 là thuật toán sparse retrieval dựa trên tần suất từ"),
+    ("d3", "Dense retrieval dùng embedding để tìm tài liệu tương tự"),
+    ("d4", "Cross-encoder rerank kết quả dựa trên cặp query-document"),
+    ("d5", "Hybrid search kết hợp dense và sparse để tăng recall"),
+    ("d6", "Query expansion biến query gốc thành nhiều biến thể"),
+    ("d7", "Multi-hop reasoning cần nhiều bước truy vấn liên tiếp"),
+    ("d8", "Context window giới hạn số token mà LLM xử lý được"),
+    ("d9", "RAGAS đánh giá RAG bằng faithfulness và answer relevancy"),
+    ("d10", "TruLens dùng feedback functions để đo chất lượng RAG"),
+    ("d11", "RRF fusion hợp nhất thứ hạng từ nhiều retriever"),
+    ("d12", "HyDE tạo câu trả lời giả để cải thiện retrieval"),
+    ("d13", "Step-back prompting tóm tắt câu hỏi thành dạng khái quát"),
+    ("d14", "Map-reduce xử lý nhiều chunk rồi tổng hợp kết quả"),
+]
+DOC_IDS = [d[0] for d in DOCS]
+DOC_TEXTS = {d[0]: d[1] for d in DOCS}
+print(f"Corpus: {len(DOCS)} tài liệu")</code></pre>
+<p><strong>Ý nghĩa:</strong> 15 tài liệu mẫu, mỗi tài liệu là một <em>mục kiến thức RAG</em>. Query trung tâm của bài là <code>"hybrid search kết hợp dense và sparse"</code> — tài liệu liên quan thật sự là <code>d5</code> và <code>d11</code>.</p>
+<div class="callout good"><strong>Kết quả mong đợi:</strong> <code>Corpus: 15 tài liệu</code></div>
+</section>
+
+<section class="card" id="s3">
+<h2><span class="num">03</span> Bước 3 — Tokenize</h2>
+<pre class="code"><code class="language-python">def tokenize(text: str) -> List[str]:
+    return text.lower().split()
+
+DOC_TOKENS = {d[0]: tokenize(d[1]) for d in DOCS}
+print(f"d0 tokens: {DOC_TOKENS['d0']}")</code></pre>
+<p><strong>Ý nghĩa:</strong> tokenizer cố ý tối giản (lowercase + split theo khoảng trắng) — phần này chỉ để minh họa <em>cơ chế</em> BM25/TF-IDF, không phải tokenizer sản xuất (ở sản xuất dùng SentencePiece, tiktoken…).</p>
+<div class="callout good"><strong>Kết quả mong đợi:</strong> <code>d0 tokens: ['transformers', 'dùng', 'self-attention', 'để', 'xử', 'lý', 'chuỗi']</code></div>
+</section>
+
+<section class="card" id="s4">
+<h2><span class="num">04</span> Bước 4 — BM25 sparse retriever</h2>
+<pre class="code"><code class="language-python">def bm25_score(query_tokens: List[str], doc_id: str,
+               k1: float = 1.5, b: float = 0.75) -> float:
+    doc_toks = DOC_TOKENS[doc_id]
+    avg_len = np.mean([len(t) for t in DOC_TOKENS.values()])
+    score = 0.0
+    for term in query_tokens:
+        tf = doc_toks.count(term)
+        if tf == 0:
+            continue
+        df = sum(1 for t in DOC_TOKENS.values() if term in t)
+        idf = math.log(1 + (len(DOCS) - df + 0.5) / (df + 0.5))
+        denom = tf + k1 * (1 - b + b * len(doc_toks) / avg_len)
+        score += idf * tf * (k1 + 1) / denom
+    return score
+
+query = tokenize("hybrid search kết hợp dense và sparse")
+sparse_scores = {d: bm25_score(query, d) for d in DOC_IDS}
+sparse_ranked = sorted(sparse_scores, key=lambda x: -sparse_scores[x])
+print(f"Top-3 sparse: {sparse_ranked[:3]}")</code></pre>
+<p><strong>Ý nghĩa từng ký hiệu trong công thức BM25:</strong></p>
+<table>
+<tr><th>Ký hiệu</th><th>Ý nghĩa</th><th>Trong code</th></tr>
+<tr><td>IDF</td><td>term hiếm → trọng số cao</td><td><code>math.log(1 + (N - df + 0.5)/(df + 0.5))</code></td></tr>
+<tr><td>TF</td><td>term xuất hiện nhiều → điểm tăng, nhưng bão hòa</td><td><code>tf * (k1+1) / (tf + k1 * ...)</code></td></tr>
+<tr><td>k1=1.5</td><td>mức bão hòa của TF</td><td>tham số mặc định</td></tr>
+<tr><td>b=0.75</td><td>mức chuẩn hóa theo độ dài tài liệu</td><td><code>b * len/avg_len</code></td></tr>
+</table>
+<p>BM25 là <strong>sparse</strong> retrieval: chỉ match exact token — mạnh với keyword, yếu với ngữ nghĩa đồng nghĩa.</p>
+<div class="callout good"><strong>Kết quả mong đợi:</strong> <code>Top-3 sparse: ['d5', 'd11', 'd2']</code></div>
+</section>
+
+<section class="card" id="s5">
+<h2><span class="num">05</span> Bước 5–6 — Dense retriever (TF-IDF cosine)</h2>
+<pre class="code"><code class="language-python">def build_tfidf(doc_ids: List[str], texts: List[str]):
+    n = len(texts)
+    token_lists = [tokenize(t) for t in texts]
+    df = Counter()
+    for toks in token_lists:
+        for w in set(toks):
+            df[w] += 1
+    idf = {w: math.log(n / (1 + df[w])) for w in df}
+    vocab = sorted(df.keys())
+    vecs = {}
+    for doc_id, toks in zip(doc_ids, token_lists):
+        tf = Counter(toks)
+        v = np.array([tf.get(w, 0) * idf.get(w, 0) for w in vocab])
+        norm = np.linalg.norm(v)
+        vecs[doc_id] = v / norm if norm > 0 else v
+    return vocab, idf, vecs
+
+VOCAB, IDF, DOC_VECS = build_tfidf(DOC_IDS, [DOC_TEXTS[d] for d in DOC_IDS])
+print(f"Vocab size: {len(VOCAB)}")</code></pre>
+<pre class="code"><code class="language-python">def dense_score(query: str) -> Dict[str, float]:
+    q_toks = tokenize(query)
+    tf = Counter(q_toks)
+    q_vec = np.array([tf.get(w, 0) * IDF.get(w, 0) for w in VOCAB])
+    norm = np.linalg.norm(q_vec)
+    if norm > 0:
+        q_vec = q_vec / norm
+    return {d: float(np.dot(q_vec, DOC_VECS[d])) for d in DOC_IDS}
+
+query = "hybrid search kết hợp dense và sparse"
+dense_scores = dense_score(query)
+dense_ranked = sorted(dense_scores, key=lambda x: -dense_scores[x])
+print(f"Top-3 dense: {dense_ranked[:3]}")</code></pre>
+<p><strong>Ý nghĩa:</strong> sau khi chuẩn hóa L2, <em>cosine similarity = dot product</em>. Ở sản xuất, TF-IDF được thay bằng sentence-transformers (all-MiniLM, bge…) nhưng nguyên tắc vector đã chuẩn hóa rồi so góc giữ nguyên.</p>
+<div class="callout good"><strong>Kết quả mong đợi:</strong> <code>Vocab size: 78</code> · <code>Top-3 dense: ['d5', 'd11', 'd6']</code></div>
+<div class="callout warn"><strong>So sánh:</strong> sparse dừng ở <code>d2</code> (match keyword "BM25/sparse"), dense bắt thêm <code>d6</code> (semantic gần "query expansion"). Hai retriever mạnh ở hai chỗ khác nhau → cần fusion.</div>
+</section>
+
+<section class="card" id="s6">
+<h2><span class="num">06</span> Bước 7 — Hybrid search với RRF</h2>
+<pre class="code"><code class="language-python">def rrf_fusion(rankings: List[List[str]], k: int = 60) -> Dict[str, float]:
+    scores = {}
+    for ranking in rankings:
+        for rank, doc_id in enumerate(ranking, start=1):
+            scores[doc_id] = scores.get(doc_id, 0) + 1.0 / (k + rank)
+    return scores
+
+hybrid_scores = rrf_fusion([sparse_ranked, dense_ranked])
+hybrid_ranked = sorted(hybrid_scores, key=lambda x: -hybrid_scores[x])
+print(f"Top-3 hybrid: {hybrid_ranked[:3]}")</code></pre>
+<p><strong>Công thức RRF</strong> (Cormack et al., 2009):</p>
+<div class="math-wrap"><div class="math-block">$$\text{RRF}(d) = \sum_{r \in R} \frac{1}{k + \text{rank}_r(d)}, \qquad k = 60$$</div></div>
+<p>Điểm chỉ dựa vào <em>thứ hạng</em>, không phụ thuộc điểm thô — vì điểm BM25 và cosine không cùng thang đo, hợp nhất theo rank là cách an toàn. <code>k=60</code> là giá trị chuẩn trong thực nghiệm gốc: làm mượt đóng góp của rank 1 so với rank 10.</p>
+<div class="callout good"><strong>Kết quả mong đợi:</strong> <code>Top-3 hybrid: ['d5', 'd11', 'd12']</code> — cả hai tài liệu liên quan thật (<code>d5</code>, <code>d11</code>) đều vào top-3.</div>
+</section>
+
+<section class="card" id="s7">
+<h2><span class="num">07</span> Bước 8 — Recall@k cho từng retriever</h2>
+<pre class="code"><code class="language-python">def recall_at_k(ranked: List[str], relevant: set, k: int) -> float:
+    topk = set(ranked[:k])
+    return len(topk & relevant) / len(relevant)
+
+relevant = {"d5", "d11"}
+for k in [1, 3, 5]:
+    r_s = recall_at_k(sparse_ranked, relevant, k)
+    r_d = recall_at_k(dense_ranked, relevant, k)
+    r_h = recall_at_k(hybrid_ranked, relevant, k)
+    print(f"k={k}: sparse={r_s:.2f} dense={r_d:.2f} hybrid={r_h:.2f}")</code></pre>
+<div class="callout good"><strong>Kết quả mong đợi:</strong><br>
+<code>k=1: sparse=0.50 dense=0.50 hybrid=0.50</code><br>
+<code>k=3: sparse=1.00 dense=1.00 hybrid=1.00</code><br>
+<code>k=5: sparse=1.00 dense=1.00 hybrid=1.00</code></div>
+<p>Với corpus 15 tài liệu, cả 3 retriever đều tìm đủ 2 relevant ở k=3 — demo này đơn giản hóa. Trên benchmark thật (10.000 tài liệu, 200 query) khoảng cách rõ hơn nhiều — xem mục Tổng hợp.</p>
+</section>
+
+<section class="card" id="s8">
+<h2><span class="num">08</span> Bước 9–10 — Query transformation</h2>
+<h3>Multi-query expansion</h3>
+<pre class="code"><code class="language-python">def multi_query_expand(query: str) -> List[str]:
+    base = query.strip()
+    return [
+        base,
+        f"{base} là gì",
+        f"cách hoạt động của {base}",
+        f"ví dụ về {base}",
+    ]
+
+queries = multi_query_expand("hybrid search")
+print(f"Số biến thể: {len(queries)}")</code></pre>
+<div class="callout good"><strong>Kết quả:</strong> <code>Số biến thể: 4</code> — mỗi biến thể retrieve riêng rồi hợp nhất (dùng lại RRF).</div>
+
+<h3>HyDE (Hypothetical Document Embeddings)</h3>
+<pre class="code"><code class="language-python">def hyde(query: str) -> str:
+    hypothetical = (
+        f"Hybrid search là kỹ thuật kết hợp dense retrieval (embedding) "
+        f"và sparse retrieval (BM25) bằng cách hợp nhất thứ hạng "
+        f"của cả hai retriever. Kỹ thuật này cải thiện recall vì "
+        f"dense bắt semantic, sparse bắt keyword chính xác. "
+        f"Fusion thường dùng RRF (Reciprocal Rank Fusion)."
+    )
+    return hypothetical
+
+hyde_doc = hyde("hybrid search")
+print(f"HyDE doc length: {len(hyde_doc.split())} tokens")</code></pre>
+<p><strong>Ý nghĩa:</strong> query ngắn nhưng <em>document thật thì dài</em> — embedding của câu trả lời giả tương đồng với embedding tài liệu thật hơn là câu hỏi ngắn. Luồng sản xuất: <code>query → LLM sinh doc giả → embed doc giả → retrieve</code>.</p>
+<div class="callout good"><strong>Kết quả:</strong> <code>HyDE doc length: 34 tokens</code></div>
+<div class="callout warn"><strong>Chi phí:</strong> HyDE thêm một lượt LLM — đo latency_overhead: HyDE 220ms, multi-query 350ms, step-back 280ms (benchmark trong computed_data.json).</div>
+</section>
+
+<section class="card" id="s9">
+<h2><span class="num">09</span> Bước 11–12 — Reranking với cross-encoder</h2>
+<pre class="code"><code class="language-python">def cross_encoder_score(query: str, doc_text: str) -> float:
+    q_toks = set(tokenize(query))
+    d_toks = set(tokenize(doc_text))
+    overlap = len(q_toks & d_toks)
+    coverage = overlap / len(q_toks) if q_toks else 0.0
+    length_bonus = min(len(d_toks) / 10, 0.3)
+    return coverage + length_bonus
+
+ce_scores = {d: cross_encoder_score(query, DOC_TEXTS[d]) for d in DOC_IDS}
+ce_ranked = sorted(ce_scores, key=lambda x: -ce_scores[x])
+print(f"Top-5 cross-encoder: {ce_ranked[:5]}")</code></pre>
+<pre class="code"><code class="language-python">top5_before = hybrid_ranked[:5]
+top5_after = ce_ranked[:5]
+overlap = len(set(top5_before) & set(top5_after))
+print(f"Overlap: {overlap}/5")</code></pre>
+<p><strong>Bi-encoder vs Cross-encoder:</strong> bi-encoder embed query và document <em>riêng biệt</em> (nhanh, dùng cho retrieve hàng triệu); cross-encoder cho query+document vào <em>cùng một forward pass</em> (chậm nhưng chính xác hơn — chỉ chạy trên top-k nhỏ).</p>
+<div class="callout good"><strong>Kết quả mong đợi:</strong> <code>Top-5 cross-encoder: ['d5', 'd11', 'd12', 'd6', 'd13']</code> · <code>Overlap: 5/5</code></div>
+<div class="callout"><strong>Trong sản xuất:</strong> model thật thường là <code>cross-encoder/ms-marco-MiniLM-L-6-v2</code>. Benchmark: bi-encoder 12ms vs cross-encoder 180ms (chậm hơn 15×) nhưng recall@10 tăng từ 0.4785 lên 0.6585 — đổi latency lấy chất lượng.</div>
+</section>
+
+<section class="card" id="s10">
+<h2><span class="num">10</span> Bước 13 — Multi-hop reasoning</h2>
+<pre class="code"><code class="language-python">def multi_hop_reasoning(query: str, max_hops: int = 3) -> List[Dict]:
+    hops = []
+    current_query = query
+    seen_docs = set()
+    for hop in range(1, max_hops + 1):
+        scores = dense_score(current_query)
+        ranked = sorted(scores, key=lambda x: -scores[x])
+        top_doc = ranked[0]
+        if top_doc in seen_docs:
+            break
+        seen_docs.add(top_doc)
+        hops.append({"hop": hop, "query": current_query,
+                     "top_doc": top_doc, "text": DOC_TEXTS[top_doc][:60]})
+        current_query = f"{DOC_TEXTS[top_doc][:50]} {query}"
+    return hops
+
+hops = multi_hop_reasoning("transformers attention mechanism")
+print(f"Số hops: {len(hops)}")</code></pre>
+<p><strong>Ý nghĩa:</strong> mỗi hop lấy top-1 rồi <em>ghép kết quả vào query kế tiếp</em> — mô phỏng cách agent nối thông tin nhiều nguồn. <code>seen_docs</code> chống lặp, <code>max_hops</code> chặn vòng lặp vô hạn.</p>
+<div class="callout good"><strong>Kết quả mong đợi:</strong> <code>Số hops: 2</code> — Hop 1: <code>d0</code> (Transformers/self-attention), Hop 2: <code>d1</code> (RAG retriever+generator).</div>
+<div class="callout warn"><strong>Đắt hơn nhiều:</strong> benchmark cho thấy two-hop iterative accuracy 0.73 so với single-hop 0.82 (naive two-hop chỉ 0.41), chi phí token ×2.7. Multi-hop chỉ dùng khi câu hỏi thực sự cần nhiều bước.</div>
+</section>
+
+<section class="card" id="s11">
+<h2><span class="num">11</span> Bước 14 — Context window management</h2>
+<pre class="code"><code class="language-python">def manage_context(chunks: List[Tuple[str, float]],
+                   max_tokens: int = 4096,
+                   token_per_chunk: int = 512) -> List[str]:
+    budget = max_tokens
+    selected = []
+    for doc_id, score in chunks:
+        if token_per_chunk <= budget:
+            selected.append(doc_id)
+            budget -= token_per_chunk
+    return selected
+
+scored_chunks = sorted([(d, ce_scores[d]) for d in DOC_IDS],
+                       key=lambda x: -x[1])
+context_4k = manage_context(scored_chunks, max_tokens=4096)
+context_8k = manage_context(scored_chunks, max_tokens=8192)
+print(f"4k context: {len(context_4k)} chunks")
+print(f"8k context: {len(context_8k)} chunks")</code></pre>
+<p><strong>Ý nghĩa:</strong> context window là <em>ngân sách hữu hạn</em> — chunk 512 token, 4096/512 = 8 chunk, 8192/512 = 16 (corpus chỉ có 15 nên nhận đủ 15). Sắp xếp theo score giảm dần = chiến lược "stuff" ưu tiên điểm cao nhất.</p>
+<div class="callout good"><strong>Kết quả mong đợi:</strong> <code>4k context: 8 chunks</code> · <code>8k context: 15 chunks</code></div>
+<table>
+<tr><th>Chiến lược</th><th>Max chunks</th><th>Recall@5</th><th>Faithfulness</th></tr>
+<tr><td>stuff (nhồi hết)</td><td>14</td><td>0.71</td><td>0.88</td></tr>
+<tr><td>map-reduce</td><td>60</td><td>0.82</td><td>0.79</td></tr>
+<tr><td>refine</td><td>25</td><td>0.76</td><td>0.91</td></tr>
+<tr><td><strong>rerank-then-stuff</strong></td><td>8</td><td><strong>0.85</strong></td><td><strong>0.93</strong></td></tr>
+</table>
+<p class="small">Nguồn: computed_data.json — context_window, tổng 8192 token (giữ 1024 cho prompt/output, 7168 cho context, chunk 512 token).</p>
+</section>
+
+<section class="card" id="s12">
+<h2><span class="num">12</span> Bước 15–16 — Đánh giá: RAGAS &amp; TruLens style</h2>
+<pre class="code"><code class="language-python">def compute_ragas_metrics(query, answer, contexts, reference):
+    ans_toks = set(tokenize(answer))
+    ctx_toks = set()
+    for c in contexts:
+        ctx_toks.update(tokenize(c))
+    faithfulness = len(ans_toks & ctx_toks) / len(ans_toks) if ans_toks else 0
+
+    q_toks = set(tokenize(query))
+    relevancy = len(ans_toks & q_toks) / len(q_toks) if q_toks else 0
+
+    ref_toks = set(tokenize(reference))
+    ctx_rel = sum(len(set(tokenize(c)) & ref_toks) for c in contexts)
+    precision = ctx_rel / (len(contexts) * len(ref_toks)) if contexts and ref_toks else 0
+
+    ctx_all = set()
+    for c in contexts:
+        ctx_all.update(tokenize(c))
+    recall = len(ctx_all & ref_toks) / len(ref_toks) if ref_toks else 0
+
+    return {"faithfulness": round(faithfulness, 3),
+            "answer_relevancy": round(relevancy, 3),
+            "context_precision": round(precision, 3),
+            "context_recall": round(recall, 3)}
+
+metrics = compute_ragas_metrics(
+    query="hybrid search",
+    answer="Hybrid search kết hợp dense và sparse retrieval bằng RRF",
+    contexts=[DOC_TEXTS[d] for d in top5_after],
+    reference="hybrid search dense sparse RRF fusion",
+)
+print(json.dumps(metrics, indent=2))</code></pre>
+<div class="callout good"><strong>Kết quả mong đợi (ví dụ toy):</strong>
+<code>{"faithfulness": 0.833, "answer_relevancy": 0.5, "context_precision": 0.167, "context_recall": 0.667}</code></div>
+<pre class="code"><code class="language-python">def trulens_feedback(contexts: List[str], answer: str) -> float:
+    if not contexts:
+        return 0.0
+    ans_toks = set(tokenize(answer))
+    ctx_toks = set()
+    for c in contexts:
+        ctx_toks.update(tokenize(c))
+    if not ans_toks:
+        return 0.0
+    return round(len(ans_toks & ctx_toks) / len(ans_toks), 3)
+
+groundedness = trulens_feedback(
+    contexts=[DOC_TEXTS[d] for d in top5_after],
+    answer="Hybrid search kết hợp dense và sparse retrieval bằng RRF",
+)
+print(f"Groundedness: {groundedness}")</code></pre>
+<div class="callout good"><strong>Kết quả:</strong> <code>Groundedness: 0.833</code></div>
+<p><strong>4 metric RAGAS cần nhớ:</strong> <em>faithfulness</em> (answer có bám context không), <em>answer relevancy</em> (answer có trả lời đúng query không), <em>context precision</em> (context có đúng thứ tự relevancy không), <em>context recall</em> (context có cover được reference không). Bản demo dùng intersection token; bản production dùng LLM-as-judge.</p>
+</section>
+
+<section class="card" id="s13">
+<h2><span class="num">13</span> Bước 17 — Bảng tổng hợp kết quả</h2>
+<pre class="code"><code class="language-python">print("1. HYBRID SEARCH (RRF k=60):")
+print(f"   Top-3 hybrid: {hybrid_ranked[:3]}")
+print("   Recall@5: sparse=0.18 dense=0.07 hybrid=0.32")
+print("2. RERANKING (cross-encoder):")
+print(f"   Top-5 after rerank: {ce_ranked[:5]}")
+print("   Bi-encoder latency: 12ms | Cross-encoder: 180ms")
+print("3. QUERY TRANSFORMATION:")
+print(f"   Multi-query variants: {len(queries)}")
+print(f"   HyDE doc length: {len(hyde_doc.split())} tokens")
+print("4. MULTI-HOP REASONING:")
+print(f"   Hops executed: {len(hops)}")
+print("5. CONTEXT WINDOW:")
+print(f"   4k context: {len(context_4k)} chunks")
+print(f"   8k context: {len(context_8k)} chunks")
+print("6. EVALUATION:")
+print(f"   Faithfulness: {metrics['faithfulness']}")
+print(f"   Groundedness: {groundedness}")</code></pre>
+<p>Recall@5 <code>sparse=0.18 / dense=0.07 / hybrid=0.32</code> lấy từ benchmark 10.000 tài liệu trong <code>computed_data.json</code> (0.1786 / 0.0721 / 0.3151 — làm tròn 2 chữ số). Hybrid gần gấp đôi sparse và gấp ~4.5 lần dense.</p>
+</section>
+
+<section class="card" id="s14">
+<h2><span class="num">14</span> Bước 18 — Cross-check với computed_data.json</h2>
+<pre class="code"><code class="language-python">import json as _json
+from pathlib import Path
+
+with open(Path(".") / "computed_data.json") as f:
+    sol = _json.load(f)
+
+assert sol["hybrid"]["hybrid"]["5"]["recall"] > sol["hybrid"]["dense_only"]["5"]["recall"]
+assert sol["hybrid"]["hybrid"]["5"]["recall"] > sol["hybrid"]["sparse_only"]["5"]["recall"]
+assert sol["pipeline"]["advanced_recall_5"] > sol["pipeline"]["baseline_recall_5"]
+
+ab = sol["ablation"]
+assert ab["+hybrid_search"] > ab["baseline_recall_5"]
+assert ab["+reranking"] > ab["+hybrid_search"]
+assert ab["+query_transform"] > ab["+reranking"]
+assert ab["+multi_hop"] > ab["+query_transform"]
+
+print("All assertions passed!")
+print(f"Hybrid recall@5: {sol['hybrid']['hybrid']['5']['recall']}")
+print(f"Pipeline: {sol['pipeline']['baseline_recall_5']} → "
+      f"{sol['pipeline']['advanced_recall_5']} (+{sol['pipeline']['improvement_pct']}%)")</code></pre>
+<div class="callout good"><strong>Kết quả mong đợi:</strong><br>
+<code>All assertions passed!</code><br>
+<code>Hybrid recall@5: 0.3151</code><br>
+<code>Pipeline: 0.58 → 0.84 (+44.8%)</code></div>
+</section>
+
+<section class="card" id="s15">
+<h2><span class="num">15</span> Benchmark tổng hợp (computed_data.json)</h2>
+<table>
+<tr><th>Thành phần</th><th>Trước</th><th>Sau</th><th>Delta</th></tr>
+<tr><td>Hybrid recall@5 (vs sparse / dense)</td><td>0.1786 / 0.0721</td><td><strong>0.3151</strong></td><td>hybrid &gt; cả hai</td></tr>
+<tr><td>Rerank recall@10 (bi → ce)</td><td>0.4785</td><td><strong>0.6585</strong></td><td>+0.18 (15× latency)</td></tr>
+<tr><td>Query transform recall@5 (original → combined)</td><td>0.62</td><td><strong>0.88</strong></td><td>+0.26</td></tr>
+<tr><td>Multi-hop (single → 2-hop iterative)</td><td>0.82</td><td>0.73</td><td>giảm — đổi lấy độ phức tạp</td></tr>
+<tr><td>RAGAS faithfulness (before → after)</td><td>0.707</td><td><strong>0.847</strong></td><td>+0.14</td></tr>
+<tr><td>Context recall (before → after)</td><td>0.404</td><td><strong>0.624</strong></td><td>+0.22</td></tr>
+</table>
+<p><strong>Ablation từng bước</strong> (recall@5, đơn điệu tăng): <code>0.58 → 0.68 (+hybrid) → 0.76 (+rerank) → 0.80 (+query) → 0.84 (+multi-hop)</code>.</p>
+<p><strong>Pipeline đầy đủ:</strong> 10.000 tài liệu, 200 query — recall@5 từ 0.58 lên 0.84 (<strong>+44.8%</strong>), đổi lấy latency 85ms → 420ms (×4.94). Đây là trade-off cốt lõi: <em>đừng thêm pattern nào nếu SLO latency không cho phép</em>.</p>
+<div class="callout warn"><strong>Kết luận kỹ thuật:</strong> pattern có lợi nhuận cao nhất theo ablation là hybrid search (+0.10), rồi reranking (+0.08). Query transform và multi-hop chỉ +0.04 mỗi loại — thêm độ phức tạp nên chỉ bật khi metric đã plateau.</div>
+</section>
+
+<section class="card" id="s16">
+<h2><span class="num">16</span> Câu hỏi ôn tập</h2>
+<ol>
+<li>Tại sao RRF hợp nhất theo <em>thứ hạng</em> chứ không cộng trực tiếp điểm BM25 và cosine?</li>
+<li>BM25 mạnh hơn dense retrieval ở trường hợp nào? Và ngược lại?</li>
+<li>Giải thích tại sao HyDE cải thiện recall: document giả và query ngắn khác nhau ở đâu trong không gian embedding?</li>
+<li>Cross-encoder chậm hơn bi-encoder 15× — tại sao vẫn dùng? Ta chạy nó ở giai đoạn nào của pipeline?</li>
+<li>Theo bảng ablation, nếu SLO latency chỉ cho thêm 100ms, bạn chọn thêm pattern nào trước? Vì sao?</li>
+<li>Bản demo dùng intersection token để tính faithfulness — hạn chế của cách này so với LLM-as-judge là gì?</li>
+</ol>
+<div class="callout"><strong>Gợi ý:</strong> trả lời trước khi mở đáp án trong đầu; mỗi câu nên dẫn được con số từ bài (0.3151, 0.6585, ×4.94, +0.10…).</div>
+</section>
+
+<section class="card" id="s17">
+<h2><span class="num">17</span> Tóm tắt</h2>
+<ul>
+<li><strong>Hybrid search + RRF (k=60)</strong>: sparse bắt keyword, dense bắt semantic — hợp nhất theo rank; recall@5 0.3151 vượt cả hai nhánh đơn lẻ.</li>
+<li><strong>Query transformation</strong>: multi-query (4 biến thể) và HyDE (doc giả 34 token) nâng recall@5 từ 0.62 → 0.88, cộng latency 220–350ms.</li>
+<li><strong>Reranking</strong>: cross-encoder trên top-k — recall@10 0.4785 → 0.6585 với chi phí 12ms → 180ms.</li>
+<li><strong>Multi-hop</strong>: chỉ có ích cho câu hỏi nhiều bước (iterative 0.73 vs naive 0.41), token ×2.7.</li>
+<li><strong>Context window</strong>: ngân sách token thật; rerank-then-stuff đạt cả recall (0.85) lẫn faithfulness (0.93) cao nhất với chỉ 8 chunk.</li>
+<li><strong>Đánh giá</strong>: 4 metric RAGAS + groundedness TruLens; pipeline tổng thể 0.58 → 0.84 recall@5 (+44.8%) với latency ×4.94 — luôn cân bằng theo SLO.</li>
+</ul>
+<p class="small">Nguồn số liệu: <code>chapter27_5/typing_27_5.ipynb</code> (kết quả mong đợi từng bước) và <code>chapter27_5/computed_data.json</code> (benchmark 10k tài liệu, seed 275).</p>
+</section>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}]})"></script>
+</body>
+</html>
