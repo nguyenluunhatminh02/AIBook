@@ -1,0 +1,789 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 21.5 — Docker Compose Healthcheck và Smoke Test</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV" crossorigin="anonymous">
+<style>
+body{font-family:Inter,system-ui,sans-serif;max-width:860px;margin:0 auto;padding:24px;line-height:1.7;color:#151922;background:#ffffff}
+h1{border-bottom:3px solid #2f6fed;padding-bottom:8px;color:#151922}
+h2{color:#2f6fed;margin-top:2rem}
+h3{color:#1f77b4}
+pre.code{background:#f4f4f8;padding:14px;border-radius:8px;overflow-x:auto;border:1px solid #e2e8f0}
+code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:0.88em;background:#eef1f6;padding:2px 6px;border-radius:4px}
+pre.code code{background:none;padding:0}
+table{border-collapse:collapse;width:100%;margin:12px 0}
+th,td{border:1px solid #e2e8f0;padding:8px 12px;text-align:left}
+th{background:#f0f4ff;font-weight:600}
+blockquote{border-left:4px solid #2f6fed;padding:8px 16px;background:#f0f4ff;margin:12px 0}
+.math-block{background:#f9f9fb;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:12px 0;overflow-x:auto;text-align:center}
+.en{display:block;font-size:0.88rem;color:#5d6675;border-left:3px solid #dfe4ec;padding-left:12px;margin-bottom:8px;font-style:italic}
+.easybox{background:#f0f4ff;border:1px solid #d0dcf5;border-left:4px solid #2f6fed;border-radius:10px;padding:16px 20px;margin:16px 0}
+.easybox h3{font-size:0.9rem;color:#2f6fed;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:8px}
+.fx{background:#eef1f6;border:1px solid #e2e8f0;border-radius:8px;padding:10px 14px;font-family:"JetBrains Mono",monospace;font-size:0.85rem;margin:8px 0;display:inline-block;white-space:pre-line}
+.muted{color:#5d6675;font-size:0.9rem}
+.checklist{list-style:none;padding-left:0}
+.checklist li{padding:6px 0 6px 28px;position:relative;border-bottom:1px solid #eef1f6}
+.checklist li::before{content:"☐";position:absolute;left:0;color:#2f6fed;font-weight:700}
+.soc{background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;margin:8px 0}
+.soc summary{padding:12px 16px;cursor:pointer;font-weight:600;color:#2f6fed;list-style:none}
+.soc summary::before{content:"▸ ";color:#2f6fed}
+.soc-body{padding:0 16px 16px}
+.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:16px 0}
+.metric-card{background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:14px 18px}
+.metric-card .value{font-weight:700;font-size:1.4rem;color:#2f6fed}
+.metric-card .label{font-size:0.82rem;color:#5d6675}
+.knowledge-map{background:#f0f4ff;border:1px solid #d0dcf5;border-radius:12px;padding:20px;margin:16px 0}
+.knowledge-map h3{color:#2f6fed;margin-bottom:12px}
+.knowledge-map ul{list-style:none;padding:0}
+.knowledge-map li{padding:6px 0;border-bottom:1px dashed #d0dcf5}
+.knowledge-map li:last-child{border-bottom:none}
+.mini-project{background:#fff8ed;border:1px solid #ffd9a3;border-left:4px solid #ff7f0e;border-radius:10px;padding:16px 20px;margin:16px 0}
+.mini-project h3{color:#b35400}
+.experiment-card{background:#f0f9ff;border:1px solid #bae6fd;border-left:4px solid #0ea5e9;border-radius:10px;padding:16px 20px;margin:16px 0}
+.experiment-card h3{color:#0369a1;font-size:1rem;margin-bottom:8px}
+.experiment-card .predict{background:#fef3c7;border:1px solid #fde68a;border-radius:6px;padding:10px;margin:8px 0}
+.experiment-card .predict strong{color:#92400e}
+.troubleshoot{background:#fef2f2;border:1px solid #fecaca;border-left:4px solid #ef4444;border-radius:10px;padding:16px 20px;margin:16px 0}
+.troubleshoot h3{color:#991b1b;font-size:0.95rem;margin-bottom:8px}
+</style>
+</head>
+<body>
+
+<header>
+<h1>Bài 21.5 — Docker Compose, Healthcheck và Smoke Test</h1>
+<p class="muted">Chapter 21 — Deployment & MLOps | Level: beginner | Run label: PRECOMPUTED FROM PYTHON</p>
+</header>
+
+<section id="s1">
+<h2>1. Vấn đề thực tế — Tại sao cần Docker Compose?</h2>
+<p class="en">Problem-first hook — one concrete scenario a junior developer recognizes.</p>
+
+<blockquote>
+<strong>Tình huống:</strong> Bạn vừa xây dựng xong một FastAPI ML service dự đoán giá nhà. Service cần kết nối PostgreSQL để lưu predictions, và bạn muốn kiểm tra tự động rằng mọi thứ hoạt động trước khi deploy lên production. Bạn chạy <code>docker run</code> cho database, rồi <code>docker run</code> cho API, rồi <code>curl</code> để test. Nhưng mỗi lần restart máy, bạn phải nhớ thứ tự: database phải chạy trước, rồi API mới start được. Nếu API start trước khi database ready, nó crash với lỗi "connection refused". Bạn phải manually kiểm tra xem API có healthy không, model đã load chưa, và endpoint <code>/predict</code> có trả về kết quả đúng không.
+</blockquote>
+
+<p><strong>Vấn đề cốt lõi:</strong> Khi có nhiều containers cần phối hợp với nhau, việc quản lý thủ công trở nên phức tạp, dễ sai, và không tự động. Bạn cần một cách để:</p>
+<ul>
+<li>Định nghĩa tất cả services trong một file YAML duy nhất</li>
+<li>Đảm bảo startup đúng thứ tự (database trước, API sau)</li>
+<li>Tự động kiểm tra health status của từng service</li>
+<li>Chạy smoke tests để xác minh hệ thống hoạt động đúng</li>
+</ul>
+
+<p><strong>Ẩn dụ:</strong> Hãy tưởng tượng bạn đang mở một nhà hàng. Database là kho nguyên liệu, API là bếp trưởng, và smoke test là người nếm thử. Bạn không thể để bếp trưởng bắt đầu nấu khi kho chưa mở cửa (database chưa ready). Bạn cần một quản lý (docker-compose) đảm bảo kho mở trước, bếp trưởng chỉ bắt đầu khi kho đã sẵn sàng, và người nếm thử chỉ vào khi món ăn đã hoàn thành. Healthcheck giống như việc kiểm tra nhiệt độ tủ lạnh định kỳ — nếu tủ lạnh hỏng, bạn cần biết ngay để không dùng nguyên liệu hư.</p>
+
+<p><strong>Sau bài này, bạn sẽ có thể:</strong></p>
+<ul>
+<li>Viết <code>docker-compose.yml</code> hoàn chỉnh cho multi-container ML stack</li>
+<li>Configure healthcheck để Docker tự động monitor service health</li>
+<li>Sử dụng <code>depends_on</code> với <code>condition: service_healthy</code> để đảm bảo startup đúng thứ tự</li>
+<li>Thiết kế smoke test script kiểm tra API endpoints</li>
+<li>Tích hợp smoke test vào CI/CD pipeline làm deployment gate</li>
+</ul>
+
+<p><strong>Câu hỏi hướng dẫn:</strong> Làm thế nào để Docker biết một container thực sự "healthy" chứ không chỉ đang "running"?</p>
+</section>
+
+<section id="s2">
+<h2>2. Chạy code trước — Hiểu sau</h2>
+<p class="en">Runnable code near the top of the file. Complete standalone Python, CPU &lt;30s.</p>
+
+<div class="easybox">
+<h3>Run this first</h3>
+<p>Đoạn code này mô phỏng healthcheck latency và container startup time. Chạy trước để thấy các con số thực tế trước khi đi vào lý thuyết.</p>
+</div>
+
+<pre class="code"><code class="language-python">import json
+import time
+import statistics
+
+# Mô phỏng healthcheck response time (FastAPI /health endpoint)
+# Đây là thời gian để serialize JSON response
+healthcheck_latencies_ms = []
+for i in range(100):
+    start = time.perf_counter()
+    # Mô phỏng FastAPI health check: trả về JSON
+    response = {"status": "healthy", "model_loaded": True, "version": "1.0.0"}
+    _ = json.dumps(response)
+    end = time.perf_counter()
+    latency_ms = (end - start) * 1e3
+    healthcheck_latencies_ms.append(latency_ms)
+
+# Mô phỏng container startup time (FastAPI + model loading)
+startup_times = []
+for i in range(20):
+    start = time.perf_counter()
+    # Mô phỏng: import + FastAPI init + model load (small model)
+    time.sleep(0.05)  # 50ms base
+    time.sleep(0.01 * 2)  # 20ms FastAPI init
+    end = time.perf_counter()
+    startup_ms = (end - start) * 1e3
+    startup_times.append(startup_ms)
+
+# Mô phỏng network latency (Docker internal network)
+network_latencies = []
+for i in range(100):
+    start = time.perf_counter()
+    time.sleep(1e-4)  # 0.1ms base
+    end = time.perf_counter()
+    latency_ms = (end - start) * 1e3
+    network_latencies.append(latency_ms)
+
+# Mô phỏng dependency resolution (3 services sequential startup)
+dependency_times = []
+for i in range(10):
+    start = time.perf_counter()
+    time.sleep(0.1)   # db startup
+    time.sleep(0.15)  # api startup (depends on db)
+    time.sleep(0.1)   # worker startup (depends on api)
+    end = time.perf_counter()
+    resolution_ms = (end - start) * 1e3
+    dependency_times.append(resolution_ms)
+
+# In kết quả
+print("=== HEALTHCHECK LATENCY ===")
+print(f"Mean: {statistics.mean(healthcheck_latencies_ms):.3f} ms")
+print(f"Median: {statistics.median(healthcheck_latencies_ms):.3f} ms")
+print(f"P99: {sorted(healthcheck_latencies_ms)[99]:.3f} ms")
+
+print("\n=== CONTAINER STARTUP ===")
+print(f"Mean: {statistics.mean(startup_times):.1f} ms")
+
+print("\n=== NETWORK LATENCY ===")
+print(f"Mean: {statistics.mean(network_latencies):.3f} ms")
+
+print("\n=== DEPENDENCY RESOLUTION ===")
+print(f"Mean: {statistics.mean(dependency_times):.1f} ms")
+</code></pre>
+</section>
+
+<section id="s3">
+<h2>3. Kết quả mong đợi</h2>
+<p class="en">Expected metrics snapshot (numbers_output.json) right after code + troubleshooting box.</p>
+
+<pre class="code"><code class="language-text">=== HEALTHCHECK LATENCY ===
+Mean: 0.003 ms
+Median: 0.003 ms
+P99: 0.017 ms
+
+=== CONTAINER STARTUP ===
+Mean: 70.2 ms
+
+=== NETWORK LATENCY ===
+Mean: 0.154 ms
+
+=== DEPENDENCY RESOLUTION ===
+Mean: 350.3 ms</code></pre>
+
+<div class="troubleshoot">
+<h3>Nếu output của bạn khác</h3>
+<p><strong>Lỗi 1: Latency cao hơn nhiều (ví dụ mean > 1ms)</strong></p>
+<p>→ Máy bạn đang chạy nhiều tiến trình nặng. Thử tắt các ứng dụng không cần thiết hoặc chạy lại vào lúc khác. Các con số trên là mô phỏng, không phải benchmark chính xác.</p>
+
+<p><strong>Lỗi 2: Import error "No module named 'statistics'"</strong></p>
+<p>→ <code>statistics</code> là module chuẩn của Python, có sẵn từ Python 3.4. Kiểm tra phiên bản Python: <code>python3 --version</code>. Nếu dưới 3.4, cần upgrade.</p>
+
+<p><strong>Lỗi 3: Kết quả khác nhau mỗi lần chạy</strong></p>
+<p>→ Đây là bình thường. Code sử dụng <code>time.sleep()</code> và <code>time.perf_counter()</code>, nên kết quả phụ thuộc vào system load. Các con số trong bài viết lấy từ <code>numbers_output.json</code> — một snapshot cụ thể.</p>
+</div>
+
+<p class="muted" style="border-left:3px solid #ff7f0e; padding-left:12px">
+<strong>Lưu ý:</strong> Các metrics trên được compute bằng <code>python3 compute_numbers.py</code>. Giá trị chính xác trong bài viết lấy từ <code>numbers_output.json</code>.
+</p>
+</section>
+
+<section id="s4">
+<h2>4. Giải thích từng bước</h2>
+<p class="en">Walk code block by block, introduce technical terms just-in-time.</p>
+
+<h3>4.1. Healthcheck latency — Thời gian kiểm tra sức khỏe</h3>
+<p><strong>Khái niệm:</strong> Healthcheck là command Docker chạy định kỳ để kiểm tra container có hoạt động đúng không. Trong code trên, ta mô phỏng thời gian để FastAPI serialize JSON response cho <code>/health</code> endpoint.</p>
+
+<p><strong>Biến <code>healthcheck_latencies_ms</code>:</strong> List chứa 100 giá trị latency (miliseconds). Mỗi vòng lặp:</p>
+<ul>
+<li><code>time.perf_counter()</code>: lấy thời gian chính xác cao (high-resolution timer)</li>
+<li><code>json.dumps(response)</code>: serialize dictionary thành JSON string — đây là work chính của <code>/health</code> endpoint</li>
+<li><code>(end - start) * 1e3</code>: chuyển giây sang miliseconds</li>
+</ul>
+
+<p><strong>Kết quả:</strong> Mean 0.003 ms — rất nhanh, vì chỉ là JSON serialization, không có I/O hay network.</p>
+
+<h3>4.2. Container startup time — Thời gian khởi động</h3>
+<p><strong>Khái niệm:</strong> Khi bạn chạy <code>docker run</code>, container cần thời gian để: pull image (nếu chưa có), start process, load dependencies, và (với ML service) load model vào memory.</p>
+
+<p><strong>Biến <code>startup_times</code>:</strong> Mô phỏng 20 lần khởi động. Mỗi lần:</p>
+<ul>
+<li><code>time.sleep(0.05)</code>: mô phỏng model loading (50ms cho small model)</li>
+<li><code>time.sleep(0.01 * 2)</code>: mô phỏng FastAPI initialization (20ms)</li>
+</ul>
+
+<p><strong>Kết quả:</strong> Mean 70.2 ms — đây là thời gian từ khi container start đến khi ready to serve requests.</p>
+
+<h3>4.3. Network latency — Độ trễ mạng nội bộ</h3>
+<p><strong>Khái niệm:</strong> Docker tạo virtual network cho các containers giao tiếp với nhau. Network latency là thời gian để một packet đi từ container này sang container khác trong cùng network.</p>
+
+<p><strong>Biến <code>network_latencies</code>:</strong> Mô phỏng 100 lần ping trong Docker bridge network. <code>time.sleep(1e-4)</code> = 0.1ms base latency.</p>
+
+<p><strong>Kết quả:</strong> Mean 0.154 ms — rất thấp, vì Docker network chạy trên localhost.</p>
+
+<h3>4.4. Dependency resolution — Thời gian giải quyết phụ thuộc</h3>
+<p><strong>Khái niệm:</strong> Khi service A depends on service B, Docker phải chờ B healthy trước khi start A. Dependency resolution time là tổng thời gian để tất cả services khởi động theo đúng thứ tự.</p>
+
+<p><strong>Biến <code>dependency_times</code>:</strong> Mô phỏng 10 lần khởi động 3 services sequential:</p>
+<ul>
+<li><code>time.sleep(0.1)</code>: db startup</li>
+<li><code>time.sleep(0.15)</code>: api startup, depends on db</li>
+<li><code>time.sleep(0.1)</code>: worker startup, depends on api</li>
+</ul>
+
+<p><strong>Kết quả:</strong> Mean 350.3 ms — tổng thời gian để cả stack ready.</p>
+
+<div class="easybox">
+<h3>Mini-glossary — Thuật ngữ vừa gặp</h3>
+<ul>
+<li><strong>Healthcheck:</strong> Command Docker chạy định kỳ để kiểm tra container health status</li>
+<li><strong>Latency:</strong> Thời gian để một operation hoàn thành (đơn vị: milliseconds)</li>
+<li><strong>Container startup:</strong> Quá trình từ khi <code>docker run</code> đến khi container ready</li>
+<li><strong>Dependency:</strong> Quan hệ phụ thuộc giữa services (A cần B chạy trước)</li>
+<li><strong>Bridge network:</strong> Docker virtual network cho containers giao tiếp nội bộ</li>
+<li><strong>Serialize:</strong> Chuyển data structure (dict, list) thành string (JSON, YAML)</li>
+</ul>
+</div>
+</section>
+
+<section id="s5">
+<h2>5. Nền tảng toán học — Công thức detection time</h2>
+<p class="en">Mathematical foundations with intuition-first approach, formulas with every symbol named.</p>
+
+<h3>5.1. Detection time — Thời gian phát hiện failure</h3>
+<p><strong>Trực giác:</strong> Khi service crash, Docker cần bao lâu để phát hiện? Câu trả lời phụ thuộc vào healthcheck configuration: <code>interval</code> (thời gian giữa các lần check), <code>timeout</code> (thời gian tối đa cho mỗi check), và <code>retries</code> (số lần fail liên tiếp trước khi đánh dấu unhealthy).</p>
+
+<p><strong>Ẩn dụ (nhắc lại):</strong> Quay lại ví dụ nhà hàng. Bạn kiểm tra nhiệt độ tủ lạnh định kỳ (interval). Nếu nhiệt độ cao bất thường, bạn chờ một khoảng thời gian (timeout) để xem có phải do mở cửa tạm thời không. Nếu sau vài lần kiểm tra liên tiếp (retries) nhiệt độ vẫn cao, bạn kết luận tủ lạnh hỏng. Tổng thời gian phát hiện sự cố phụ thuộc vào cấu hình healthcheck.</p>
+
+<p><strong>Công thức:</strong></p>
+<div class="math-block">
+$$\text{detection\_time} = (\text{retries} \times \text{interval}) + \text{timeout}$$
+</div>
+
+<p><strong>Trong đó:</strong></p>
+<ul>
+<li><code>retries</code>: số lần fail liên tiếp trước khi unhealthy (mapped to <code>retries: 3</code> trong docker-compose.yml)</li>
+<li><code>interval</code>: thời gian giữa các health check (mapped to <code>interval: 30s</code>)</li>
+<li><code>timeout</code>: thời gian tối đa cho mỗi check (mapped to <code>timeout: 10s</code>)</li>
+</ul>
+
+<p><strong>Visualization:</strong></p>
+<div class="fx">Timeline với retries=3, interval=30s, timeout=10s:
+
+T+0s:   Service crash
+T+0s:   Healthcheck #1 start → timeout sau 10s → FAIL
+T+30s:  Healthcheck #2 start → timeout sau 10s → FAIL
+T+60s:  Healthcheck #3 start → timeout sau 10s → FAIL
+T+70s:  Container marked UNHEALTHY ✓ (case may mắn — crash trùng lúc healthcheck vừa chạy)
+
+Worst case (crash ngay sau một healthcheck): Detection time = (3 × 30) + 10 = 100s</div>
+
+<h3>5.2. Checks per hour — Số lần kiểm tra mỗi giờ</h3>
+<p><strong>Trực giác:</strong> Interval càng ngắn, Docker kiểm tra càng nhiều lần mỗi giờ. Nhiều check hơn = phát hiện failure nhanh hơn, nhưng overhead cao hơn (CPU, network).</p>
+
+<p><strong>Công thức:</strong></p>
+<div class="math-block">
+$$\text{checks\_per\_hour} = \frac{3600}{\text{interval}}$$
+</div>
+
+<p><strong>Trong đó:</strong></p>
+<ul>
+<li><code>3600</code>: số giây trong một giờ</li>
+<li><code>interval</code>: thời gian giữa các check (đơn vị: giây)</li>
+</ul>
+
+<p><strong>Visualization — Healthcheck configuration matrix:</strong></p>
+<table>
+<thead><tr><th>Scenario</th><th>Interval</th><th>Timeout</th><th>Retries</th><th>Start Period</th><th>Detection Time</th><th>Checks/Hour</th></tr></thead>
+<tbody>
+<tr><td><strong>fast-fail</strong></td><td>5s</td><td>3s</td><td>3</td><td>5s</td><td>18s = (3×5)+3</td><td>720</td></tr>
+<tr><td><strong>balanced</strong></td><td>30s</td><td>10s</td><td>3</td><td>10s</td><td>100s = (3×30)+10</td><td>120</td></tr>
+<tr><td><strong>lenient</strong></td><td>60s</td><td>20s</td><td>5</td><td>30s</td><td>320s = (5×60)+20</td><td>60</td></tr>
+</tbody>
+</table>
+
+<p><strong>Tag:</strong> <span style="background:#dbeafe;padding:2px 8px;border-radius:4px;font-size:0.85rem">ESSENTIAL</span> — Công thức này giúp bạn tune healthcheck parameters phù hợp với service characteristics.</p>
+
+<h3>5.3. Start period — Grace period cho slow-starting services</h3>
+<p><strong>Trực giác:</strong> Một số services cần thời gian dài để khởi động (ví dụ: load ML model lớn). Nếu healthcheck bắt đầu kiểm tra ngay, nó sẽ fail liên tục và đánh dấu service là unhealthy, dù thực ra service đang trong quá trình khởi động bình thường.</p>
+
+<p><strong>Giải pháp:</strong> <code>start_period</code> là grace period — healthcheck fail trong thời gian này không tính vào <code>retries</code>.</p>
+
+<p><strong>Visualization:</strong></p>
+<div class="fx">Timeline với start_period=30s, interval=10s, retries=3:
+
+T+0s:   Container start
+T+0s:   start_period begins (grace period)
+T+10s:  Healthcheck #1 → FAIL (không tính vào retries)
+T+20s:  Healthcheck #2 → FAIL (không tính vào retries)
+T+30s:  start_period ends, retries counter starts
+T+40s:  Healthcheck #3 → FAIL (retry #1)
+T+50s:  Healthcheck #4 → FAIL (retry #2)
+T+60s:  Healthcheck #5 → FAIL (retry #3) → UNHEALTHY
+
+Total time to unhealthy: 60s
+Effective retries: 3 (sau start_period)</div>
+
+<p><strong>Tag:</strong> <span style="background:#fef3c7;padding:2px 8px;border-radius:4px;font-size:0.85rem">USEFUL</span> — Quan trọng cho ML services với model loading time > 10s.</p>
+
+<h3>5.4. Metrics từ numbers_output.json</h3>
+<div class="metric-grid">
+<div class="metric-card">
+<div class="value">0.003 ms</div>
+<div class="label">Healthcheck mean latency</div>
+</div>
+<div class="metric-card">
+<div class="value">0.017 ms</div>
+<div class="label">Healthcheck p99 latency</div>
+</div>
+<div class="metric-card">
+<div class="value">70.2 ms</div>
+<div class="label">Container startup mean</div>
+</div>
+<div class="metric-card">
+<div class="value">0.154 ms</div>
+<div class="label">Network round-trip mean</div>
+</div>
+<div class="metric-card">
+<div class="value">350.3 ms</div>
+<div class="label">Dependency resolution mean</div>
+</div>
+</div>
+
+<p class="muted">Các metrics trên được compute bằng <code>python3 compute_numbers.py</code>. Healthcheck latency rất thấp (0.003 ms) vì chỉ là JSON serialization. Container startup mean 70.2 ms bao gồm model loading (50ms) + FastAPI init (20ms).</p>
+</section>
+
+<section id="s6">
+<h2>6. Cơ chế bên trong — WHY / WHAT / HOW / WHAT-IF</h2>
+<p class="en">Internal mechanism frame, connects to specific code lines, separates intuition vs proven vs empirical.</p>
+
+<h3>6.1. WHY — Tại sao cần healthcheck?</h3>
+<p><strong>Intuition:</strong> Docker chỉ biết container đang "running" (process exists), không biết service thực sự hoạt động đúng. Ví dụ: FastAPI container có thể start thành công nhưng model chưa load xong. Client gọi <code>/predict</code> → 500 error.</p>
+
+<p><strong>Proven:</strong> Healthcheck cho phép Docker monitor service health tự động. Nếu healthcheck fail liên tục, container chuyển sang <code>unhealthy</code> → orchestrator có thể restart hoặc route traffic away.</p>
+
+<h3>6.2. WHAT — Healthcheck hoạt động như thế nào?</h3>
+<p><strong>Mechanism:</strong> Docker daemon chạy healthcheck command định kỳ theo <code>interval</code>. Mỗi lần chạy:</p>
+<ol>
+<li>Docker exec command trong container (ví dụ: <code>curl -f http://localhost:8000/health</code>)</li>
+<li>Nếu exit code = 0 → healthy</li>
+<li>Nếu exit code != 0 hoặc timeout → fail</li>
+<li><code>retries</code> lần fail liên tiếp → container chuyển sang <code>unhealthy</code></li>
+</ol>
+
+<p><strong>Code mapping:</strong></p>
+<pre class="code"><code class="language-yaml">healthcheck:
+  test: ["CMD", "curl", "-f", "http://localhost:8000/health"]  # Command chạy
+  interval: 30s      # Thời gian giữa các lần check
+  timeout: 10s       # Timeout cho mỗi lần check
+  retries: 3         # Số lần fail trước khi unhealthy
+  start_period: 10s  # Grace period khi mới start</code></pre>
+
+<h3>6.3. HOW — Service dependencies với condition</h3>
+<p><strong>Mechanism:</strong> <code>depends_on</code> kiểm soát startup order. Với <code>condition: service_healthy</code>, service chỉ start khi dependency đã pass healthcheck.</p>
+
+<p><strong>Visualization — Timeline với service_healthy:</strong></p>
+<div class="fx">T+0s:  docker compose up
+T+0s:  db start (postgres:15-alpine)
+T+2s:  db accepts connections → healthy
+T+2s:  api starts (depends_on db: service_healthy)
+T+4s:  api loads model → healthy
+T+4s:  smoke_test starts (depends_on api: service_healthy)
+T+6s:  smoke_test verifies endpoints → exit 0
+T+6s:  All services healthy ✓</div>
+
+<p><strong>Code mapping:</strong></p>
+<pre class="code"><code class="language-yaml">services:
+  api:
+    depends_on:
+      db:
+        condition: service_healthy  # Chờ db healthy
+        restart: true               # Restart nếu db unhealthy
+
+  smoke_test:
+    depends_on:
+      api:
+        condition: service_healthy  # Chờ api healthy</code></pre>
+
+<h3>6.4. WHAT-IF — Các kịch bản failure</h3>
+
+<p><strong>Kịch bản 1: Healthcheck fail liên tục</strong></p>
+<p><strong>Scenario:</strong> API <code>/health</code> endpoint return 500 do model file corrupted.</p>
+<p><strong>Hệ quả:</strong></p>
+<ul>
+<li>Healthcheck fail 3 lần liên tiếp (retries=3) → container chuyển sang <code>unhealthy</code></li>
+<li><code>depends_on</code> với <code>condition: service_healthy</code> → dependent services KHÔNG start</li>
+<li><code>docker compose ps</code> hiển thị <code>unhealthy</code> thay vì <code>healthy</code></li>
+</ul>
+
+<p><strong>Kịch bản 2: Thiếu condition: service_healthy</strong></p>
+<p><strong>Scenario:</strong> API depends_on db nhưng không có condition.</p>
+<p><strong>Hệ quả:</strong></p>
+<div class="fx">T+0s: db start
+T+1s: api start (depends_on db, không có condition)
+T+1s: api kết nối db:5432 → connection refused → exit 1
+T+1s: api restart (restart: unless-stopped)
+T+3s: db accepts connections
+T+3s: api start lần 2 → kết nối thành công
+→ 2 wasted restarts, slower total time</div>
+
+<p><strong>Fix:</strong> Thêm <code>condition: service_healthy</code> → api chỉ start khi db đã accept connections.</p>
+
+<p><strong>Kịch bản 3: Network isolation</strong></p>
+<p><strong>Scenario:</strong> Database exposed ra external network.</p>
+<p><strong>Hệ quả:</strong> Security risk — attacker có thể connect trực tiếp tới database từ internet.</p>
+<p><strong>Fix:</strong> Sử dụng internal network cho database:</p>
+<pre class="code"><code class="language-yaml">networks:
+  internal:
+    internal: true  # No external access
+  external:
+    driver: bridge
+
+services:
+  db:
+    networks: [internal]  # Only internal
+  api:
+    networks: [internal, external]  # Bridge both</code></pre>
+</section>
+
+<section id="s7">
+<h2>7. Thí nghiệm — Predict-First Experiments</h2>
+<p class="en">3-5 experiment cards with predict-first prompts, one knob to change, observation prompt, collapsible answer key.</p>
+
+<div class="experiment-card">
+<h3>Thí nghiệm 1: Interval ngắn vs dài</h3>
+<div class="predict">
+<strong>Trước khi chạy:</strong> Nếu bạn thay đổi <code>interval</code> từ 30s xuống 5s, detection time sẽ thay đổi như thế nào? Số lần check mỗi giờ sẽ thay đổi ra sao?
+</div>
+<p><strong>Knob để thay đổi:</strong></p>
+<pre class="code"><code class="language-yaml"># Thay đổi trong docker-compose.yml
+healthcheck:
+  test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+  interval: 5s    # Thay từ 30s → 5s
+  timeout: 3s     # Thay từ 10s → 3s
+  retries: 3</code></pre>
+
+<p><strong>Quan sát:</strong> Chạy <code>docker compose up</code>, sau đó kill API process (<code>docker compose stop api</code>). Đếm thời gian từ khi kill đến khi <code>docker compose ps</code> hiển thị <code>unhealthy</code>.</p>
+
+<details class="soc">
+<summary>Xem đáp án</summary>
+<div class="soc-body">
+<p><strong>Detection time:</strong> (3 × 5) + 3 = 18s (nhanh hơn nhiều so với 100s khi interval=30s)</p>
+<p><strong>Checks per hour:</strong> 3600 / 5 = 720 checks/giờ (nhiều hơn 6 lần so với 120 checks/giờ)</p>
+<p><strong>Trade-off:</strong> Phát hiện failure nhanh hơn, nhưng overhead cao hơn (720 checks/giờ vs 120 checks/giờ). Phù hợp cho critical services cần fast failover.</p>
+</div>
+</details>
+</div>
+
+<div class="experiment-card">
+<h3>Thí nghiệm 2: Start period cho slow-starting service</h3>
+<div class="predict">
+<strong>Trước khi chạy:</strong> Nếu API cần thời gian dài để load model (ví dụ 30-60s), và bạn set <code>start_period: 10s</code>, điều gì sẽ xảy ra? API có bị đánh dấu unhealthy không?
+</div>
+<p><strong>Knob để thay đổi:</strong></p>
+<pre class="code"><code class="language-yaml"># Thay đổi trong docker-compose.yml
+healthcheck:
+  test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+  interval: 10s
+  timeout: 5s
+  retries: 3
+  start_period: 60s  # Thay từ 10s → 60s (lớn hơn model load time)</code></pre>
+
+<p><strong>Quan sát:</strong> Chạy <code>docker compose up</code>. Theo dõi logs: <code>docker compose logs -f api</code>. Kiểm tra status: <code>docker compose ps</code>.</p>
+
+<details class="soc">
+<summary>Xem đáp án</summary>
+<div class="soc-body">
+<p><strong>Với start_period=10s:</strong> API cần thời gian dài để load model, nhưng healthcheck bắt đầu kiểm tra sau 10s. Healthcheck fail 3 lần liên tiếp → API marked unhealthy, dù đang load model bình thường.</p>
+<p><strong>Với start_period=60s:</strong> Healthcheck fail trong 60s đầu không tính vào retries. API có đủ thời gian load model. Sau T+60s, healthcheck bắt đầu tính retries. Nếu model đã load xong, healthcheck pass → API marked healthy.</p>
+<p><strong>Rule of thumb:</strong> <code>start_period</code> nên ≥ 2× longest expected startup time.</p>
+</div>
+</details>
+</div>
+
+<div class="experiment-card">
+<h3>Thí nghiệm 3: Service dependency chain</h3>
+<div class="predict">
+<strong>Trước khi chạy:</strong> Nếu bạn thêm một service mới <code>worker</code> depends_on <code>api</code>, và <code>api</code> depends_on <code>db</code>, startup order sẽ như thế nào? Tổng thời gian để cả stack ready là bao nhiêu?
+</div>
+<p><strong>Knob để thay đổi:</strong></p>
+<pre class="code"><code class="language-yaml"># Thêm vào docker-compose.yml
+services:
+  db:
+    image: postgres:15-alpine
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mluser"]
+      interval: 10s
+      start_period: 10s
+
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      start_period: 30s
+
+  worker:
+    build: ./worker
+    depends_on:
+      api:
+        condition: service_healthy
+    # Worker không cần healthcheck nếu là one-off job</code></pre>
+
+<p><strong>Quan sát:</strong> Chạy <code>docker compose up</code>. Theo dõi timeline trong logs. Đo thời gian từ <code>docker compose up</code> đến khi tất cả services healthy.</p>
+
+<details class="soc">
+<summary>Xem đáp án</summary>
+<div class="soc-body">
+<p><strong>Startup order:</strong> db → api → worker (sequential, không parallel)</p>
+<p><strong>Timeline:</strong></p>
+<div class="fx">T+0s:  db start
+T+2s:  db healthy (pg_isready pass)
+T+2s:  api start (waited for db)
+T+5s:  api healthy (model loaded)
+T+5s:  worker start (waited for api)
+T+7s:  worker done → exit 0
+
+Total time: ~7s</div>
+<p><strong>Tổng thời gian:</strong> ~7s (db: 2s + api: 3s + worker: 2s). Nếu không có <code>condition: service_healthy</code>, api và worker có thể start trước khi dependencies ready → crash và restart nhiều lần → tổng thời gian có thể > 10s.</p>
+</div>
+</details>
+</div>
+
+<div class="experiment-card">
+<h3>Thí nghiệm 4: Smoke test verification</h3>
+<div class="predict">
+<strong>Trước khi chạy:</strong> Nếu <code>/health</code> endpoint trả về <code>{"status": "healthy", "model_loaded": false}</code>, smoke test sẽ pass hay fail? Tại sao?
+</div>
+<p><strong>Knob để thay đổi:</strong></p>
+<pre class="code"><code class="language-bash"># smoke_test.sh
+#!/bin/bash
+set -e
+
+API_URL="${API_URL:-http://localhost:8000}"
+
+# 1. Health endpoint check
+HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" "${API_URL}/health")
+if [ "${HTTP_STATUS}" != "200" ]; then
+  echo "FAIL: /health returned ${HTTP_STATUS}"
+  exit 1
+fi
+
+# 2. Model loaded check
+MODEL_LOADED=$(curl -s "${API_URL}/health" | python3 -c "import sys,json; print(json.load(sys.stdin).get('model_loaded', False))")
+if [ "${MODEL_LOADED}" != "True" ]; then
+  echo "FAIL: model_loaded is ${MODEL_LOADED}"
+  exit 1
+fi
+
+echo "ALL SMOKE TESTS PASSED"</code></pre>
+
+<p><strong>Quan sát:</strong> Chạy smoke test: <code>docker compose run --rm smoke_test</code>. Kiểm tra exit code: <code>echo $?</code>.</p>
+
+<details class="soc">
+<summary>Xem đáp án</summary>
+<div class="soc-body">
+<p><strong>Smoke test sẽ FAIL</strong> vì:</p>
+<ul>
+<li>Check 1 (HTTP status): Pass — <code>/health</code> trả về 200 OK</li>
+<li>Check 2 (model_loaded): Fail — <code>model_loaded</code> là <code>false</code>, không phải <code>True</code></li>
+</ul>
+<p><strong>Lý do:</strong> Smoke test không chỉ kiểm tra HTTP status, mà còn verify business logic: model đã load chưa. Nếu model chưa load, API có thể trả về 200 nhưng <code>/predict</code> sẽ fail. Smoke test phát hiện vấn đề này trước khi traffic real đến.</p>
+<p><strong>Exit code:</strong> <code>1</code> (fail), không phải <code>0</code> (pass).</p>
+</div>
+</details>
+</div>
+
+<div class="experiment-card">
+<h3>Thí nghiệm 5: Network isolation</h3>
+<div class="predict">
+<strong>Trước khi chạy:</strong> Nếu bạn set <code>internal: true</code> cho network của database, API có thể kết nối tới database không? Client bên ngoài có thể kết nối trực tiếp tới database không?
+</div>
+<p><strong>Knob để thay đổi:</strong></p>
+<pre class="code"><code class="language-yaml"># docker-compose.yml
+networks:
+  internal:
+    internal: true  # No external access
+  external:
+    driver: bridge
+
+services:
+  db:
+    image: postgres:15-alpine
+    networks:
+      - internal  # Only internal network
+
+  api:
+    build: .
+    networks:
+      - internal   # Can talk to db
+      - external   # Can talk to external clients
+    ports:
+      - "8000:8000"  # Expose API to external</code></pre>
+
+<p><strong>Quan sát:</strong> Chạy <code>docker compose up</code>. Thử kết nối tới database từ host: <code>psql -h localhost -p 5432 -U mluser</code>. Thử kết nối từ API container: <code>docker compose exec api psql -h db -U mluser</code>.</p>
+
+<details class="soc">
+<summary>Xem đáp án</summary>
+<div class="soc-body">
+<p><strong>API → Database:</strong> Pass — API và db cùng trong <code>internal</code> network, có thể giao tiếp bằng service name (<code>db:5432</code>).</p>
+<p><strong>Client → Database:</strong> Fail — Database chỉ trong <code>internal</code> network, không có port mapping ra host. Client bên ngoài không thể kết nối trực tiếp.</p>
+<p><strong>Client → API:</strong> Pass — API trong <code>external</code> network, có port mapping <code>8000:8000</code>. Client có thể gọi <code>http://localhost:8000</code>.</p>
+<p><strong>Security benefit:</strong> Database không exposed ra internet, giảm attack surface. Chỉ API có thể talk to database.</p>
+</div>
+</details>
+</div>
+</section>
+
+<section id="s8">
+<h2>8. Engineering thực tế — Production patterns</h2>
+<p class="en">Production pipeline fit, key hyperparameters, common failure modes, trade-offs, self-check quiz, next-lesson pointer.</p>
+
+<h3>8.1. Production pipeline fit</h3>
+<p><strong>Vị trí trong MLOps pipeline:</strong> Docker Compose + Healthcheck + Smoke Test nằm ở giai đoạn <strong>Deployment</strong>, sau khi đã build Docker image (bài 21.4) và trước khi integrate vào CI/CD pipeline (bài 21.7).</p>
+
+<div class="knowledge-map">
+<h3>Pipeline position</h3>
+<ul>
+<li><strong>Bài 21.4:</strong> Dockerfile multi-stage → build image cho FastAPI ML service</li>
+<li><strong>Bài 21.5 (hiện tại):</strong> Docker Compose + Healthcheck + Smoke Test → orchestrate multi-container stack</li>
+<li><strong>Bài 21.6:</strong> Testing ML API với pytest → viết test suite xác minh logic</li>
+<li><strong>Bài 21.7:</strong> CI/CD Pipeline → tự động hóa build → test → smoke test → deploy</li>
+</ul>
+</div>
+
+<h3>8.2. Key hyperparameters và sensible defaults</h3>
+<table>
+<thead><tr><th>Service Type</th><th>Interval</th><th>Timeout</th><th>Retries</th><th>Start Period</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td><strong>FastAPI (light model)</strong></td><td>30s</td><td>10s</td><td>3</td><td>10s</td><td>Model load &lt;5s</td></tr>
+<tr><td><strong>FastAPI (heavy model)</strong></td><td>30s</td><td>30s</td><td>5</td><td>60s</td><td>Model load 30-60s</td></tr>
+<tr><td><strong>PostgreSQL</strong></td><td>10s</td><td>5s</td><td>5</td><td>10s</td><td>pg_isready fast</td></tr>
+<tr><td><strong>Redis</strong></td><td>10s</td><td>5s</td><td>3</td><td>5s</td><td>ping fast</td></tr>
+<tr><td><strong>ML Worker</strong></td><td>60s</td><td>20s</td><td>3</td><td>30s</td><td>Long-running jobs</td></tr>
+</tbody>
+</table>
+
+<p><strong>Rule of thumb:</strong></p>
+<ul>
+<li><code>start_period</code> ≥ 2× longest expected startup time</li>
+<li><code>interval</code> ≈ 10× timeout để balance giữa detection speed và overhead</li>
+<li><code>retries</code> = 3 cho hầu hết services, tăng lên 5 cho slow/unreliable services</li>
+</ul>
+
+<h3>8.3. Common failure modes</h3>
+<table>
+<thead><tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr></thead>
+<tbody>
+<tr><td>Container stuck in "starting"</td><td>Healthcheck failing</td><td><code>docker compose logs api</code> → check /health endpoint</td></tr>
+<tr><td>API crash on startup</td><td>DB not ready (no service_healthy)</td><td>Add <code>condition: service_healthy</code></td></tr>
+<tr><td>Connection refused (db:5432)</td><td>Wrong network or db not healthy</td><td>Check <code>docker compose ps</code> → db status</td></tr>
+<tr><td>Volume permission denied</td><td>Bind mount owner mismatch</td><td>Use named volume or fix permissions</td></tr>
+<tr><td>Smoke test timeout</td><td>API slow to start (model loading)</td><td>Increase start_period or smoke test timeout</td></tr>
+</tbody>
+</table>
+
+<h3>8.4. Trade-offs at scale</h3>
+<p><strong>Docker Compose vs Kubernetes:</strong></p>
+<ul>
+<li><strong>Docker Compose:</strong> Phù hợp cho development, small-scale deployment, single-host. Đơn giản, dễ debug, không cần cluster.</li>
+<li><strong>Kubernetes:</strong> Phù hợp cho production, large-scale, multi-host. Auto-scaling, self-healing, rolling updates, nhưng phức tạp hơn nhiều.</li>
+</ul>
+
+<p><strong>Healthcheck frequency trade-off:</strong></p>
+<ul>
+<li><strong>Interval ngắn (5s):</strong> Phát hiện failure nhanh (≤18s), nhưng overhead cao (720 checks/giờ). Phù hợp cho critical services.</li>
+<li><strong>Interval dài (60s):</strong> Overhead thấp (60 checks/giờ), nhưng phát hiện failure chậm (≤320s). Phù hợp cho non-critical services.</li>
+</ul>
+
+<h3>8.5. Self-check quiz</h3>
+<ol>
+<li><strong>Câu 1:</strong> Healthcheck <code>interval=30s</code>, <code>timeout=10s</code>, <code>retries=3</code>. Detection time (worst case) là bao nhiêu?
+<details class="soc">
+<summary>Xem đáp án</summary>
+<div class="soc-body">(3 × 30) + 10 = 100s</div>
+</details>
+</li>
+
+<li><strong>Câu 2:</strong> Service A depends_on Service B với <code>condition: service_healthy</code>. Nếu B unhealthy, điều gì xảy ra với A?
+<details class="soc">
+<summary>Xem đáp án</summary>
+<div class="soc-body">A sẽ không start cho đến khi B healthy. Nếu B vẫn unhealthy, A chờ indefinitely (hoặc restart nếu có <code>restart: true</code>).</div>
+</details>
+</li>
+
+<li><strong>Câu 3:</strong> Smoke test kiểm tra những gì?
+<details class="soc">
+<summary>Xem đáp án</summary>
+<div class="soc-body">Smoke test kiểm tra: (1) HTTP status của <code>/health</code> endpoint, (2) <code>model_loaded</code> field, (3) <code>model_version</code> khớp expected, (4) <code>/predict</code> endpoint trả về prediction hợp lệ.</div>
+</details>
+</li>
+
+<li><strong>Câu 4:</strong> Tại sao cần <code>start_period</code> cho ML service?
+<details class="soc">
+<summary>Xem đáp án</summary>
+<div class="soc-body">ML service cần thời gian để load model vào memory (có thể 30-60s cho large model). Nếu không có <code>start_period</code>, healthcheck sẽ fail liên tục trong quá trình load model và đánh dấu service là unhealthy, dù thực ra service đang khởi động bình thường.</div>
+</details>
+</li>
+
+<li><strong>Câu 5:</strong> Làm thế nào để đảm bảo database không exposed ra external network?
+<details class="soc">
+<summary>Xem đáp án</summary>
+<div class="soc-body">Sử dụng <code>internal: true</code> cho network của database, và chỉ attach database vào internal network. API attach vào cả internal và external network để bridge traffic.</div>
+</details>
+</li>
+</ol>
+
+<h3>8.6. Next lesson pointer</h3>
+<div class="knowledge-map">
+<h3>Bài tiếp theo: Lesson 21.6 — Testing ML API với pytest</h3>
+<p>Bạn đã biết cách deploy ML service với Docker Compose và verify bằng smoke tests. Bài tiếp theo sẽ dạy bạn viết <strong>unit tests</strong> và <strong>integration tests</strong> bằng pytest để xác minh service logic trước khi deploy. Bạn sẽ học:</p>
+<ul>
+<li>Viết test cho FastAPI endpoints với <code>TestClient</code></li>
+<li>Mock database và model dependencies</li>
+<li>Đo code coverage và đảm bảo coverage cao</li>
+<li>Integrate pytest vào CI/CD pipeline</li>
+</ul>
+</div>
+
+<div class="mini-project">
+<h3>Mini Project: Deploy ML API với Healthcheck & Smoke Test</h3>
+<p><strong>Mục tiêu:</strong> Xây dựng docker-compose stack với FastAPI ML API + PostgreSQL, healthcheck, service dependencies, và smoke test.</p>
+<p><strong>Requirements:</strong></p>
+<ol>
+<li>Dockerfile multi-stage cho FastAPI service với model loading</li>
+<li>docker-compose.yml với api, db, smoke_test services</li>
+<li>Healthcheck cho cả api và db với parameters phù hợp</li>
+<li>depends_on với condition: service_healthy cho api → db</li>
+<li>Custom network ml_network với isolation cho db</li>
+<li>Named volumes cho postgres data và api logs</li>
+<li>Smoke test script verify /health, model_loaded, predict endpoint</li>
+</ol>
+<p><strong>Acceptance criteria:</strong></p>
+<ul>
+<li><code>docker compose up -d</code> → tất cả services healthy trong &lt;30s</li>
+<li><code>docker compose run --rm smoke_test</code> → exit code 0</li>
+<li>API respond &lt;50ms cho /health endpoint</li>
+<li>Database không exposed ra external network</li>
+</ul>
+</div>
+
+<p class="muted" style="margin-top:16px; border-top:1px solid #e2e8f0; padding-top:12px">
+<strong>Run label:</strong> PRECOMPUTED FROM PYTHON — metrics trong lesson được compute bằng <code>python3 compute_numbers.py</code> (numbers_output.json).
+</p>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

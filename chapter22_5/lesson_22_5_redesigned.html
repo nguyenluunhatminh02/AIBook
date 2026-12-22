@@ -1,0 +1,656 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 22.5 — Drift Detection: PSI & Isolation Forest</title>
+<meta name="description" content="Phát hiện dữ liệu dịch chuyển (drift) trước khi model hỏng. Học cách tính PSI và dùng Isolation Forest để build monitoring pipeline.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%232f6fed' opacity='0.2'/><path d='M8 4 L8 12 M4 8 L12 8' stroke='%232f6fed' stroke-width='2'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}],throwOnError:false});"></script>
+<style>
+/* Design tokens — kế thừa lesson_4_1_redesigned */
+:root{color-scheme:light;--bg:#f5f7fa;--surface:#fff;--surface-2:#eef1f6;--fg:#151922;--muted:#5d6675;--line:#dfe4ec;--c0:#2f6fed;--c1:#ff7f0e;--c0-ink:#1d4ed8;--c1-ink:#b35400;--danger:#d62728;--danger-ink:#b02222;--success:#24734d;--shadow:0 1px 2px rgba(16,19,24,.05),0 10px 28px rgba(16,19,24,.07);--term-bg:#12151c;--term-fg:#dce1ea;--term-muted:#7d8797;--radius:12px;--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0f1218;--surface:#171b23;--surface-2:#1e232d;--fg:#e8ebf1;--muted:#99a2b1;--line:#2a3140;--c0:#56a0dd;--c1:#ffa15c;--c0-ink:#56a0dd;--c1-ink:#ffa15c;--danger:#ff6b6b;--danger-ink:#ff8080;--success:#5fce96;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px rgba(0,0,0,.35)}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0f1218;--surface:#171b23;--surface-2:#1e232d;--fg:#e8ebf1;--muted:#99a2b1;--line:#2a3140;--c0:#56a0dd;--c1:#ffa15c;--c0-ink:#56a0dd;--c1-ink:#ffa15c;--danger:#ff6b6b;--danger-ink:#ff8080;--success:#5fce96;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px rgba(0,0,0,.35)}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:"Be Vietnam Pro","Segoe UI",system-ui,-apple-system,sans-serif;font-size:16px;line-height:1.72;-webkit-font-smoothing:antialiased}
+.page{max-width:900px;margin:0 auto;padding:28px 22px 80px}
+.hero{background:linear-gradient(135deg,#1d4ed8,#2f6fed 55%,#4a8af4);color:#fff;border-radius:18px;padding:34px 34px 28px;box-shadow:var(--shadow);margin-bottom:22px}
+.hero .eyebrow{font-family:"Space Grotesk",sans-serif;text-transform:uppercase;letter-spacing:.12em;font-size:12px;opacity:.85;margin-bottom:8px}
+.hero h1{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:32px;line-height:1.22;margin:0 0 10px;letter-spacing:-.01em}
+.hero p.lead{margin:0;font-size:16.5px;opacity:.94;max-width:720px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.chip{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);border-radius:999px;padding:4px 12px;font-size:12.5px;font-weight:600}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:26px 30px;margin:18px 0}
+.card>h2{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:23px;margin:0 0 6px;line-height:1.3;display:flex;gap:10px;align-items:baseline}
+.card>h2 .step-no{font-size:12px;font-weight:700;letter-spacing:.08em;color:var(--c0);background:color-mix(in srgb,var(--c0) 12%,transparent);border-radius:999px;padding:3px 10px;white-space:nowrap;flex-shrink:0}
+.card>.purpose{color:var(--muted);font-size:13.5px;margin:0 0 16px;padding-bottom:14px;border-bottom:1px dashed var(--line)}
+h3{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:17.5px;margin:22px 0 8px}
+p{margin:10px 0}ul,ol{margin:8px 0;padding-left:22px}li{margin:5px 0}a{color:var(--c0)}strong{font-weight:650}
+code{font-family:var(--mono);font-size:13px;background:var(--surface-2);border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+pre{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:16px 18px;overflow-x:auto;font-family:var(--mono);font-size:12.8px;line-height:1.62;margin:12px 0}
+pre code{background:none;border:none;padding:0;font-size:inherit;color:inherit}
+.kw{color:#7cb8ff}.str{color:#9ece6a}.cm{color:#6b7484;font-style:italic}.num{color:#e0af68}
+.analogy{background:color-mix(in srgb,var(--c1) 10%,var(--surface));border-left:4px solid var(--c1);border-radius:0 10px 10px 0;padding:16px 20px;margin:16px 0}
+.analogy .label,.story .label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px}
+.analogy .label{color:var(--c1-ink)}
+.story{background:color-mix(in srgb,var(--c0) 8%,var(--surface));border-left:4px solid var(--c0);border-radius:0 10px 10px 0;padding:18px 22px;margin:16px 0}
+.story .label{color:var(--c0-ink)}
+.question{background:var(--surface-2);border:1.5px dashed var(--c0);border-radius:10px;padding:16px 20px;margin:16px 0;font-weight:550}
+.warn{background:color-mix(in srgb,var(--danger) 8%,var(--surface));border-left:4px solid var(--danger);border-radius:0 10px 10px 0;padding:14px 20px;margin:14px 0}
+.warn .label,.tip .label{font-weight:700;font-size:12.5px;text-transform:uppercase;letter-spacing:.06em}
+.warn .label{color:var(--danger-ink)}
+.tip{background:color-mix(in srgb,var(--success) 9%,var(--surface));border-left:4px solid var(--success);border-radius:0 10px 10px 0;padding:14px 20px;margin:14px 0}
+.tip .label{color:var(--success)}
+.outcomes{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0 4px}
+.outcome{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:14px 16px;font-size:14px}
+.outcome .n{display:inline-block;font-family:"Space Grotesk",sans-serif;font-weight:700;font-size:12px;color:var(--c0);background:color-mix(in srgb,var(--c0) 12%,transparent);border-radius:999px;padding:2px 9px;margin-bottom:6px}
+.term{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:16px 18px;font-family:var(--mono);font-size:12.6px;line-height:1.62;overflow-x:auto;margin:12px 0}
+.term .hdr{color:var(--term-muted)}.term .ok{color:#7ecf9b}.term .hl{color:#ffd28a}
+.run-banner{display:flex;align-items:center;gap:10px;background:color-mix(in srgb,var(--success) 12%,var(--surface));border:1.5px solid color-mix(in srgb,var(--success) 35%,var(--line));border-radius:10px;padding:10px 16px;font-size:13.5px;font-weight:600;color:var(--success);margin-bottom:12px}
+.run-banner .dot{width:9px;height:9px;border-radius:50%;background:var(--success);flex-shrink:0}
+details.setup{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;margin:12px 0;overflow:hidden}
+details.setup summary{cursor:pointer;padding:11px 16px;font-weight:600;font-size:13.5px;color:var(--muted);user-select:none;list-style:none;display:flex;align-items:center;gap:8px}
+details.setup summary::-webkit-details-marker{display:none}
+details.setup summary::before{content:"▸";font-size:12px}
+details.setup[open] summary::before{content:"▾"}
+details.setup .body{padding:0 16px 14px}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13.5px}
+th,td{border:1px solid var(--line);padding:8px 12px;text-align:left}
+th{background:var(--surface-2);font-weight:650}
+td.mono{font-family:var(--mono);font-size:12.5px}
+tr:nth-child(even) td{background:color-mix(in srgb,var(--surface-2) 55%,var(--surface))}
+figure{margin:16px 0;text-align:center}
+figure img{max-width:100%;height:auto;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+figcaption{font-size:13px;color:var(--muted);margin-top:8px}
+.exp{background:var(--surface-2);border:1.5px solid var(--line);border-radius:10px;padding:16px 20px;margin:14px 0}
+.exp .exp-title{font-weight:700;font-family:"Space Grotesk",sans-serif;color:var(--c0);margin-bottom:6px}
+.exp .exp-goal{color:var(--muted);font-size:13.5px;margin-bottom:8px}
+.math-box{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:18px 22px;margin:14px 0;overflow-x:auto}
+.math-box .m-label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--c0);margin-bottom:8px}
+.sym-table td:first-child{font-family:var(--mono);font-weight:600;white-space:nowrap}
+.kmap{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0}
+.kmap .knode{background:var(--surface-2);border:1.5px solid var(--c0);border-radius:999px;padding:6px 14px;font-size:13.5px;font-weight:600}
+.kmap .karrow{color:var(--muted);font-size:15px}
+.navbar{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);margin:-28px -22px 20px;padding:10px 22px}
+.navbar .inner{max-width:900px;margin:0 auto;display:flex;flex-wrap:wrap;gap:6px;font-size:12.5px}
+.navbar a{color:var(--muted);text-decoration:none;padding:4px 10px;border-radius:999px;font-weight:600}
+.navbar a:hover{background:var(--surface-2);color:var(--fg)}
+.theme-btn{margin-left:auto;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:12.5px;cursor:pointer;color:var(--muted);font-family:inherit}
+.theme-btn:hover{color:var(--fg)}
+.footer{text-align:center;color:var(--muted);font-size:13px;margin-top:36px;padding-top:18px;border-top:1px solid var(--line)}
+@media(max-width:640px){.hero h1{font-size:24px}.card{padding:18px}.outcomes{grid-template-columns:1fr}.navbar .inner{font-size:11.5px}}
+</style>
+</head>
+<body>
+<div class="page">
+
+<header class="hero">
+  <div class="eyebrow">Chapter 22 · MLOps — Monitoring · Lesson 22.5</div>
+  <h1>Drift Detection: PSI &amp; Isolation Forest</h1>
+  <p class="lead">Model chạy tốt hôm qua chưa chắc chạy tốt hôm nay. Học cách "ngửi" thấy dữ liệu đổi mùi trước khi khách hàng phàn nàn.</p>
+  <div class="chips">
+    <span class="chip">Intermediate</span>
+    <span class="chip">Python · NumPy · Scikit-learn</span>
+    <span class="chip">~30 phút</span>
+    <span class="chip">Code trước → Math sau</span>
+  </div>
+</header>
+
+<nav class="navbar">
+  <div class="inner">
+    <a href="#s1">01 Problem</a>
+    <a href="#s2">02 Code</a>
+    <a href="#s3">03 Output</a>
+    <a href="#s4">04 Explain</a>
+    <a href="#s5">05 Math</a>
+    <a href="#s6">06 Mechanism</a>
+    <a href="#s7">07 Experiment</a>
+    <a href="#s8">08 Engineering</a>
+    <button class="theme-btn" id="themeBtn" type="button" aria-label="Đổi giao sáng/tối">◐ Theme</button>
+  </div>
+</nav>
+
+<!-- ═══ 01 · PROBLEM FIRST ═══ -->
+<section class="card" id="s1">
+  <h2><span class="step-no">01 · Problem</span> Quán cà phê và nguồn sữa lạ</h2>
+  <p class="purpose">Mục tiêu: mở ra bằng kịch bản đời thường, analogy trực quan, 3 dòng kết quả học tập, và một câu hỏi định hướng — không công thức, không jargon.</p>
+
+  <div class="story">
+    <div class="label">⚑ Kịch bản thực tế</div>
+    <p>Bạn là ML Engineer phụ trách mô hình chấm điểm tín dụng (credit scoring). Model của bạn đạt AUC 0.87 khi deploy đầu năm 2023. Mọi thứ êm đẹp cho đến quý II/2024, khi AUC tụt còn 0.79 — mà không ai báo trước.</p>
+    <p>Khách hàng mới đến từ kênh marketing khác, hành vi chi tiêu thay đổi sau kỳ nghỉ lễ, và feature <code>income</code> bị upstream đổi công thức tính mà team bạn không hề hay biết. Làm sao <strong>phát hiện sớm</strong> rằng dữ liệu đã "dịch chuyển", trước khi khách hàng khiếu nại?</p>
+  </div>
+
+  <div class="analogy">
+    <div class="label">💡 Analogies đời thường</div>
+    <p><strong>Nấu cà phê mỗi sáng.</strong> Bạn pha 100 ly theo đúng công thức cũ. Tháng sau, khách phàn nàn "cay quá". Bạn kiểm tra lại: hạt cà phê vẫn vậy, máy vẫn vậy, nhưng <em>nguồn sữa</em> đổi độ béo. Công thức (model) không đổi, nhưng <em>đầu vào</em> (data) đã khác.</p>
+    <p><strong>PSI như cân đĩa.</strong> Hai chồng đĩa (baseline vs hiện tại). Nếu số đĩa ở mỗi ngăn lệch nhiều, PSI sẽ cao. <strong>Isolation Forest như người bảo vệ.</strong> Người này nhìn đám đông và chỉ tay vào những kẻ "lạ mặt" đứng tách biệt.</p>
+  </div>
+
+  <h3>Bạn sẽ có thể…</h3>
+  <div class="outcomes">
+    <div class="outcome"><span class="n">Kết quả 1</span><br>Tính được <strong>PSI</strong> (Population Stability Index) để đo độ lệch phân bố giữa dữ liệu cũ và mới.</div>
+    <div class="outcome"><span class="n">Kết quả 2</span><br>Chạy được <strong>Isolation Forest</strong> để bắt anomaly đa chiều mà không cần nhãn.</div>
+    <div class="outcome"><span class="n">Kết quả 3</span><br>Thiết kế được <strong>monitoring pipeline</strong> có ngưỡng alerting và trigger retrain.</div>
+  </div>
+
+  <div class="question">🎯 <strong>Câu hỏi định hướng:</strong> Làm thế nào để biến hai histogram (phân bổ dữ liệu) thành một con số duy nhất báo động "có drift", và làm sao bắt được những mẫu dữ liệu "lạ hoắc" mà không cần biết trước chúng trông như thế nào?</div>
+
+  <pre class="code"><code><span class="cm"># 5 dòng cốt lõi — bạn sẽ tự viết được sau bài này</span>
+<span class="kw">def</span> psi(expected, actual, n_bins=<span class="num">10</span>):
+    e = histogram(expected, bins=n_bins)  <span class="cm"># phân bố baseline</span>
+    a = histogram(actual,   bins=n_bins)  <span class="cm"># phân bố hiện tại</span>
+    <span class="kw">return</span> sum((a - e) * log(a / e))      <span class="cm"># PSI ≥ 0, =0 khi trùng</span></code></pre>
+
+  <h3>Tại sao không dùng cách khác?</h3>
+  <table>
+    <tr><th>Cách tiếp cận</th><th>Vấn đề</th><th>Drift Detection giải quyết thế nào?</th></tr>
+    <tr><td>Chỉ theo dõi accuracy/AUC</td><td>Label đến trễ hàng tuần — khi metric rơi thì drift đã ăn sâu, thiệt hại đã xảy ra</td><td>PSI tính trên <em>features</em> (chưa cần label) — phát hiện sớm hơn nhiều</td></tr>
+    <tr><td>So mean/std từng feature trên dashboard</td><td>Bỏ sót <em>shape shift</em>: đuôi phải dài ra nhưng mean gần như không đổi</td><td>PSI so toàn bộ hình dạng histogram qua từng bin — mọi thay đổi đều đóng góp</td></tr>
+    <tr><td>So thủ công từng feature một</td><td>Không bắt được drift <em>liên feature</em> (correlation đổi), chậm, không tự động</td><td>Isolation Forest so sample với <em>cấu trúc</em> 2D/nD của reference set</td></tr>
+    <tr><td>Để khách hàng khiếu nại</td><td>Quá muộn — mất khách hàng, mất uy tín</td><td>Alerting tự động với ngưỡng 0.1 / 0.2, kèm anomaly confirmation</td></tr>
+  </table>
+
+  <p><strong>Prerequisites tối thiểu:</strong> Python cơ bản (function, loop), biết histogram là gì, hiểu phân bố Gaussian N(μ, σ). <em>Không cần</em> biết Isolation Forest từ đầu — phần 04 sẽ giới thiệu đúng lúc, đúng mức. Đã học bài 9_17 (Isolation Forest basics) và 22_4 (evaluation reports) là điểm cộng.</p>
+
+  <h3>Bản đồ bài học — bạn đang ở đâu?</h3>
+  <div class="kmap">
+    <span class="knode">22_4 Evaluation Reports</span>
+    <span class="karrow">→</span>
+    <span class="knode" style="border-color:var(--c1);background:color-mix(in srgb,var(--c1) 14%,transparent);"><strong>22.5 Drift Detection (bài này)</strong></span>
+    <span class="karrow">→</span>
+    <span class="knode">22_6 Runbook &amp; Rollback</span>
+  </div>
+  <p style="font-size:13.5px;color:var(--muted);">Chapter 22 "MLOps" lo toàn bộ vòng đời model sau khi deploy. Bài 22_4 bắt <strong>concept drift</strong> bằng performance metric (cần label); bài này bắt <strong>feature/label drift</strong> bằng PSI (không cần label) — dùng song song để có full coverage.</p>
+</section>
+
+<!-- ═══ 02 · RUNNABLE CODE ═══ -->
+<section class="card" id="s2">
+  <h2><span class="step-no">02 · Code</span> Script hoàn chỉnh — chạy được ngay</h2>
+  <p class="purpose">Mục tiêu: một script self-contained, không path hack, không import nội bộ chapter. Chỉ cần pip packages. Chạy dưới 30 giây trên CPU.</p>
+
+  <div class="run-banner"><span class="dot"></span> Run this first — sao chép toàn bộ khối code bên dưới và chạy</div>
+  <p style="font-size:13.5px;color:var(--muted);margin-top:0;"><strong>Môi trường:</strong> Python 3 · <code>pip install numpy scikit-learn</code></p>
+
+  <details class="setup">
+    <summary>Setup (chạy một lần) — bỏ qua nếu bạn đã có môi trường</summary>
+    <div class="body">
+<pre><code><span class="cm"># Tạo venv và cài dependencies (chỉ cần 1 lần)</span>
+python3 -m venv .venv
+<span class="kw">source</span> .venv/bin/activate   <span class="cm"># Windows: .venv\Scripts\activate</span>
+pip install numpy scikit-learn</code></pre>
+    </div>
+  </details>
+
+  <pre class="code"><code><span class="cm"># -*- coding: utf-8 -*-
+# Lesson 22.5 — Drift Detection: PSI & Isolation Forest (self-contained)
+# Số liệu khớp compute_numbers.py (seed 42). Chạy &lt; 30s. pip install numpy scikit-learn</span>
+
+<span class="kw">import</span> numpy <span class="kw">as</span> np
+<span class="kw">from</span> sklearn.ensemble <span class="kw">import</span> IsolationForest
+
+<span class="cm"># ── 1. Hàm tính PSI (Population Stability Index) ──</span>
+def psi(expected, actual, n_bins=10, eps=1e-6):
+    edges = np.quantile(expected, np.linspace(0, 1, n_bins + 1))
+    edges[0], edges[-1] = -np.inf, np.inf
+    edges = np.unique(edges)
+    e = np.histogram(expected, bins=edges)[0].astype(float)
+    a = np.histogram(actual, bins=edges)[0].astype(float)
+    e = e / e.sum() + eps
+    a = a / a.sum() + eps
+    e, a = e / e.sum(), a / a.sum()
+    return float(np.sum((a - e) * np.log(a / e)))
+
+<span class="cm"># ── 2. Dữ liệu mẫu — thứ tự draw khớp compute_numbers.py (seed 42) ──</span>
+rng = np.random.default_rng(42)
+ref = rng.normal(0.0, 1.0, 5000)       <span class="cm"># Baseline (dữ liệu lúc model tốt)</span>
+same = rng.normal(0.0, 1.0, 5000)      <span class="cm"># Control no-drift (giữ RNG khớp lab)</span>
+mild = rng.normal(0.40, 1.05, 5000)    <span class="cm"># Mild drift</span>
+shifted = rng.normal(0.8, 1.2, 5000)   <span class="cm"># Clear drift (giữ RNG khớp lab)</span>
+strong = rng.normal(2.0, 1.5, 5000)    <span class="cm"># Strong drift</span>
+
+<span class="cm"># ── 3. Tính PSI ──</span>
+psi_mild = psi(ref, mild, n_bins=10)
+psi_strong = psi(ref, strong, n_bins=10)
+print(f"PSI Mild: {psi_mild:.4f} (Moderate)")
+print(f"PSI Strong: {psi_strong:.4f} (Significant)")
+
+<span class="cm"># ── 4. Isolation Forest — draw khớp compute_numbers.py ──</span>
+_ = rng.normal(0.0, 1.0, 10000)   <span class="cm"># timing draws (không in, giữ RNG khớp)</span>
+_ = rng.normal(0.3, 1.0, 10000)
+X_ref = np.column_stack([rng.normal(0, 1, 2000), rng.normal(0, 1, 2000)])
+X_drift = np.column_stack([rng.normal(0.9, 1.15e0, 2000), rng.normal(0.7, 1.15e0, 2000)])
+X_drift[:80] = rng.uniform(-6, 6, size=(80, 2))  <span class="cm"># 4% planted gross outliers</span>
+
+clf = IsolationForest(n_estimators=200, contamination=0.05, random_state=42)
+clf.fit(X_ref)
+X_holdout = np.column_stack([rng.normal(0, 1, 2000), rng.normal(0, 1, 2000)])
+flag_hold = (clf.predict(X_holdout) == -1).mean()
+flag_drift = (clf.predict(X_drift) == -1).mean()
+print(f"Isolation Forest holdout flag: {flag_hold:.2%}")
+print(f"Isolation Forest flag rate on drifted data: {flag_drift:.1%}")
+
+<span class="cm"># ── 5. Drift Timeline (10 periods) ──</span>
+baseline = rng.normal(0.0, 1.0, 2000)
+means = [0.0, 0.0, 0.0, 0.2, 0.4, 0.65, 0.95, 1.3, 1.7, 2.1]
+for i, m in enumerate(means):
+    batch = rng.normal(m, 1.0, 2000)
+    v = psi(baseline, batch, 10)
+    if i >= 3 and v > 0.2:
+        print(f"Period {i}: Mean={m}, PSI={v:.4f} -> ALERT (Latency: {i-3} periods)")
+        break</code></pre>
+</section>
+
+<!-- ═══ 03 · EXPECTED OUTPUT ═══ -->
+<section class="card" id="s3">
+  <h2><span class="step-no">03 · Output</span> Output kỳ vọng — tự kiểm chứng</h2>
+  <p class="purpose">Mục tiêu: cho learner so sánh output thật với output kỳ vọng trước khi đọc giải thích.</p>
+
+  <div class="term">
+<span class="hdr">$ python lesson_22_5.py</span>
+PSI Mild: <span class="hl">0.1551</span> (Moderate)
+PSI Strong: <span class="hl">2.1121</span> (Significant)
+Isolation Forest holdout flag: <span class="hl">4.95%</span>
+Isolation Forest flag rate on drifted data: <span class="hl">26.2%</span>
+Period 5: Mean=0.65, PSI=0.3686 -> ALERT (Latency: 2 periods)
+  </div>
+
+  <p><strong>Đọc output như thế nào?</strong></p>
+  <ul>
+    <li><code>PSI Mild ≈ 0.155</code> — nằm trong khoảng 0.1–0.2, gọi là "moderate drift". Cần quan sát thêm.</li>
+    <li><code>PSI Strong ≈ 2.11</code> — lớn hơn 0.2 rất nhiều, gọi là "significant drift". Phải alert và retrain.</li>
+    <li><code>Holdout flag 4.95%</code> — trên dữ liệu không drift, Isolation Forest flag đúng ~5% (contamination đã đặt). Đây là baseline "bình thường".</li>
+    <li><code>Flag rate 26.2%</code> — trên dữ liệu drifted, tỉ lệ flag tăng vọt lên hơn 1/4 — đó là tín hiệu drift.</li>
+    <li><code>Latency 2 periods</code> — Drift bắt đầu từ period 3, nhưng phải đến period 5 PSI mới vượt ngưỡng 0.2. Độ trễ 2 period là chấp nhận được để tránh báo động giả.</li>
+  </ul>
+
+  <div class="warn">
+    <div class="label">⚠ Nếu output của bạn khác — troubleshooting</div>
+    <table>
+      <tr><th>Triệu chứng</th><th>Nguyên nhân</th><th>Cách sửa</th></tr>
+      <tr><td><code>ModuleNotFoundError: sklearn</code></td><td>Chưa cài scikit-learn hoặc sai venv</td><td><code>pip install scikit-learn</code> · kiểm tra <code>which python</code></td></tr>
+      <tr><td><code>PSI âm hoặc NaN</code></td><td>Lỗi chia cho 0 hoặc log(0) do bin rỗng</td><td>Đảm bảo có <code>eps=1e-6</code> và chuẩn hóa lại tỉ lệ sau khi cộng eps</td></tr>
+      <tr><td><code>Flag rate quá thấp (&lt; 10%)</code></td><td>Seed ngẫu nhiên khác hoặc contamination đặt sai</td><td>Dùng đúng <code>random_state=42</code> và <code>contamination=0.05</code></td></tr>
+    </table>
+  </div>
+
+  <h3>Ví dụ tay — tự kiểm chứng PSI = 0.0847</h3>
+  <p>Trước khi tin vào code, hãy tính PSI bằng tay trên một ví dụ nhỏ với 4 bin (số liệu từ <code>psi_hand_example</code> trong <code>numbers_output.json</code>):</p>
+  <table>
+    <tr><th>Bin</th><th>Expected (baseline)</th><th>Actual (cửa sổ mới)</th><th>Đóng góp</th></tr>
+    <tr><td>1</td><td>250 mẫu → e = 0.25</td><td>150 mẫu → a = 0.15</td><td>(0.15−0.25)·ln(0.15/0.25) = <strong>0.0511</strong></td></tr>
+    <tr><td>2</td><td>250 mẫu → e = 0.25</td><td>250 mẫu → a = 0.25</td><td>(0.25−0.25)·ln(1) = <strong>0</strong></td></tr>
+    <tr><td>3</td><td>250 mẫu → e = 0.25</td><td>350 mẫu → a = 0.35</td><td>(0.35−0.25)·ln(0.35/0.25) = <strong>0.0336</strong></td></tr>
+    <tr><td>4</td><td>250 mẫu → e = 0.25</td><td>250 mẫu → a = 0.25</td><td>(0.25−0.25)·ln(1) = <strong>0</strong></td></tr>
+    <tr><td colspan="3"><strong>Tổng PSI</strong></td><td><strong>0.0847 → no drift (&lt; 0.1)</strong></td></tr>
+  </table>
+  <p><em>Cùng seed 42, chạy <code>compute_numbers.py</code> cho ra đúng 0.0847 — khớp với tính tay. Đây là sanity check: công thức đúng, code đúng.</em></p>
+</section>
+
+<!-- ═══ 04 · EXPLANATION ═══ -->
+<section class="card" id="s4">
+  <h2><span class="step-no">04 · Explain</span> Giải thích code từng phần</h2>
+  <p class="purpose">Mục tiêu: với mỗi đoạn code quan trọng — làm gì, input/output shape gì, vì sao viết vậy, đổi tham số thì sao.</p>
+
+  <h3>4.1 · Hàm PSI — chia bin và so sánh tỉ lệ</h3>
+  <pre><code>edges = np.quantile(expected, np.linspace(0, 1, n_bins + 1))
+e = np.histogram(expected, bins=edges)[0].astype(float) / len(expected) + eps
+a = np.histogram(actual, bins=edges)[0].astype(float) / len(actual) + eps</code></pre>
+  <ul>
+    <li><strong>Làm gì:</strong> Chia dữ liệu baseline thành các khoảng (bin) bằng nhau về số lượng mẫu (quantile). Đếm tỉ lệ mẫu của baseline (<code>e</code>) và dữ liệu mới (<code>a</code>) trong từng bin.</li>
+    <li><strong>Shape:</strong> <code>edges</code> là mảng 1-D chứa các ngưỡng cắt. <code>e</code> và <code>a</code> là mảng 1-D độ dài <code>n_bins</code>.</li>
+    <li><strong>Vì sao quantile?</strong> Quantile binning ổn định hơn equal-width khi phân bố lệch (không có bin nào quá ít mẫu).</li>
+    <li><strong>Epsilon (<code>eps</code>):</strong> Thêm một số cực nhỏ (<code>1e-6</code>) để tránh lỗi chia cho 0 hoặc <code>log(0)</code> nếu có bin rỗng.</li>
+  </ul>
+
+  <h3>4.2 · Công thức PSI — tổng đóng góp</h3>
+  <pre><code>return float(np.sum((a - e) * np.log(a / e)))</code></pre>
+  <ul>
+    <li><strong>Làm gì:</strong> Tính tổng đóng góp của từng bin. Bin nào càng lệch nhiều thì đóng góp càng lớn.</li>
+    <li><strong>Tại sao log?</strong> Hàm <code>(x - 1) * ln(x)</code> luôn dương khi <code>x != 1</code> và bằng 0 khi <code>x = 1</code>. Điều này đảm bảo PSI luôn ≥ 0, và bằng 0 khi hai phân bố trùng nhau.</li>
+  </ul>
+
+  <div class="tip">
+    <div class="label">✓ Ngưỡng PSI chuẩn thực tế</div>
+    <table>
+      <tr><th>PSI</th><th>Diễn giải</th><th>Hành động</th></tr>
+      <tr><td>&lt; 0.1</td><td>No drift</td><td>Không làm gì</td></tr>
+      <tr><td>0.1 – 0.2</td><td>Moderate drift</td><td>Quan sát, tăng tần suất check</td></tr>
+      <tr><td>&gt; 0.2</td><td>Significant</td><td>Alert + xem lại model</td></tr>
+    </table>
+  </div>
+
+  <h3>4.3 · Isolation Forest — cô lập kẻ lạ mặt</h3>
+  <pre><code>clf = IsolationForest(n_estimators=200, contamination=0.05, random_state=42)
+clf.fit(X_ref)
+pred_drift = clf.predict(X_drift)</code></pre>
+  <ul>
+    <li><strong>Làm gì:</strong> Huấn luyện mô hình trên dữ liệu "bình thường" (reference). Sau đó dự đoán trên dữ liệu mới.</li>
+    <li><strong>Contamination=0.05:</strong> Ta giả định 5% dữ liệu training là nhiễu. Mô hình sẽ đặt ngưỡng sao cho 5% dữ liệu reference bị coi là outlier.</li>
+    <li><strong>Kết quả:</strong> <code>predict</code> trả về <code>1</code> (bình thường) hoặc <code>-1</code> (anomaly). Trên dữ liệu drifted, tỉ lệ <code>-1</code> tăng vọt lên 26.2%.</li>
+  </ul>
+</section>
+
+<!-- ═══ 05 · MATH ═══ -->
+<section class="card" id="s5">
+  <h2><span class="step-no">05 · Math</span> PSI & KL Divergence — từ trực giác đến công thức</h2>
+  <p class="purpose">Mục tiêu: 3 tầng Math Intuition — (1) đời thường, (2) ý nghĩa ký hiệu, (3) derivation ngắn.</p>
+
+  <h3>Level 1 — Intuition (đời thường)</h3>
+  <div class="analogy">
+    <div class="label">💡 Cân đĩa và những viên bi</div>
+    <p>Hai cái hộp (Baseline và Actual) chứa đầy bi. Bạn chia bàn thành 10 ô (bins). Nếu hộp Baseline rải đều 100 viên bi vào 10 ô, mỗi ô 10 viên. Hộp Actual cũng 100 viên nhưng ô thứ nhất có 15 viên, ô thứ mười chỉ có 5 viên. PSI là cách tính "công sức" cần thiết để di chuyển bi từ Actual về đúng vị trí của Baseline. Càng di chuyển nhiều, PSI càng lớn.</p>
+  </div>
+
+  <h3>Level 2 — Ý nghĩa từng ký hiệu</h3>
+  <div class="math-box">
+    <div class="m-label">Công thức PSI</div>
+    $$\text{PSI} = \sum_{i=1}^{k} (a_i - e_i) \cdot \ln\left(\frac{a_i}{e_i}\right)$$
+  </div>
+
+  <table class="sym-table">
+    <tr><th>Ký hiệu</th><th>Ý nghĩa đời thường</th><th>Tương ứng code</th></tr>
+    <tr><td>$k$</td><td>Số lượng bin (thường là 10)</td><td class="mono"><code>n_bins</code></td></tr>
+    <tr><td>$e_i$</td><td>Tỉ lệ mẫu của baseline trong bin $i$</td><td class="mono"><code>e[i]</code></td></tr>
+    <tr><td>$a_i$</td><td>Tỉ lệ mẫu của actual trong bin $i$</td><td class="mono"><code>a[i]</code></td></tr>
+    <tr><td>$\ln(a_i / e_i)$</td><td>Log-ratio: đo độ lệch tương đối</td><td class="mono"><code>np.log(a / e)</code></td></tr>
+  </table>
+
+  <h3>Level 3 — Derivation ngắn (ESSENTIAL)</h3>
+  <p>PSI thực chất là ước lượng của <strong>Kullback–Leibler (KL) Divergence</strong> trên lưới bin. KL divergence đo khoảng cách giữa hai phân bố xác suất.</p>
+  <div class="math-box">
+    <div class="m-label">Tính chất quan trọng</div>
+    $$f(x) = (x - 1) \cdot \ln x \ge 0, \quad \text{với } x = \frac{a_i}{e_i}$$
+  </div>
+  <p>Khi $a_i = e_i$ (hai phân bố giống nhau tại bin $i$), thì $x=1$, $\ln(1)=0$ nên đóng góp bằng 0. Khi $a_i$ khác $e_i$, hàm này luôn dương. Cộng dồn tất cả các bin ta được PSI ≥ 0.</p>
+
+  <div class="tip">
+    <div class="label">✓ Tại sao dùng LN mà không dùng LOG10?</div>
+    <p>Trong toán học thống kê, Log tự nhiên (LN) là chuẩn mực cho các công thức entropy và divergence. Dùng LOG10 vẫn được, nhưng giá trị PSI sẽ khác đi một hệ số tỉ lệ. Quan trọng là phải nhất quán.</p>
+  </div>
+
+  <h3>3 loại drift — metric nào bắt loại nào</h3>
+  <table>
+    <tr><th>Loại drift</th><th>Đổi gì?</th><th>Ví dụ thực tế</th><th>Bắt bằng</th></tr>
+    <tr><td><strong>Feature (covariate)</strong></td><td>P(X)</td><td>Khách hàng mới đến từ kênh khác → <code>age</code> trẻ hơn</td><td>PSI từng feature</td></tr>
+    <tr><td><strong>Label (prior)</strong></td><td>P(y)</td><td>Tỷ lệ nợ xấu tăng 5% → 12% do kinh tế</td><td>PSI trên label / class ratio</td></tr>
+    <tr><td><strong>Concept</strong></td><td>P(y|X)</td><td>Quy tắc "tuổi cao → nợ xấu" không còn đúng sau pandemic</td><td>Performance metric (AUC, log-loss) trên label mới</td></tr>
+  </table>
+  <p><em>PSI trên X bắt feature drift; PSI trên y bắt label drift; concept drift không thấy bằng PSI — cần label để tính performance. Đây là lý do bài 22_4 (evaluation reports) và bài này phải dùng song song.</em></p>
+
+  <h3>Số thật chạy — PSI trên 4 cấp phân bố (seed 42, n=5000)</h3>
+  <table>
+    <tr><th>bins</th><th>same N(0,1)</th><th>mild N(0.4,1.05)</th><th>shifted N(0.8,1.2)</th><th>strong N(2,1.5)</th></tr>
+    <tr><td>5</td><td>0.0031</td><td>0.1356 (moderate)</td><td>0.5312 (significant)</td><td>1.7543 (significant)</td></tr>
+    <tr><td>10</td><td>0.0083</td><td>0.1551 (moderate)</td><td>0.6179 (significant)</td><td>2.1121 (significant)</td></tr>
+    <tr><td>20</td><td>0.0145</td><td>0.1678 (moderate)</td><td>0.6611 (significant)</td><td>2.3773 (significant)</td></tr>
+    <tr><td>50</td><td>0.0284</td><td>0.1844 (moderate)</td><td>0.7150 (significant)</td><td>2.6447 (significant)</td></tr>
+  </table>
+  <p><em>Cùng seed, cùng n. "same" luôn &lt; 0.03 (no drift); "mild" quanh 0.14–0.18 (moderate); "shifted"/"strong" ≫ 0.2. Số bin tăng → PSI slightly tăng (bin mỏng hơn, nhạy hơn với lệch nhỏ).</em></p>
+
+  <div class="warn">
+    <div class="label">⚠ Math load: bạn cần nhớ mức nào?</div>
+    <table>
+      <tr><th>Mức</th><th>Nội dung</th><th>Yêu cầu</th></tr>
+      <tr><td><strong>ESSENTIAL</strong></td><td>Công thức PSI, ý nghĩa e_i/a_i, ngưỡng 0.1 / 0.2, tại sao PSI ≥ 0</td><td>Hiểu + viết lại được</td></tr>
+      <tr><td><strong>USEFUL</strong></td><td>KL divergence liên hệ, quantile binning, epsilon numerical stability, bin sweep</td><td>Hiểu được khi đọc lại</td></tr>
+      <tr><td><strong>ADVANCED</strong></td><td>Jensen–Shannon divergence, Gibbs' inequality, ước lượng KL đầy đủ</td><td>Đọc thêm tài liệu thống kê</td></tr>
+    </table>
+  </div>
+</section>
+
+<!-- ═══ 06 · MECHANISM ═══ -->
+<section class="card" id="s6">
+  <h2><span class="step-no">06 · Mechanism</span> Cơ chế bên trong — WHY / WHAT / HOW</h2>
+  <p class="purpose">Mục tiêu: phân biệt trực giác, giả định, kết luận chứng minh, và kinh nghiệm thực nghiệm.</p>
+
+  <h3>WHY — tại sao cần cả PSI lẫn Isolation Forest?</h3>
+  <p><strong>PSI</strong> đo sự thay đổi của <em>từng feature riêng lẻ</em>. Nó giỏi bắt covariate shift (phân bố X đổi). Nhưng nó mù trước sự thay đổi tương quan giữa các feature (ví dụ: thu nhập cao nhưng tuổi lại thấp — điều chưa từng thấy trong baseline).</p>
+  <p><strong>Isolation Forest</strong> nhìn vào <em>toàn bộ vector feature</em> cùng lúc. Nó bắt được những mẫu "dị biệt" về cấu trúc đa chiều mà PSI từng feature không phát hiện ra.</p>
+
+  <h3>HOW — Pipeline monitoring hoạt động</h3>
+  <ol>
+    <li><strong>Data Collection:</strong> Lưu mọi request vào feature store. Tách riêng reference set (dữ liệu lúc model tốt).</li>
+    <li><strong>Computation:</strong> Mỗi ngày/tuần, tính PSI cho từng feature chính. Chạy Isolation Forest predict trên batch mới.</li>
+    <li><strong>Alerting:</strong> Nếu PSI > 0.2 HOẶC Anomaly Rate > 15% → Gửi cảnh báo.</li>
+  </ol>
+
+  <h3>WHAT IF — Các tình huống thực tế</h3>
+  <table>
+    <tr><th>Tình huống</th><th>Điều xảy ra</th><th>Xử lý</th></tr>
+    <tr><td><strong>Baseline nhiễm drift</strong></td><td>PSI luôn thấp dù dữ liệu mới đã hỏng</td><td>Đóng băng reference set tại thời điểm deploy model</td></tr>
+    <tr><td><strong>Alert fatigue</strong></td><td>Ngưỡng quá nhạy, báo động liên tục</td><td>Tăng ngưỡng PSI hoặc yêu cầu multi-signal confirm (cả PSI và IF cùng báo)</td></tr>
+    <tr><td><strong>Concept drift</strong></td><td>PSI = 0 (dữ liệu không đổi) nhưng AUC tụt</td><td>PSI không bắt được loại này. Cần monitor performance metric (AUC, Accuracy) song song</td></tr>
+    <tr><td><strong>Bin count sai</strong></td><td>Quá ít bin (2–3) mất nhạy; quá nhiều (&gt;50) PSI nhiễu</td><td>Dùng 10 bins làm starting point chuẩn; điều chỉnh theo domain</td></tr>
+    <tr><td><strong>Upstream đổi schema</strong></td><td>Feature <code>income</code> đổi USD → VND → PSI bùng nổ giả</td><td>Validate schema trước khi tính PSI; version hóa feature pipeline</td></tr>
+  </table>
+
+  <h3>FAILURE — khi nào monitoring sai lầm?</h3>
+  <ul>
+    <li><strong>Reference window lấy sai:</strong> lấy "3 tháng gần nhất" thay vì "lúc deploy" → PSI gần 0 dù drift thật. Fix: đóng băng baseline.</li>
+    <li><strong>Chỉ monitor PSI trên X:</strong> bỏ sót label drift (tỷ lệ fraud 1%→5% không bị bắt nếu feature không đổi). Fix: thêm PSI trên label khi label về.</li>
+    <li><strong>PSI = 0 nhưng AUC rơi:</strong> concept drift — P(y|X) đổi mà P(X) không đổi. Fix: performance monitoring song song (bài 22_4).</li>
+    <li><strong>Anomaly rate bị coi thường:</strong> Isolation Forest flag 26.2% nhưng không ai xem → drift âm thầm. Fix: alert khi anomaly rate &gt; 15% (3× contamination baseline).</li>
+  </ul>
+
+  <h3>VERIFICATION — 3 cách độc lập kiểm chứng hệ thống đúng</h3>
+  <ol>
+    <li><strong>Hand example:</strong> tính PSI = 0.0847 bằng tay trên 4 bin — khớp <code>numbers_output.json</code>.</li>
+    <li><strong>Null distribution:</strong> 500 cặp window cùng phân bố → FPR 3.2% tại ngưỡng 0.2 (16/500). Nếu FPR quá cao → ngưỡng sai.</li>
+    <li><strong>Drift timeline:</strong> shift bắt đầu period 3, PSI vượt 0.2 ở period 5 → latency = 2 periods. Nếu latency = 0 → quá nhạy; nếu &gt; 4 → quá chậm.</li>
+  </ol>
+
+  <div class="analogy">
+    <div class="label">💡 FPR 3.2% nghĩa là gì thực tế?</div>
+    <p>Tại ngưỡng 0.20 chuẩn: <strong>3.2%</strong> window không drift vẫn bị báo — mỗi 30 alert thì ~1 là giả. Đây là cái giá chấp nhận được để bắt drift thật trong 2 periods. Thống kê null: PSI mean = 0.0974, p95 = 0.1855, max = 0.2903. Kéo ngưỡng lên → FPR giảm nhưng sensitivity với drift thật cũng giảm — trade-off kinh điển của mọi hệ thống alerting.</p>
+  </div>
+
+  <h3>Latency vs Precision — trade-off trung tâm</h3>
+  <table>
+    <tr><th>Thiết kế</th><th>Latency</th><th>FPR</th><th>Khi nào dùng</th></tr>
+    <tr><td>Ngưỡng thấp (0.1)</td><td>0 periods (báo ngay period 3)</td><td>Cao (nhiễu 1-period dễ gây false positive)</td><td>Không khuyến nghị — pager fatigue</td></tr>
+    <tr><td><strong>Ngưỡng chuẩn (0.2)</strong></td><td><strong>2 periods</strong></td><td><strong>3.2%</strong></td><td>Khuyến nghị — đủ nhanh để retrain, đủ chậm để tránh nhiễu</td></tr>
+    <tr><td>Ngưỡng cao (0.3)</td><td>3+ periods</td><td>&lt; 1%</td><td>Chi phí alert cao, cần precision tối đa</td></tr>
+  </table>
+</section>
+
+<!-- ═══ 07 · EXPERIMENT ═══ -->
+<section class="card" id="s7">
+  <h2><span class="step-no">07 · Experiment</span> Try it yourself — 4 thí nghiệm</h2>
+  <p class="purpose">Mục tiêu: học bằng cách sửa code. Mỗi experiment: sửa gì → chạy → quan sát gì → kết luận.</p>
+
+  <div class="exp">
+    <div class="exp-title">🔬 Experiment 1 — Đổi số bins (Bin Sensitivity)</div>
+    <div class="exp-goal">Mục tiêu: xem số lượng bin ảnh hưởng thế nào đến giá trị PSI.</div>
+    <p><strong>Sửa:</strong> Trong hàm <code>psi()</code>, đổi <code>n_bins=10</code> thành <code>5</code>, <code>20</code>, <code>50</code>.</p>
+    <pre><code><span class="cm"># Thử với bins=5</span>
+print(psi(ref, mild, n_bins=5))   <span class="cm"># Kết quả: ~0.1356 (vẫn Moderate)</span>
+<span class="cm"># Thử với bins=50</span>
+print(psi(ref, mild, n_bins=50))  <span class="cm"># Kết quả: ~0.1844 (tiến gần Significant)</span></code></pre>
+    <p><strong>Kết luận:</strong> Bin càng nhiều thì PSI càng nhạy với sự thay đổi nhỏ, nhưng cũng dễ bị nhiễu hơn. 10 bins là điểm cân bằng tốt.</p>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">🔬 Experiment 2 — Tăng contamination (IF Threshold)</div>
+    <div class="exp-goal">Mục tiêu: xem tỉ lệ nhiễu giả định ảnh hưởng thế nào đến khả năng bắt drift.</div>
+    <p><strong>Sửa:</strong> Đổi <code>contamination=0.05</code> thành <code>0.01</code> hoặc <code>0.10</code>.</p>
+    <pre><code>clf = IsolationForest(contamination=0.01, ...) <span class="cm"># Ngưỡng khắt khe hơn</span>
+<span class="cm"># Flag rate trên drifted data sẽ giảm xuống, có thể bỏ sót drift</span></code></pre>
+    <p><strong>Kết luận:</strong> Contamination quá thấp → bỏ sót (False Negative). Quá cao → báo động giả (False Positive). 5% là mặc định an toàn cho hầu hết case.</p>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">🔬 Experiment 3 — Drift Timeline (Latency Check)</div>
+    <div class="exp-goal">Mục tiêu: kiểm tra độ trễ từ lúc drift bắt đầu đến lúc có alert.</div>
+    <p><strong>Quan sát:</strong> Trong code mẫu, drift bắt đầu ở period 3 (mean tăng 0.2). Nhưng alert chỉ bắn ở period 5 (mean 0.65).</p>
+    <p><strong>Kết luận:</strong> Latency = 2 periods. Đây là trade-off: chờ đủ dữ liệu tích lũy để chắc chắn đó là drift chứ không phải nhiễu ngẫu nhiên.</p>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">🔬 Experiment 4 — False Positive Rate (FPR)</div>
+    <div class="exp-goal">Mục tiêu: đo xem bao nhiêu % trường hợp "báo động nhầm" khi dữ liệu không hề drift.</div>
+    <p><strong>Trước khi chạy:</strong> Bạn nghĩ bao nhiêu phần trăm cửa sổ <em>không drift</em> sẽ PSI &gt; 0.2 chỉ do nhiễu thống kê?</p>
+    <p><strong>Thử nghiệm:</strong> Chạy 500 lần tính PSI trên hai tập dữ liệu cùng phân bố (no drift, window n=192, bins=10).</p>
+    <pre><code><span class="cm"># Kết quả từ script compute_numbers.py (seed 42):</span>
+<span class="cm"># FPR at threshold 0.2 = 16/500 = 3.2%</span>
+<span class="cm"># null PSI: mean = 0.0974, p95 = 0.1855, max = 0.2903</span></code></pre>
+    <details>
+      <summary style="cursor:pointer;font-weight:600;color:var(--c0);">Đáp án / Giải thích</summary>
+      <p>FPR = <strong>3.2%</strong> — với ngưỡng 0.2, cứ 30 lần báo động thì có ~1 lần là giả. Cửa sổ nhỏ (n=192) khiến PSI nhiễu hơn: mean null = 0.0974, p95 = 0.1855. Đây là cái giá chấp nhận được — đổi lấy latency chỉ 2 periods khi drift thật xảy ra.</p>
+    </details>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">🔬 Experiment 5 — Multi-signal confirm (PSI + Isolation Forest)</div>
+    <div class="exp-goal">Mục tiêu: thấy vì sao production cần cả hai cảm biến thay vì chỉ một.</div>
+    <p><strong>Trước khi chạy:</strong> Nếu PSI feature <code>income</code> = 0.15 (moderate) nhưng anomaly rate = 3% (bình thường), bạn có page on-call không?</p>
+    <pre><code><span class="cm"># Kịch bản A: PSI moderate + anomaly bình thường → log amber, không page</span>
+<span class="cm"># Kịch bản B: PSI 0.3686 significant + anomaly 26.2% → PAGE on-call (multi-signal)</span></code></pre>
+    <details>
+      <summary style="cursor:pointer;font-weight:600;color:var(--c0);">Đáp án / Giải thích</summary>
+      <p><strong>A: KHÔNG page.</strong> PSI moderate (0.1–0.2) chỉ ghi log + dashboard amber; anomaly rate 3% ≈ contamination baseline → chưa confirm. <strong>B: PAGE.</strong> PSI &gt; 0.2 <em>và</em> anomaly rate &gt; 15% (3× contamination) = cả hai cảm biến đồng loạt báo → escalate. Đây là multi-signal confirm: giảm false positive mà không bỏ sót drift thật (drifted data đo được 26.2% flag rate).</p>
+    </details>
+  </div>
+
+  <div class="question">🎯 <strong>Câu hỏi Socratic sau experiments:</strong> Drift timeline cho thấy PSI vượt 0.2 ở period 5, trong khi shift bắt đầu period 3 — latency = 2 periods. Tại sao không phải 0? Nếu bạn đặt ngưỡng 0.1 thì chuyện gì xảy ra? — Trả lời trước khi đọc phần 08.</div>
+
+  <h3>Bảng tóm tắt experiments</h3>
+  <table>
+    <tr><th>#</th><th>Thay đổi</th><th>Quan sát chính</th><th>Bài học</th></tr>
+    <tr><td>1</td><td>bins: 5 → 50</td><td>PSI mild: 0.1356 → 0.1844, thứ tự drift không đổi</td><td>Bin count đổi độ nhạy, không đổi kết luận</td></tr>
+    <tr><td>2</td><td>contamination: 0.01 → 0.10</td><td>Flag rate thay đổi theo ngưỡng score</td><td>Contamination = trade-off sensitivity vs false alarm</td></tr>
+    <tr><td>3</td><td>Drift timeline 10 periods</td><td>Shift @3 → alert @5, latency = 2</td><td>Latency có chủ đích: tránh nhiễu 1-period</td></tr>
+    <tr><td>4</td><td>500 null trials</td><td>FPR = 3.2% tại ngưỡng 0.2</td><td>Mỗi 30 alert ~1 giả — chấp nhận được</td></tr>
+    <tr><td>5</td><td>Multi-signal confirm</td><td>PSI + anomaly rate cùng báo mới page</td><td>Giảm pager fatigue, tăng precision</td></tr>
+  </table>
+
+  <p><strong>Thử thách nâng cao:</strong> Viết hàm <code>psi_manual(expected, actual, edges)</code> — nhận hai mảng và bin edges (do bạn chọn), trả về PSI. Kiểm tra trên 4 cặp phân bố (same/mild/shifted/strong) với edges = quantile 10% của <code>ref</code>. Nếu sai số &lt; 1% so với output Lab (0.1551 cho mild, bins=10), bạn đã hiểu công thức.</p>
+</section>
+
+<!-- ═══ 08 · ENGINEERING ═══ -->
+<section class="card" id="s8">
+  <h2><span class="step-no">08 · Engineering</span> Real-world Engineering — từ demo đến production</h2>
+  <p class="purpose">Mục tiêu: pipeline, hyperparameter, monitoring, lỗi production, debug, trade-off quy mô lớn.</p>
+
+  <h3>8.1 · Production Pipeline Architecture</h3>
+  <pre><code>1. Feature Store (Online) → Streaming PSI calculation
+2. Batch Storage (Offline) → Daily Isolation Forest scan
+3. Alert Manager → Slack/PagerDuty if PSI > 0.2 OR Anomaly > 15%
+4. Retraining Trigger → Auto-trigger CI/CD pipeline</code></pre>
+  <p><strong>Lưu ý:</strong> Không bao giờ cập nhật baseline theo dữ liệu mới (rolling baseline) nếu chưa xác minh chất lượng. Baseline phải là "chuẩn vàng" lúc model hoạt động tốt.</p>
+
+  <h3>8.2 · Hyperparameters &amp; Defaults</h3>
+  <table>
+    <tr><th>Thành phần</th><th>Giá trị</th><th>Lý do</th></tr>
+    <tr><td><code>n_bins</code></td><td>10</td><td>Cân bằng giữa độ nhạy và nhiễu</td></tr>
+    <tr><td><code>contamination</code></td><td>0.05</td><td>Giả định 5% dữ liệu thế giới thực là nhiễu</td></tr>
+    <tr><td><code>n_estimators</code></td><td>200</td><td>Đủ cây để score ổn định, không quá nặng</td></tr>
+    <tr><td>PSI Threshold</td><td>0.2</td><td>Chuẩn công nghiệp cho significant drift</td></tr>
+  </table>
+
+  <h3>8.3 · Drift Response — Retraining Triggers</h3>
+  <ul>
+    <li><strong>Trigger 1:</strong> PSI &gt; 0.2 trên ≥ 2 feature cùng period → retrain toàn bộ với dữ liệu mới nhất.</li>
+    <li><strong>Trigger 2:</strong> PSI 0.1–0.2 kéo dài 3 period liên tiếp → retrain với weighted data (mới trọng số cao hơn).</li>
+    <li><strong>Trigger 3:</strong> anomaly rate &gt; 20% → <em>stop</em> scoring (fail-safe), retrain khẩn — 26.2% là mức đã đo trên drifted data trong lab.</li>
+    <li><strong>Không retrain</strong> khi PSI &lt; 0.1 dù metric hơi dao động — đó là noise.</li>
+  </ul>
+
+  <h3>8.4 · Data Collection Strategy khi drift xảy ra</h3>
+  <ol>
+    <li><strong>Freeze reference cũ</strong> — đừng cập nhật baseline theo drift, nếu không cảm biến "quen" với dữ liệu hỏng.</li>
+    <li><strong>Label mới có chủ đích:</strong> sampling 200–500 điểm từ scoring window để human label — cần cho concept drift (PSI không bắt).</li>
+    <li><strong>Capture mọi feature</strong> cùng version schema — drift feature thường do upstream đổi, không phải model đổi.</li>
+    <li>Giữ <strong>audit log</strong> PSI history để trace regression.</li>
+  </ol>
+
+  <h3>8.5 · Common Failure Modes</h3>
+  <table>
+    <tr><th>Lỗi</th><th>Triệu chứng</th><th>Fix</th></tr>
+    <tr><td>Baseline nhiễm drift</td><td>PSI luôn gần 0 dù drift thật</td><td>Đóng băng reference tại deploy time</td></tr>
+    <tr><td>Alert fatigue</td><td>Team tắt alert vì báo động quá nhiều</td><td>2-tier (log vs page), kèm anomaly confirmation</td></tr>
+    <tr><td>Quên label drift</td><td>Tỷ lệ fraud 1%→5% không bị bắt</td><td>Thêm PSI trên label khi label về</td></tr>
+    <tr><td>Concept drift mù</td><td>PSI = 0 nhưng AUC rơi</td><td>Performance monitoring song song (bài 22_4)</td></tr>
+    <tr><td>Upstream schema change</td><td>Feature đổi đơn vị → PSI bùng nổ giả</td><td>Validate schema trước khi tính PSI</td></tr>
+    <tr><td>Missing values hàng loạt</td><td>Histogram sai, PSI sai lệch</td><td>Impute missing values trước khi đưa vào pipeline</td></tr>
+  </table>
+
+  <h3>8.6 · Cost tại quy mô lớn</h3>
+  <ul>
+    <li><strong>PSI:</strong> O(n) mỗi feature — median <strong>0.601 ms</strong> cho 10 000 mẫu, 10 bins (đo thật, 50 trials). Chạy được realtime per-feature.</li>
+    <li><strong>Isolation Forest:</strong> O(t·n·log n) — predict 2000 điểm ~ vài chục ms. Chạy batch, không realtime per-request.</li>
+    <li><strong>Chi phí tổng:</strong> 100 features × PSI (0.6ms) + 1 IF predict ≈ &lt; 100 ms mỗi period — negligible so với inference traffic.</li>
+  </ul>
+
+  <h3>8.7 · Self-check Quiz</h3>
+  <div class="question">
+    <p><strong>Q1.</strong> Vì sao PSI luôn ≥ 0, và bằng 0 đúng khi hai phân bố trùng nhau?</p>
+    <details><summary style="cursor:pointer;">Đáp án</summary><p>Mỗi bin đóng góp <code>(a−e)·ln(a/e)</code>. Hàm <code>f(x) = (x−1)·ln(x)</code> với <code>x = a/e</code> luôn ≥ 0 (bằng 0 đúng khi x = 1, tức a = e). Cộng các đóng góp không âm → PSI ≥ 0. Đây là tính chất của <strong>Kullback–Leibler divergence</strong>.</p></details>
+    <p><strong>Q2.</strong> Tại sao Isolation Forest trên reference holdout flag đúng 4.95%, nhưng trên drifted data flag tới 26.2%?</p>
+    <details><summary style="cursor:pointer;">Đáp án</summary><p><code>contamination=0.05</code> đặt ngưỡng score tại <strong>quantile 5%</strong> của điểm reference — nên ~5% reference bị flag (đo thật 4.95%). Drifted data có mean shift + 4% outlier đã trồng → nhiều điểm nằm ngoài "vùng bình thường" → path length ngắn hơn → vượt ngưỡng → 26.2% bị flag. Đây chính là tín hiệu drift.</p></details>
+    <p><strong>Q3.</strong> Drift timeline: PSI vượt 0.2 ở period 5, shift bắt đầu period 3. Latency = 2 — vì sao không phải 0?</p>
+    <details><summary style="cursor:pointer;">Đáp án</summary><p>Period 3 mean mới tăng 0.20 → PSI = 0.0553 (chưa đủ). Period 4 → PSI = 0.1606 (vẫn dưới 0.2). Period 5 mean 0.65 → PSI = 0.3686 (vượt). <strong>Latency 2 periods là thiết kế có chủ đích:</strong> chờ drift đủ lớn rồi mới báo → FPR thấp hơn, alert đáng tin hơn. Trade-off: latency vs precision.</p></details>
+    <p><strong>Q4.</strong> PSI trên feature <code>income</code> = 0.05 (no drift), nhưng AUC tụt 0.87 → 0.79. Loại drift nào, PSI có bắt được không?</p>
+    <details><summary style="cursor:pointer;">Đáp án</summary><p><strong>Concept drift:</strong> P(y|X) đổi — quy tắc "income cao → ít nợ xấu" không còn đúng. P(X) không đổi nên PSI = 0.05. <strong>PSI không bắt được concept drift</strong> — cần performance monitoring (AUC, log-loss) trên label mới. Đây là lý do bài 22_4 và bài này phải dùng song song.</p></details>
+  </div>
+
+  <div class="tip">
+    <div class="label">✓ Next Step</div>
+    <p>Bạn đã nắm được cách <em>phát hiện</em> drift. Bài tiếp theo (22_6 — Runbook, Rollback &amp; Blameless Postmortem) sẽ dạy cách <em>xử lý</em> khi drift alert bắn: rollback model version nào (22.2 registry), có cần postmortem không. Drift detection tạo <em>triệu chứng</em>, 22_6 xử lý <em>incident</em>.</p>
+  </div>
+</section>
+
+<!-- ═══ KNOWLEDGE MAP + SUMMARY ═══ -->
+<section class="card">
+  <h2><span class="step-no">∑</span> Knowledge Map &amp; Tóm tắt</h2>
+  <p class="purpose">Kết nối bài này với bài trước và bài sau — và checklist những gì bạn đã nắm.</p>
+
+  <div class="kmap">
+    <span class="knode">9_17 Isolation Forest</span>
+    <span class="karrow">→</span>
+    <span class="knode">22_4 Evaluation Reports</span>
+    <span class="karrow">→</span>
+    <span class="knode" style="border-color:var(--c1);background:color-mix(in srgb,var(--c1) 14%,transparent);"><strong>22.5 Drift Detection</strong></span>
+    <span class="karrow">→</span>
+    <span class="knode">22_6 Runbook &amp; Rollback</span>
+  </div>
+
+  <h3>Checklist năng lực — bạn đã nắm được gì?</h3>
+  <table>
+    <tr><th>Cấp</th><th>Khả năng</th><th>✓?</th></tr>
+    <tr><td><strong>L1 — Recognition</strong></td><td>Nhận diện PSI, Isolation Forest, contamination, ngưỡng 0.1/0.2, 3 loại drift</td><td>□</td></tr>
+    <tr><td><strong>L2 — Understanding</strong></td><td>Giải thích công thức PSI, vì sao PSI ≥ 0, latency 2 periods, FPR 3.2%</td><td>□</td></tr>
+    <tr><td><strong>L3 — Application</strong></td><td>Tự viết <code>psi_manual</code>, chạy Isolation Forest, đọc drift timeline</td><td>□</td></tr>
+    <tr><td><strong>L4 — Transfer</strong></td><td>Thiết kế monitoring pipeline production: data collection → PSI → alerting → retrain trigger</td><td>□</td></tr>
+  </table>
+
+  <div class="question">🎯 <strong>Bạn đã sẵn sàng sang bài 22_6 (Runbook) nếu:</strong> bạn có thể (1) giải thích vì sao PSI ≥ 0, (2) đọc được bảng drift timeline và tính latency, (3) phân biệt feature/label/concept drift và biết metric nào bắt loại nào, (4) giải thích multi-signal confirm (PSI + anomaly rate). Nếu chưa — quay lại phần 05–06, rồi thử lại.</div>
+</section>
+
+<footer class="footer">
+  <p>Lesson 22.5 · Drift Detection · Chapter 22: MLOps</p>
+  <p>Template: Code-First AI/ML Lesson (8-Step) · Dữ liệu verified bằng seed 42 · KaTeX 0.16.9</p>
+</footer>
+
+</div><!-- /.page -->
+
+<script>
+(function () {
+  const btn = document.getElementById('themeBtn');
+  const root = document.documentElement;
+  btn.addEventListener('click', () => {
+    const cur = root.getAttribute('data-theme');
+    if (cur === 'dark') root.setAttribute('data-theme', 'light');
+    else if (cur === 'light') root.removeAttribute('data-theme');
+    else root.setAttribute('data-theme', 'dark');
+  });
+})();
+</script>
+</body>
+</html>

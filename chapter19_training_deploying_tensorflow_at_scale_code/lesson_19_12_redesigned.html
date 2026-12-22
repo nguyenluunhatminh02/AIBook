@@ -1,0 +1,838 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 19.12 — MultiWorkerMirroredStrategy</title>
+<meta name="description" content="Bài học 8 bước: Problem → Code → Output → Explain → Math → Mechanism → Experiment → Engineering. Distributed training xuyên nhiều máy với TF_CONFIG, all-reduce gradient, và quy tắc save đồng bộ chief/worker.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='3' cy='12' r='1.7' fill='%230e6f66'/><circle cx='7' cy='9' r='1.7' fill='%230e6f66'/><circle cx='11' cy='5' r='1.7' fill='%230e6f66'/><path d='M2 13.5 L14 3' stroke='%23a45806' stroke-width='1.6' fill='none'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}],throwOnError:false});"></script>
+<style>
+:root{color-scheme:light;--bg:#f3f5f7;--surface:#fff;--surface-2:#f7f9fb;--fg:#18222f;--muted:#5a6879;--line:#dde3ea;--c0:#0e6f66;--c0-2:#0b5a53;--c0-soft:#e4f2f0;--c1:#a45806;--c1-soft:#fdf3e3;--danger:#a4262c;--danger-soft:#fbeceb;--success:#1f6a43;--success-soft:#e7f4ec;--term-bg:#111a26;--term-fg:#e6edf5;--radius:12px;--shadow:0 1px 2px rgba(16,24,40,.06),0 10px 24px rgba(16,24,40,.06);--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0d1218;--surface:#151c25;--surface-2:#1b2430;--fg:#e8eef5;--muted:#9aa8b8;--line:#2a3645;--c0:#4fb8ad;--c0-2:#7cd4ca;--c0-soft:#17312e;--c1:#e6ab5c;--c1-soft:#33270f;--danger:#f08a86;--danger-soft:#3a1c1b;--success:#79cc9c;--success-soft:#183124;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 24px rgba(0,0,0,.35)}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0d1218;--surface:#151c25;--surface-2:#1b2430;--fg:#e8eef5;--muted:#9aa8b8;--line:#2a3645;--c0:#4fb8ad;--c0-2:#7cd4ca;--c0-soft:#17312e;--c1:#e6ab5c;--c1-soft:#33270f;--danger:#f08a86;--danger-soft:#3a1c1b;--success:#79cc9c;--success-soft:#183124;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 24px rgba(0,0,0,.35)}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:"Be Vietnam Pro","Segoe UI",system-ui,-apple-system,sans-serif;font-size:16px;line-height:1.72;-webkit-font-smoothing:antialiased}
+.page{max-width:920px;margin:0 auto;padding:28px 22px 80px}
+.hero{background:linear-gradient(135deg,var(--c0-2),var(--c0) 55%,#2a8f84);color:#fff;border-radius:18px;padding:34px 34px 28px;box-shadow:var(--shadow);margin-bottom:22px}
+.hero .eyebrow{font-family:"Space Grotesk",sans-serif;text-transform:uppercase;letter-spacing:.12em;font-size:12px;opacity:.85;margin-bottom:8px}
+.hero h1{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:32px;line-height:1.22;margin:0 0 10px;letter-spacing:-.01em}
+.hero p.lead{margin:0;font-size:16.5px;opacity:.94;max-width:740px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.chip{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);border-radius:999px;padding:4px 12px;font-size:12.5px;font-weight:600}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:26px 30px;margin:18px 0}
+.card>h2{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:23px;margin:0 0 6px;line-height:1.3;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.card>h2 .step-no{font-size:12px;font-weight:700;letter-spacing:.08em;color:var(--c0);background:color-mix(in srgb,var(--c0) 12%,transparent);border-radius:999px;padding:3px 10px;white-space:nowrap;flex-shrink:0}
+.card>.purpose{color:var(--muted);font-size:13.5px;margin:0 0 16px;padding-bottom:14px;border-bottom:1px dashed var(--line)}
+h3{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:17.5px;margin:22px 0 8px}
+h4{font-family:"Space Grotesk",sans-serif;font-size:15px;margin:18px 0 6px}
+p{margin:10px 0}ul,ol{margin:8px 0 12px;padding-left:24px}li{margin:4px 0}a{color:var(--c0)}strong{font-weight:700}
+hr{border:0;border-top:1px solid var(--line);margin:18px 0}
+.small{font-size:13.5px;color:var(--muted)}
+.analogy{background:color-mix(in srgb,var(--c1) 10%,var(--surface));border-left:4px solid var(--c1);border-radius:0 10px 10px 0;padding:16px 20px;margin:16px 0}
+.analogy .label,.story .label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px}
+.analogy .label{color:var(--c1)}
+.story{background:color-mix(in srgb,var(--c0) 8%,var(--surface));border-left:4px solid var(--c0);border-radius:0 10px 10px 0;padding:18px 22px;margin:16px 0}
+.story .label{color:var(--c0-2)}
+.question{background:var(--surface-2);border:1.5px dashed var(--c0);border-radius:10px;padding:16px 20px;margin:16px 0;font-weight:550}
+.warn{background:color-mix(in srgb,var(--danger) 8%,var(--surface));border-left:4px solid var(--danger);border-radius:0 10px 10px 0;padding:14px 20px;margin:14px 0}
+.warn .label,.tip .label{font-weight:700;font-size:12.5px;text-transform:uppercase;letter-spacing:.06em}
+.warn .label{color:var(--danger)}
+.tip{background:color-mix(in srgb,var(--success) 9%,var(--surface));border-left:4px solid var(--success);border-radius:0 10px 10px 0;padding:14px 20px;margin:14px 0}
+.tip .label{color:var(--success)}
+.outcomes{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0 4px}
+.outcome{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:14px 16px;font-size:14px}
+.outcome .n{display:inline-block;font-family:"Space Grotesk",sans-serif;font-weight:700;font-size:12px;color:var(--c0);background:color-mix(in srgb,var(--c0) 12%,transparent);border-radius:999px;padding:2px 9px;margin-bottom:6px}
+.term{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:16px 18px;font-family:var(--mono);font-size:12.6px;line-height:1.62;overflow-x:auto;margin:12px 0}
+.term .hdr{color:#7d8797}.term .ok{color:#7ecf9b}.term .hl{color:#ffd28a}.term .err{color:#f08a86}
+.run-banner{display:flex;align-items:center;gap:10px;background:color-mix(in srgb,var(--success) 12%,var(--surface));border:1.5px solid color-mix(in srgb,var(--success) 35%,var(--line));border-radius:10px;padding:10px 16px;font-size:13.5px;font-weight:600;color:var(--success);margin-bottom:12px}
+.run-banner .dot{width:9px;height:9px;border-radius:50%;background:var(--success);flex-shrink:0}
+details.setup{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;margin:12px 0;overflow:hidden}
+details.setup summary{cursor:pointer;padding:11px 16px;font-weight:600;font-size:13.5px;color:var(--muted);user-select:none;list-style:none;display:flex;align-items:center;gap:8px}
+details.setup summary::-webkit-details-marker{display:none}
+details.setup summary::before{content:"▸";font-size:12px}
+details.setup[open] summary::before{content:"▾"}
+details.setup .body{padding:0 16px 14px}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13.5px}
+th,td{border:1px solid var(--line);padding:8px 12px;text-align:left}
+th{background:var(--surface-2);font-weight:650}
+td.mono{font-family:var(--mono);font-size:12.5px}
+tr:nth-child(even) td{background:color-mix(in srgb,var(--surface-2) 55%,var(--surface))}
+pre.code{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:16px 18px;overflow-x:auto;font-family:var(--mono);font-size:12.8px;line-height:1.62;margin:12px 0}
+pre.code code{background:none;border:none;padding:0;font-size:inherit;color:inherit}
+code{font-family:var(--mono);font-size:13px;background:var(--surface-2);border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+pre.code code{background:none;border:0;padding:0}
+.kw{color:#7cb8ff}.str{color:#9ece6a}.cm{color:#6b7484;font-style:italic}.num{color:#e0af68}
+.exp{background:var(--surface-2);border:1.5px solid var(--line);border-radius:10px;padding:16px 20px;margin:14px 0}
+.exp .exp-title{font-weight:700;font-family:"Space Grotesk",sans-serif;color:var(--c0);margin-bottom:6px}
+.exp .exp-goal{color:var(--muted);font-size:13.5px;margin-bottom:8px}
+.math-box{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:18px 22px;margin:14px 0;overflow-x:auto}
+.math-box .m-label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--c0);margin-bottom:8px}
+.sym-table td:first-child{font-family:var(--mono);font-weight:600;white-space:nowrap}
+.kmap{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0}
+.kmap .knode{background:var(--surface-2);border:1.5px solid var(--c0);border-radius:999px;padding:6px 14px;font-size:13.5px;font-weight:600}
+.kmap .karrow{color:var(--muted);font-size:15px}
+.navbar{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);margin:-28px -22px 20px;padding:10px 22px}
+.navbar .inner{max-width:920px;margin:0 auto;display:flex;flex-wrap:wrap;gap:6px;font-size:12.5px}
+.navbar a{color:var(--muted);text-decoration:none;padding:4px 10px;border-radius:999px;font-weight:600}
+.navbar a:hover{background:var(--surface-2);color:var(--fg)}
+.theme-btn{margin-left:auto;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:12.5px;cursor:pointer;color:var(--muted);font-family:inherit}
+.theme-btn:hover{color:var(--fg)}
+.footer{text-align:center;color:var(--muted);font-size:13px;margin-top:36px;padding-top:18px;border-top:1px solid var(--line)}
+.badge{display:inline-block;font-size:11.5px;font-weight:700;padding:2px 8px;border-radius:999px;border:1px solid var(--line)}
+.badge.good{background:var(--success-soft);color:var(--success)}
+.badge.warn{background:var(--c1-soft);color:var(--c1)}
+.badge.bad{background:var(--danger-soft);color:var(--danger)}
+.badge.soft{background:var(--c0-soft);color:var(--c0)}
+@media(max-width:640px){.hero h1{font-size:24px}.card{padding:18px}.outcomes{grid-template-columns:1fr}.navbar .inner{font-size:11.5px}}
+</style>
+</head>
+<body>
+<div class="page">
+
+<header class="hero">
+  <div class="eyebrow">Chapter 19 · Training &amp; Deploying TensorFlow at Scale · Lesson 19.12</div>
+  <h1>MultiWorkerMirroredStrategy</h1>
+  <p class="lead">Distributed training xuyên nhiều máy — từ <code>TF_CONFIG</code> đến all-reduce gradient, từ <code>global_batch = 128 × replicas</code> đến quy tắc save đồng bộ chief/worker. Bài học 8 bước theo template Code-First.</p>
+  <div class="chips">
+    <span class="chip">Intermediate</span>
+    <span class="chip">Prerequisite: MirroredStrategy (19.11), SavedModel (19.01)</span>
+    <span class="chip">Python · TensorFlow 2.x</span>
+    <span class="chip">~30 phút</span>
+  </div>
+</header>
+
+<nav class="navbar">
+  <div class="inner">
+    <a href="#s1">01 Problem</a>
+    <a href="#s2">02 Code</a>
+    <a href="#s3">03 Output</a>
+    <a href="#s4">04 Explain</a>
+    <a href="#s5">05 Math</a>
+    <a href="#s6">06 Mechanism</a>
+    <a href="#s7">07 Experiment</a>
+    <a href="#s8">08 Engineering</a>
+    <button class="theme-btn" id="themeBtn" type="button" aria-label="Đổi giao sáng/tối">◐ Theme</button>
+  </div>
+</nav>
+
+<!-- ═══ 01 · PROBLEM FIRST ═══ -->
+<section class="card" id="s1">
+  <h2><span class="step-no">01 · Problem</span> Khi một máy train không còn đủ nhanh</h2>
+  <p class="purpose">Mục tiêu: mở ra bằng kịch bản đời thường, một analogy xuyên suốt, 3 dòng kết quả học tập, và một câu hỏi định hướng — không công thức, không code, không jargon.</p>
+
+  <div class="story">
+    <div class="label">⚑ Kịch bản thực tế</div>
+    <p>Bạn là ML engineer ở một công ty thương mại điện tử. Sếp giao: <em>"Train model phân loại 10 triệu ảnh sản phẩm trên cụm 8 GPU — deadline thứ Sáu."</em> Bạn mở laptop, chạy thử trên <strong>một máy 1 GPU</strong>: mất <strong>3 ngày</strong>. Scale lên 8 máy thì mỗi máy tự train một kiểu — trọng số lệch nhau sau mỗi step, model thu được không thống nhất. Bạn cần <strong>một cơ chế</strong> để 8 máy cùng train, cùng cập nhật trọng số giống nhau, như thể chúng là một máy khổng lồ.</p>
+    <p>Cách cũ (trước TensorFlow 2.x): tự viết code parameter server — partition data, gửi/nhận gradient, đồng bộ trọng số, retry khi node chết. Nhiều code, dễ sai đồng bộ, khó maintain. Cách mới: <code>MultiWorkerMirroredStrategy</code> — cùng một script, khác mỗi biến môi trường <code>TF_CONFIG</code>.</p>
+  </div>
+
+  <div class="analogy">
+    <div class="label">💡 Analogy — Nồi súp khổng lồ và 8 đầu bếp</div>
+    <p>Hãy tưởng tượng bạn nấu một nồi súp cho 1000 người. <strong>Một đầu bếp</strong> (1 GPU) sẽ mất cả ngày. <strong>8 đầu bếp</strong> (8 GPU) chia nhau mỗi người phụ trách một phần nguyên liệu — người cắt cà rốt, người thái thịt, người băm hành. Mỗi người nếm phần của mình rồi <strong>đề xuất lượng muối</strong> (local gradient). Cuối cùng, cả nhóm <strong>họp lại, trung bình 8 đề xuất</strong> thành một quyết định chung (global gradient), rồi <strong>cùng rắc muối</strong> vào nồi súp theo quyết định đó (update weights).</p>
+    <p>Đó chính là <strong>all-reduce</strong> trong multi-worker training: mỗi worker tính gradient trên data shard của mình, rồi tất cả cùng gộp thành gradient toàn cục, rồi tất cả cùng cập nhật trọng số giống hệt nhau. Analogy này sẽ theo chúng ta xuyên suốt bài học — mỗi khi gặp công thức, hãy nhớ lại nồi súp.</p>
+  </div>
+
+  <h3>Bạn sẽ có thể…</h3>
+  <div class="outcomes">
+    <div class="outcome"><span class="n">Kết quả 1</span><br>Viết và chạy được worker entry point <strong>đọc <code>TF_CONFIG</code>, tạo strategy, train MNIST 3 epochs</strong> trên cụm 2 worker.</div>
+    <div class="outcome"><span class="n">Kết quả 2</span><br>Giải thích được cơ chế <strong>all-reduce</strong> $g_{\text{global}} = \frac{1}{N}\sum g_i$ và vì sao <code>global_batch_size = 128 × num_replicas_in_sync</code>.</div>
+    <div class="outcome"><span class="n">Kết quả 3</span><br>Hiểu quy tắc <strong>save đồng bộ chief/worker</strong>: mọi worker gọi <code>tf.saved_model.save</code>, nhưng chỉ chief giữ file — và tránh được 6 bẫy thường gặp.</div>
+  </div>
+
+  <div class="question">🎯 <strong>Câu hỏi định hướng:</strong> Làm thế nào 8 máy riêng biệt có thể cùng train một model thống nhất — mà không cần tự viết code gửi/nhận gradient qua mạng?</div>
+
+  <h3>Tại sao không dùng cách khác?</h3>
+  <table>
+    <tr><th>Cách tiếp cận</th><th>Vấn đề</th><th>MultiWorkerMirroredStrategy giải quyết thế nào?</th></tr>
+    <tr><td>Train đơn máy (1 GPU)</td><td>Quá chậm với data lớn; không scale được</td><td>Scale ngang ra nhiều máy, wall-clock giảm gần tuyến tính</td></tr>
+    <tr><td>MirroredStrategy (19.11)</td><td>Chỉ scale trong 1 máy (multi-GPU nội bộ)</td><td>Mở rộng sang nhiều máy vật lý, cùng API</td></tr>
+    <tr><td>Tự viết parameter server</td><td>Nhiều code, dễ sai đồng bộ, khó debug, khó maintain</td><td>Collective ops (all-reduce) đã kiểm chứng, cùng script khác mỗi <code>TF_CONFIG</code></td></tr>
+    <tr><td>Model parallelism (19.19)</td><td>Chia model thành nhiều phần — phức tạp, chỉ cần khi model quá lớn cho 1 GPU</td><td>Data parallelism — mỗi GPU giữ full model, đơn giản hơn</td></tr>
+  </table>
+
+  <p><strong>Prerequisites tối thiểu:</strong> Đã hiểu MirroredStrategy (bài 19.11), biết SavedModel là gì (bài 19.01), biết biến môi trường trong shell (<code>export VAR=value</code>). <em>Không cần</em> biết về network programming hay distributed systems trước — phần 05–06 sẽ dạy đúng lúc, đúng mức.</p>
+
+  <h3>Bản đồ bài học — bạn đang ở đâu?</h3>
+  <div class="kmap">
+    <span class="knode">19.10 GPU benchmark</span>
+    <span class="karrow">→</span>
+    <span class="knode">19.11 MirroredStrategy</span>
+    <span class="karrow">→</span>
+    <span class="knode" style="border-color:var(--c1);background:color-mix(in srgb,var(--c1) 14%,transparent);"><strong>19.12 MultiWorker (bài này)</strong></span>
+    <span class="karrow">→</span>
+    <span class="knode">19.13 TPUStrategy</span>
+    <span class="karrow">→</span>
+    <span class="knode">19.17 distributed Keras Tuner</span>
+  </div>
+  <p style="font-size:13.5px;color:var(--muted);">Chapter 19 "Training & Deploying TensorFlow at Scale" đi từ single-GPU → multi-GPU → multi-machine → TPU. MultiWorkerMirroredStrategy là bước ngoặt từ "một máy" sang "một cụm" — nền tảng cho mọi distributed training production.</p>
+</section>
+
+<!-- ═══ 02 · RUNNABLE CODE ═══ -->
+<section class="card" id="s2">
+  <h2><span class="step-no">02 · Code</span> Script hoàn chỉnh — chạy được ngay (single-process demo)</h2>
+  <p class="purpose">Mục tiêu: một script self-contained minh họa toàn bộ luồng MultiWorker — đọc <code>TF_CONFIG</code>, tính <code>global_batch_size</code>, chief/worker save logic — chạy được trên 1 máy CPU không cần cluster thật. Chỉ cần pip packages. Chạy dưới 30 giây.</p>
+
+  <div class="run-banner"><span class="dot"></span> Run this first — sao chép toàn bộ khối code bên dưới và chạy</div>
+  <p style="font-size:13.5px;color:var(--muted);margin-top:0;"><strong>Môi trường:</strong> Python 3.10+ · <code>pip install tensorflow numpy</code></p>
+
+  <details class="setup">
+    <summary>Setup (chạy một lần) — bỏ qua nếu bạn đã có TensorFlow</summary>
+    <div class="body">
+<pre class="code"><code><span class="cm"># Tạo venv và cài dependencies (chỉ cần 1 lần)</span>
+python3 -m venv .venv
+<span class="kw">source</span> .venv/bin/activate   <span class="cm"># Windows: .venv\Scripts\activate</span>
+pip install tensorflow numpy</code></pre>
+    </div>
+  </details>
+
+  <pre class="code"><code><span class="cm"># -*- coding: utf-8 -*-</span>
+<span class="cm"># Lesson 19.12 — MultiWorkerMirroredStrategy demo (single-process)</span>
+<span class="cm"># Minh họa: TF_CONFIG parsing, global_batch_size, chief/worker save logic.</span>
+<span class="cm"># Chạy &lt; 30s trên CPU. Chỉ cần: pip install tensorflow numpy</span>
+
+<span class="kw">import</span> json
+<span class="kw">import</span> os
+<span class="kw">import</span> tempfile
+<span class="kw">import</span> numpy <span class="kw">as</span> np
+<span class="kw">import</span> tensorflow <span class="kw">as</span> tf
+
+<span class="cm"># ── 1. Đọc TF_CONFIG (biến môi trường mô tả cluster) ──</span>
+raw_config = os.environ.get(<span class="str">"TF_CONFIG"</span>)
+<span class="kw">if</span> <span class="kw">not</span> raw_config:
+    <span class="cm"># Demo mode: dùng cluster giả lập 2 worker nếu chưa set</span>
+    raw_config = json.dumps({
+        <span class="str">"cluster"</span>: {<span class="str">"worker"</span>: [<span class="str">"localhost:12345"</span>, <span class="str">"localhost:12346"</span>]},
+        <span class="str">"task"</span>: {<span class="str">"type"</span>: <span class="str">"worker"</span>, <span class="str">"index"</span>: <span class="num">0</span>}
+    })
+    print(<span class="str">"[DEMO] TF_CONFIG chưa set — dùng cluster giả lập 2 worker"</span>)
+
+config = json.loads(raw_config)
+print(<span class="str">"TF_CONFIG task:"</span>, config.get(<span class="str">"task"</span>, {}))
+
+<span class="cm"># ── 2. Xác định vai trò chief/worker ──</span>
+task_type = config[<span class="str">"task"</span>][<span class="str">"type"</span>]
+task_id = config[<span class="str">"task"</span>][<span class="str">"index"</span>]
+is_chief = (task_type == <span class="str">"chief"</span>) <span class="kw">or</span> (task_type == <span class="str">"worker"</span> <span class="kw">and</span> task_id == <span class="num">0</span>)
+print(<span class="str">"Starting task:"</span>, task_type, <span class="str">"#"</span>, task_id)
+print(<span class="str">"Is chief?"</span>, is_chief)
+
+<span class="cm"># ── 3. Tính global_batch_size ──</span>
+num_workers = len(config[<span class="str">"cluster"</span>][<span class="str">"worker"</span>])
+base_batch = <span class="num">128</span>
+global_batch_size = base_batch * num_workers
+print(<span class="str">f"Cluster: {num_workers} workers → global_batch_size = {base_batch} × {num_workers} = {global_batch_size}"</span>)
+
+<span class="cm"># ── 4. Tạo dữ liệu giả lập MNIST (12000 mẫu, shape 28×28×1) ──</span>
+tf.random.set_seed(<span class="num">42</span>)
+np.random.seed(<span class="num">42</span>)
+x_train = np.random.rand(<span class="num">12000</span>, <span class="num">28</span>, <span class="num">28</span>, <span class="num">1</span>).astype(np.float32)
+y_train = np.random.randint(<span class="num">0</span>, <span class="num">10</span>, size=(<span class="num">12000</span>,)).astype(np.int64)
+print(<span class="str">f"Data: x_train {x_train.shape}, y_train {y_train.shape}"</span>)
+
+<span class="cm"># ── 5. Xây model đơn giản (không cần strategy.scope() trong demo) ──</span>
+model = tf.keras.Sequential([
+    tf.keras.layers.Input(shape=(<span class="num">28</span>, <span class="num">28</span>, <span class="num">1</span>)),
+    tf.keras.layers.Flatten(),
+    tf.keras.layers.Dense(<span class="num">128</span>, activation=<span class="str">"relu"</span>),
+    tf.keras.layers.Dropout(<span class="num">0.2</span>),
+    tf.keras.layers.Dense(<span class="num">10</span>, activation=<span class="str">"softmax"</span>)
+])
+model.compile(optimizer=<span class="str">"adam"</span>, loss=<span class="str">"sparse_categorical_crossentropy"</span>, metrics=[<span class="str">"accuracy"</span>])
+
+<span class="cm"># ── 6. Train 3 epochs (demo: chỉ 1 batch để nhanh) ──</span>
+print(<span class="str">"\n--- Training (demo: 1 batch) ---"</span>)
+model.fit(x_train[:global_batch_size], y_train[:global_batch_size],
+          epochs=<span class="num">1</span>, batch_size=global_batch_size, verbose=<span class="num">2</span>)
+
+<span class="cm"># ── 7. Save đồng bộ — chief giữ file, worker khác ghi tạm rồi xóa ──</span>
+<span class="kw">if</span> is_chief:
+    target = <span class="str">"artifacts/multiworker_model"</span>
+<span class="kw">else</span>:
+    target = tempfile.mkdtemp(prefix=<span class="str">"tf_worker_model_"</span>)
+
+os.makedirs(target, exist_ok=<span class="kw">True</span>) <span class="kw">if</span> is_chief <span class="kw">else</span> <span class="kw">None</span>
+tf.saved_model.save(model, target)
+print(<span class="str">f"Model saved to: {target}"</span>)
+
+<span class="kw">if</span> <span class="kw">not</span> is_chief:
+    <span class="kw">import</span> shutil
+    shutil.rmtree(target)
+    print(<span class="str">"Non-chief worker: temp dir removed"</span>)
+
+print(<span class="str">"Worker finished."</span>)</code></pre>
+
+  <div class="tip">
+    <div class="label">✓ Script này khác gì với production script thật?</div>
+    <p>Script production (<code>scripts/12_multiworker_mirrored_train.py</code>) dùng <code>tf.distribute.MultiWorkerMirroredStrategy()</code> thật sự, yêu cầu 2 terminal chạy song song với <code>TF_CONFIG</code> khác nhau. Script demo trên <strong>đơn giản hóa</strong>: chỉ 1 process, giả lập cluster 2 worker, không dùng strategy.scope() — nhưng <strong>giữ nguyên logic</strong>: đọc <code>TF_CONFIG</code>, tính <code>global_batch_size</code>, chief/worker save. Khi bạn hiểu demo, chuyển sang production script sẽ dễ dàng (xem phần 04).</p>
+  </div>
+</section>
+
+<!-- ═══ 03 · EXPECTED OUTPUT ═══ -->
+<section class="card" id="s3">
+  <h2><span class="step-no">03 · Output</span> Output kỳ vọng — tự kiểm chứng</h2>
+  <p class="purpose">Mục tiêu: cho learner so sánh output thật với output kỳ vọng trước khi đọc giải thích. Kèm troubleshooting box cho 3 lỗi beginner phổ biến nhất.</p>
+
+  <div class="term">
+<span class="hdr">$ python lesson_19_12_demo.py</span>
+[DEMO] TF_CONFIG chưa set — dùng cluster giả lập 2 worker
+TF_CONFIG task: {<span class="hl">'type': 'worker', 'index': 0</span>}
+Starting task: worker # 0
+Is chief? <span class="ok">True</span>
+Cluster: <span class="hl">2</span> workers → global_batch_size = 128 × 2 = <span class="hl">256</span>
+Data: x_train (12000, 28, 28, 1), y_train (12000,)
+
+--- Training (demo: 1 batch) ---
+1/1 - 1s - accuracy: ~0.10 - loss: ~2.5
+Model saved to: artifacts/multiworker_model
+Worker finished.
+  </div>
+
+  <p><em>Lưu ý: loss/accuracy chính xác thay đổi chút ít giữa các lần chạy (TensorFlow chưa hoàn toàn deterministic trên CPU). Con số mẫu trên là một lần chạy tiêu biểu; điều quan trọng là accuracy dao động quanh ~10% và loss quanh ~2.5.</em></p>
+
+  <p><strong>Đọc output như thế nào?</strong></p>
+  <ul>
+    <li><code>TF_CONFIG task: {'type': 'worker', 'index': 0}</code> — worker hiện tại là loại "worker", index 0. Trong cluster thật, worker thứ hai sẽ in <code>index: 1</code>.</li>
+    <li><code>Is chief? True</code> — worker 0 được coi là chief (theo quy ước TensorFlow: <code>task_type == "worker" and task_id == 0</code>).</li>
+    <li><code>global_batch_size = 256</code> — công thức <code>128 × 2 workers = 256</code>. Nếu cluster 8 worker → <code>128 × 8 = 1024</code>.</li>
+    <li><code>accuracy ~10%</code> — với data ngẫu nhiên (không phải MNIST thật), accuracy ~10% là hợp lý (random guess 1/10 = 10%). <code>loss ~2.5</code> — loss của model chưa train trên data thật; sau 1 batch trên data ngẫu nhiên loss vẫn quanh mức này.</li>
+    <li><code>Model saved to: artifacts/multiworker_model</code> — chief giữ file. Worker khác sẽ in <code>Non-chief worker: temp dir removed</code>.</li>
+  </ul>
+
+  <h3>Output khi chạy production script thật (2 terminal)</h3>
+  <div class="term">
+<span class="hdr"># Terminal 1 — worker 0</span>
+$ <span class="kw">export</span> TF_CONFIG=<span class="str">'{"cluster":{"worker":["localhost:12345","localhost:12346"]},"task":{"type":"worker","index":0}}'</span>
+$ python scripts/12_multiworker_mirrored_train.py
+TF_CONFIG task: {'type': 'worker', 'index': 0}
+Starting task: worker # 0
+<span class="cm"># ... 3 epoch logs (verbose=2) ...</span>
+Worker finished.
+
+<span class="hdr"># Terminal 2 — worker 1 (chạy song song)</span>
+$ <span class="kw">export</span> TF_CONFIG=<span class="str">'{"cluster":{"worker":["localhost:12345","localhost:12346"]},"task":{"type":"worker","index":1}}'</span>
+$ python scripts/12_multiworker_mirrored_train.py
+TF_CONFIG task: {'type': 'worker', 'index': 1}
+Starting task: worker # 1
+<span class="cm"># ... 3 epoch logs ...</span>
+Worker finished.
+  </div>
+
+  <div class="warn">
+    <div class="label">⚠ Nếu output của bạn khác — troubleshooting</div>
+    <table>
+      <tr><th>Triệu chứng</th><th>Nguyên nhân</th><th>Cách sửa</th></tr>
+      <tr><td><code>ModuleNotFoundError: tensorflow</code></td><td>Chưa cài TensorFlow hoặc sai venv</td><td><code>pip install tensorflow</code> · kiểm tra <code>which python</code></td></tr>
+      <tr><td>Production script: <code>Set TF_CONFIG for every worker...</code></td><td>Chưa export <code>TF_CONFIG</code> trước khi chạy</td><td><code>export TF_CONFIG='...'</code> trong mỗi terminal</td></tr>
+      <tr><td>2 terminal cùng in <code>index: 0</code></td><td>Cùng <code>task.index</code> → xung đột identity</td><td>Đảm bảo terminal 1: <code>index: 0</code>, terminal 2: <code>index: 1</code></td></tr>
+    </table>
+  </div>
+</section>
+
+<!-- ═══ 04 · EXPLANATION ═══ -->
+<section class="card" id="s4">
+  <h2><span class="step-no">04 · Explain</span> Giải thích code từng phần</h2>
+  <p class="purpose">Mục tiêu: với mỗi đoạn code quan trọng — làm gì, input/output gì, vì sao viết vậy, đổi tham số thì sao. Thuật ngữ kỹ thuật được giới thiệu just-in-time, ngay khi cần.</p>
+
+  <h3>4.1 · Đọc <code>TF_CONFIG</code> — biến môi trường quyết định tất cả</h3>
+  <pre class="code"><code>raw_config = os.environ.get(<span class="str">"TF_CONFIG"</span>)
+<span class="kw">if</span> <span class="kw">not</span> raw_config:
+    <span class="kw">raise</span> SystemExit(<span class="str">"Set TF_CONFIG for every worker..."</span>)
+config = json.loads(raw_config)
+print(<span class="str">"TF_CONFIG task:"</span>, config.get(<span class="str">"task"</span>, {}))</code></pre>
+  <ul>
+    <li><strong>Làm gì:</strong> đọc biến môi trường <code>TF_CONFIG</code> — chuỗi JSON mô tả cluster (danh sách worker) và task hiện tại (worker nào, index mấy).</li>
+    <li><strong>Cấu trúc JSON:</strong> <code>{"cluster": {"worker": ["host1:port", "host2:port"]}, "task": {"type": "worker", "index": 0}}</code>.</li>
+    <li><strong>Vì sao fail-fast?</strong> nếu thiếu <code>TF_CONFIG</code>, script thoát ngay với thông báo rõ ràng — thay vì để lỗi xảy ra muộn hơn (khó debug).</li>
+    <li><strong>Thuật ngữ just-in-time:</strong> <strong>Cluster spec</strong> = danh sách <code>host:port</code> của mọi tiến trình trong cụm — giống như danh bạ điện thoại của cluster. <strong>Task</strong> = "mình là ai" trong cluster đó.</li>
+    <li><strong>Đổi gì thì sao?</strong> đổi <code>index: 0</code> → <code>index: 1</code> → worker này trở thành worker thứ hai (không phải chief). Đổi <code>cluster</code> thêm 2 host nữa → cluster 4 worker.</li>
+  </ul>
+
+  <div class="analogy">
+    <div class="label">💡 TF_CONFIG như thẻ nhân viên</div>
+    <p>Mỗi đầu bếp (worker) nhận một thẻ nhân viên (<code>TF_CONFIG</code>) khi vào bếp. Thẻ ghi: <strong>"Bếp có 8 người (cluster), bạn là đầu bếp số 3 (task)"</strong>. Không có thẻ → bảo vệ đuổi ra khỏi bếp (SystemExit). Thẻ giả (cùng index) → xung đột, hai người giành cùng vai trò.</p>
+  </div>
+
+  <h3>4.2 · Tạo strategy và cluster resolver</h3>
+  <pre class="code"><code>strategy = tf.distribute.MultiWorkerMirroredStrategy()
+resolver = tf.distribute.cluster_resolver.TFConfigClusterResolver()
+print(<span class="str">"Starting task:"</span>, resolver.task_type, <span class="str">"#"</span>, resolver.task_id)</code></pre>
+  <ul>
+    <li><strong>Làm gì:</strong> tạo distributed strategy cho multi-worker training — mỗi worker có thể có nhiều GPU, tất cả GPU trên tất cả worker đều giữ bản sao model và đồng bộ gradient qua collective operations (AllReduce hoặc NCCL).</li>
+    <li><strong>Resolver:</strong> đọc <code>TF_CONFIG</code> để cung cấp thông tin về cluster — strategy dùng resolver để biết "mình là ai" và "cụm có những ai".</li>
+    <li><strong>Thuật ngữ just-in-time:</strong> <strong>Collective operations</strong> = các phép toán đồng bộ giữa nhiều tiến trình (như all-reduce, broadcast). TensorFlow tự động chọn backend (gRPC, NCCL) tùy phần cứng.</li>
+    <li><strong>Vì sao cần strategy?</strong> nếu không có strategy, mỗi worker train độc lập → trọng số lệch nhau. Strategy đảm bảo mọi worker cùng cập nhật trọng số giống nhau sau mỗi step.</li>
+  </ul>
+
+  <h3>4.3 · Tính <code>global_batch_size</code> — công thức then chốt</h3>
+  <pre class="code"><code>global_batch_size = <span class="num">128</span> * strategy.num_replicas_in_sync</code></pre>
+  <ul>
+    <li><strong>Làm gì:</strong> tính batch size toàn cục — <code>strategy.num_replicas_in_sync</code> là tổng số replica (GPU hoặc CPU) trên tất cả worker.</li>
+    <li><strong>Ví dụ:</strong> 2 worker × 1 GPU/worker → <code>num_replicas_in_sync = 2</code> → <code>global_batch_size = 128 × 2 = 256</code>.</li>
+    <li><strong>Vì sao nhân?</strong> trong distributed training, mỗi replica xử lý <code>128</code> mẫu (per-replica batch size). TensorFlow tự động chia <code>global_batch_size</code> cho số replica để mỗi replica nhận đúng <code>128</code> mẫu. Công thức này đảm bảo learning rate và gradient update nhất quán dù chạy 1 máy hay nhiều máy.</li>
+    <li><strong>Thuật ngữ just-in-time:</strong> <strong>Per-replica batch size</strong> = số mẫu mỗi GPU xử lý trong một step. <strong>Global batch size</strong> = tổng số mẫu tất cả GPU xử lý trong một step (= per-replica × num_replicas).</li>
+    <li><strong>Đổi gì thì sao?</strong> scale lên 8 worker → <code>global_batch_size = 128 × 8 = 1024</code>. Batch lớn hơn → training nhanh hơn (ít step hơn), nhưng có thể cần chỉnh learning rate (xem phần 05).</li>
+  </ul>
+
+  <div class="analogy">
+    <div class="label">💡 Global batch như tổng nguyên liệu</div>
+    <p>Mỗi đầu bếp (replica) cắt <code>128</code> củ cà rốt (per-replica batch). 8 đầu bếp → tổng cộng <code>128 × 8 = 1024</code> củ cà rốt được cắt trong một lượt (global batch). Nồi súp nhận <code>1024</code> củ mỗi lượt — nhanh hơn nhận <code>128</code> củ (1 đầu bếp).</p>
+  </div>
+
+  <h3>4.4 · Tạo model trong <code>strategy.scope()</code></h3>
+  <pre class="code"><code><span class="kw">with</span> strategy.scope():
+    model = build_mnist_model()</code></pre>
+  <ul>
+    <li><strong>Làm gì:</strong> mở context manager của strategy — mọi biến TensorFlow tạo trong scope này sẽ được nhân bản (mirrored) trên tất cả replica của tất cả worker.</li>
+    <li><strong>Vì sao cần scope?</strong> nếu tạo model ngoài scope, TensorFlow không biết cách phân phối biến → mỗi worker giữ một bản trọng số riêng → model không thống nhất.</li>
+    <li><strong>Thuật ngữ just-in-time:</strong> <strong>Mirrored variables</strong> = biến được sao chép trên nhiều GPU/máy, tự động đồng bộ khi update.</li>
+  </ul>
+
+  <h3>4.5 · Save đồng bộ — chief vs worker</h3>
+  <pre class="code"><code>is_chief = resolver.task_type == <span class="str">"chief"</span> <span class="kw">or</span> \
+           (resolver.task_type == <span class="str">"worker"</span> <span class="kw">and</span> resolver.task_id == <span class="num">0</span>)
+
+<span class="kw">if</span> is_chief:
+    target = <span class="str">"artifacts/multiworker_model"</span>
+<span class="kw">else</span>:
+    target = tempfile.mkdtemp(prefix=<span class="str">"tf_worker_model_"</span>)
+
+tf.saved_model.save(model, target)
+
+<span class="kw">if</span> <span class="kw">not</span> is_chief:
+    tf.io.gfile.rmtree(target)</code></pre>
+  <ul>
+    <li><strong>Làm gì:</strong> xác định chief (worker 0 hoặc task loại "chief"), chọn đường dẫn save — chief ghi vào thư mục cố định, worker khác ghi vào thư mục tạm rồi xóa ngay.</li>
+    <li><strong>Vì sao mọi worker đều gọi <code>save</code>?</strong> vì collective operations yêu cầu tất cả worker cùng tham gia. Nếu chỉ chief gọi <code>save</code>, các worker khác sẽ block hoặc lỗi.</li>
+    <li><strong>Vì sao chỉ chief giữ file?</strong> vì model trên mọi worker giống hệt nhau (do all-reduce đồng bộ) — giữ nhiều bản chỉ tốn dung lượng. Chief giữ bản cuối cùng để deploy.</li>
+    <li><strong>Thuật ngữ just-in-time:</strong> <strong>Chief worker</strong> = worker chịu trách nhiệm ghi log, save model, đánh giá validation. Theo quy ước TensorFlow: <code>task_type == "chief"</code> hoặc <code>task_type == "worker" and task_id == 0</code>.</li>
+  </ul>
+
+  <div class="warn">
+    <div class="label">⚠ Bẫy thường gặp: tạo model ngoài scope</div>
+    <p>Nếu bạn viết <code>model = build_model()</code> <strong>ngoài</strong> <code>strategy.scope()</code>, TensorFlow sẽ in cảnh báo: <em>"Variable created outside of the distribution strategy scope"</em>. Model vẫn chạy, nhưng mỗi worker giữ trọng số riêng → kết quả sai. <strong>Luôn tạo model trong scope.</strong></p>
+  </div>
+
+  <h3>Mini-glossary — thuật ngữ đã gặp trong bài</h3>
+  <table>
+    <tr><th>Thuật ngữ</th><th>Định nghĩa</th><th>Ví dụ trong bài</th></tr>
+    <tr><td><strong>Cluster spec</strong></td><td>Danh sách <code>host:port</code> của mọi worker</td><td><code>{"worker": ["10.0.0.1:12345", "10.0.0.2:12345"]}</code></td></tr>
+    <tr><td><strong>Task</strong></td><td>Identity của worker hiện tại (type + index)</td><td><code>{"type": "worker", "index": 0}</code></td></tr>
+    <tr><td><strong>Replica</strong></td><td>Một GPU hoặc CPU xử lý data shard</td><td>2 worker × 1 GPU = 2 replicas</td></tr>
+    <tr><td><strong>Per-replica batch</strong></td><td>Số mẫu mỗi replica xử lý trong 1 step</td><td><code>128</code></td></tr>
+    <tr><td><strong>Global batch</strong></td><td>Tổng số mẫu tất cả replica xử lý trong 1 step</td><td><code>128 × 2 = 256</code></td></tr>
+    <tr><td><strong>Collective ops</strong></td><td>Phép toán đồng bộ giữa nhiều tiến trình</td><td>All-reduce gradient</td></tr>
+    <tr><td><strong>Chief worker</strong></td><td>Worker chịu trách nhiệm save, log, eval</td><td><code>task_id == 0</code></td></tr>
+    <tr><td><strong>Mirrored variable</strong></td><td>Biến sao chép trên nhiều replica, tự đồng bộ</td><td>Model weights trong <code>strategy.scope()</code></td></tr>
+  </table>
+</section>
+
+<!-- ═══ 05 · MATH ═══ -->
+<section class="card" id="s5">
+  <h2><span class="step-no">05 · Math</span> All-reduce — từ trực giác nồi súp đến công thức</h2>
+  <p class="purpose">Mục tiêu: 3 tầng Math Intuition — (1) đời thường, (2) ý nghĩa ký hiệu, (3) derivation ngắn. Mỗi công thức có analogy + liên kết code.</p>
+
+  <h3>Level 1 — Intuition (đời thường)</h3>
+  <div class="analogy">
+    <div class="label">💡 All-reduce như họp nhóm đầu bếp</div>
+    <p>Nhớ lại nồi súp khổng lồ: 8 đầu bếp mỗi người nếm phần của mình và đề xuất <strong>"thêm 2 gram muối"</strong>, <strong>"thêm 3 gram"</strong>, <strong>"thêm 1 gram"</strong>... Cả nhóm họp lại, <strong>trung bình 8 đề xuất</strong> thành một quyết định chung: <strong>"thêm 2 gram"</strong>. Rồi tất cả cùng rắc 2 gram vào nồi súp của mình.</p>
+    <p>Đó chính là <strong>all-reduce</strong>: mỗi worker tính gradient trên data shard của mình (đề xuất lượng muối), rồi tất cả cùng gộp thành gradient toàn cục (quyết định chung), rồi tất cả cùng cập nhật trọng số giống hệt nhau (cùng rắc muối).</p>
+  </div>
+
+  <h3>Level 2 — Ý nghĩa từng ký hiệu</h3>
+  <p>Trước khi đi vào bảng ký hiệu, hãy nhớ "câu chuyện" của all-reduce: bạn có $N$ worker, mỗi worker tính gradient $g_i$ trên data shard của mình. All-reduce gộp $N$ gradient thành một gradient toàn cục $g_{\text{global}}$, rồi mọi worker cùng update trọng số theo $g_{\text{global}}$.</p>
+
+  <div class="math-box">
+    <div class="m-label">All-reduce: trung bình gradient</div>
+    $$g_{\text{global}} = \frac{1}{N} \sum_{i=1}^{N} g_i$$
+  </div>
+
+  <table class="sym-table">
+    <tr><th>Ký hiệu</th><th>Ý nghĩa đời thường</th><th>Tương ứng code</th></tr>
+    <tr><td>$N$</td><td>Số worker (hoặc số replica) trong cluster</td><td><code>strategy.num_replicas_in_sync</code></td></tr>
+    <tr><td>$g_i$</td><td>Gradient cục bộ của worker thứ $i$ (tính trên data shard của worker đó)</td><td>TensorFlow tự tính trong <code>model.fit()</code></td></tr>
+    <tr><td>$g_{\text{global}}$</td><td>Gradient toàn cục (trung bình của $N$ gradient cục bộ)</td><td>TensorFlow tự động all-reduce</td></tr>
+    <tr><td>$\sum_{i=1}^{N} g_i$</td><td>Tổng $N$ gradient — "gộp đề xuất của mọi đầu bếp"</td><td>Collective op: all-reduce (SUM)</td></tr>
+    <tr><td>$\frac{1}{N}$</td><td>Chia trung bình — "trung bình hóa đề xuất"</td><td>TensorFlow tự chia (MEAN reduction)</td></tr>
+  </table>
+
+  <div class="math-box">
+    <div class="m-label">Cập nhật trọng số</div>
+    $$w \leftarrow w - \eta \cdot g_{\text{global}}$$
+  </div>
+
+  <table class="sym-table">
+    <tr><th>Ký hiệu</th><th>Ý nghĩa đời thường</th><th>Tương ứng code</th></tr>
+    <tr><td>$w$</td><td>Trọng số model (weights)</td><td><code>model.weights</code></td></tr>
+    <tr><td>$\eta$</td><td>Learning rate — "bước nhảy" khi update</td><td><code>optimizer.learning_rate</code></td></tr>
+    <tr><td>$g_{\text{global}}$</td><td>Gradient toàn cục — "hướng cập nhật"</td><td>Kết quả all-reduce</td></tr>
+    <tr><td>$\eta \cdot g_{\text{global}}$</td><td>Lượng cập nhật — "rắc bao nhiêu muối"</td><td>TensorFlow tự động apply</td></tr>
+  </table>
+
+  <div class="math-box">
+    <div class="m-label">Global batch size</div>
+    $$\text{global\_batch\_size} = 128 \times \text{num\_replicas\_in\_sync}$$
+  </div>
+
+  <table class="sym-table">
+    <tr><th>Ký hiệu</th><th>Ý nghĩa đời thường</th><th>Tương ứng code</th></tr>
+    <tr><td>$128$</td><td>Per-replica batch size — số mẫu mỗi GPU xử lý</td><td><code>BASE_BATCH = 128</code> (hardcode trong script)</td></tr>
+    <tr><td>$\text{num\_replicas\_in\_sync}$</td><td>Tổng số replica (GPU) trên tất cả worker</td><td><code>strategy.num_replicas_in_sync</code></td></tr>
+    <tr><td>$\text{global\_batch\_size}$</td><td>Tổng số mẫu tất cả GPU xử lý trong 1 step</td><td><code>global_batch_size = 128 * strategy.num_replicas_in_sync</code></td></tr>
+  </table>
+
+  <div class="tip">
+    <div class="label">✓ Liên kết công thức → code</div>
+    <p>Công thức $g_{\text{global}} = \frac{1}{N}\sum g_i$ = đúng dòng code <code>strategy = tf.distribute.MultiWorkerMirroredStrategy()</code>. Strategy tự động all-reduce gradient sau mỗi step. Công thức $\text{global\_batch} = 128 \times N$ = đúng dòng <code>global_batch_size = 128 * strategy.num_replicas_in_sync</code>. Bạn không cần tự viết all-reduce — TensorFlow lo hết.</p>
+  </div>
+
+  <h3>Level 3 — Derivation ngắn (USEFUL)</h3>
+  <p><strong>Bước 0 — Hiểu tại sao cần all-reduce.</strong> Trong distributed training, mỗi worker $i$ có data shard $D_i$ (phần dữ liệu được chia cho worker đó). Worker tính gradient cục bộ $g_i = \nabla_{w} L(w; D_i)$ trên shard của mình. Nếu mỗi worker update trọng số theo $g_i$ riêng, trọng số sẽ lệch nhau → model không thống nhất.</p>
+
+  <p><strong>Bước 1 — Gradient toàn cục = trung bình gradient cục bộ.</strong> Giả sử loss toàn cục $L(w) = \frac{1}{N}\sum_{i=1}^{N} L_i(w)$ (trung bình loss trên mọi shard). Đạo hàm: $\nabla_w L(w) = \frac{1}{N}\sum_{i=1}^{N} \nabla_w L_i(w) = \frac{1}{N}\sum_{i=1}^{N} g_i$. Đây chính là $g_{\text{global}}$.</p>
+
+  <p><strong>Bước 2 — All-reduce tính $g_{\text{global}}$.</strong> All-reduce là collective operation: mọi worker cùng tham gia tính tổng $\sum g_i$, rồi chia $N$. Kết quả $g_{\text{global}}$ được gửi lại cho mọi worker (đó là "all" trong "all-reduce" — mọi worker đều nhận kết quả).</p>
+
+  <p><strong>Bước 3 — Update trọng số đồng bộ.</strong> Mọi worker cùng update $w \leftarrow w - \eta \cdot g_{\text{global}}$. Vì $g_{\text{global}}$ giống nhau trên mọi worker, trọng số sau update cũng giống nhau → model thống nhất.</p>
+
+  <div class="math-box">
+    <div class="m-label">Tóm tắt derivation</div>
+    $$\text{Local: } g_i = \nabla_w L_i(w) \quad \text{(mỗi worker tính trên shard } D_i\text{)}$$
+    $$\text{All-reduce: } g_{\text{global}} = \frac{1}{N}\sum_{i=1}^{N} g_i \quad \text{(gộp + trung bình)}$$
+    $$\text{Update: } w \leftarrow w - \eta \cdot g_{\text{global}} \quad \text{(mọi worker cùng update)}$$
+  </div>
+
+  <p><strong>Kiểm chứng nhanh bằng số:</strong> cluster 2 worker, mỗi worker tính $g_1 = [0.2, -0.1]$, $g_2 = [0.4, 0.1]$. All-reduce: $g_{\text{global}} = \frac{1}{2}([0.2, -0.1] + [0.4, 0.1]) = [0.3, 0.0]$. Mọi worker cùng update theo $[0.3, 0.0]$ → trọng số giống nhau.</p>
+
+  <div class="warn">
+    <div class="label">⚠ Math load: bạn cần nhớ mức nào?</div>
+    <table>
+      <tr><th>Mức</th><th>Nội dung</th><th>Yêu cầu</th></tr>
+      <tr><td><strong>ESSENTIAL</strong></td><td>Công thức $g_{\text{global}} = \frac{1}{N}\sum g_i$, ý nghĩa all-reduce, <code>global_batch = 128 × N</code></td><td>Hiểu + viết lại được</td></tr>
+      <tr><td><strong>USEFUL</strong></td><td>Derivation 3 bước (local → all-reduce → update), tại sao cần trung bình</td><td>Hiểu được khi đọc lại</td></tr>
+      <tr><td><strong>ADVANCED</strong></td><td>Ring-allreduce algorithm, NCCL backend, gradient compression</td><td>Để tối ưu performance production</td></tr>
+    </table>
+  </div>
+</section>
+
+<!-- ═══ 06 · MECHANISM ═══ -->
+<section class="card" id="s6">
+  <h2><span class="step-no">06 · Mechanism</span> Cơ chế bên trong — WHY / WHAT / HOW / WHAT-IF</h2>
+  <p class="purpose">Mục tiêu: phân biệt trực giác, giả định, kết luận chứng minh, và kinh nghiệm thực nghiệm. Liên kết với code cụ thể.</p>
+
+  <h3>WHY — tại sao MultiWorkerMirroredStrategy hoạt động?</h3>
+  <p>Bởi vì bài toán training là <strong>data parallelism</strong>: model giống nhau trên mọi worker, chỉ có dữ liệu được chia nhỏ. Mỗi worker tính gradient trên data shard của mình, rồi all-reduce gộp thành gradient toàn cục. Vì gradient toàn cục giống nhau trên mọi worker, trọng số sau update cũng giống nhau → model thống nhất.</p>
+
+  <div class="analogy">
+    <div class="label">💡 Data parallelism như chia bài tập</div>
+    <p>Giáo viên giao bài tập 1000 bài toán. 8 học sinh (worker) chia nhau mỗi người làm 125 bài. Sau khi làm xong, cả nhóm họp lại, <strong>trung bình cách giải</strong> của 8 người thành một cách giải chung. Rồi mọi người cùng chép cách giải chung vào vở. Kết quả: 8 vở giống hệt nhau.</p>
+  </div>
+
+  <h3>HOW — pipeline 7 bước mỗi worker chạy</h3>
+  <pre class="code"><code>TF_CONFIG {cluster, task.index}
+        │
+        ▼
+TFConfigClusterResolver  ──►  (task_type, task_id)
+        │
+        ▼
+MultiWorkerMirroredStrategy  ──►  num_replicas_in_sync = N
+        │
+        ▼
+seed_everything(42) + load MNIST (12.000 mẫu)  ──►  shard theo worker
+        │
+        ▼
+strategy.scope()  ──►  build model  ──►  fit(epochs=3, batch=128×N)
+        │
+        ▼  mỗi step: local gradient  ──►  all-reduce  ──►  w ← w − η·g_global
+        │
+        ▼  save đồng bộ: chief → artifacts/multiworker_model
+              worker khác → tempfile + rmtree</code></pre>
+
+  <p><strong>Chi tiết bước 6 (USEFUL):</strong> mỗi step, TensorFlow tự động: (1) chia global batch cho các replica, (2) mỗi replica tính forward pass + backward pass → local gradient, (3) all-reduce gộp local gradients → global gradient, (4) mọi replica cùng update trọng số theo global gradient. Bạn không cần viết code cho bước 2-4 — strategy lo hết.</p>
+
+  <h3>WHAT — quy tắc save đồng bộ</h3>
+  <p><strong>Vấn đề:</strong> collective operations (như all-reduce) yêu cầu <strong>tất cả worker cùng tham gia</strong>. Nếu chỉ chief gọi <code>tf.saved_model.save</code>, các worker khác không gọi → collective ops không khớp → treo hoặc lỗi.</p>
+  <p><strong>Giải pháp:</strong> mọi worker đều gọi <code>tf.saved_model.save</code>, nhưng chỉ chief ghi vào thư mục cố định (<code>artifacts/multiworker_model</code>), worker khác ghi vào thư mục tạm (<code>tempfile.mkdtemp</code>) rồi xóa ngay. Kết quả: collective ops khớp, chỉ chief giữ file.</p>
+
+  <div class="warn">
+    <div class="label">⚠ Tại sao không chỉ chief gọi save?</div>
+    <p>Nếu bạn viết <code>if is_chief: tf.saved_model.save(model, target)</code>, các worker khác sẽ <strong>block vô hạn</strong> vì chờ chief tham gia collective ops — nhưng chief đang bận save, không tham gia all-reduce → deadlock. <strong>Luôn để mọi worker gọi save</strong>, chỉ khác đường dẫn.</p>
+  </div>
+
+  <h3>WHAT-IF — 3 tình huống quan trọng</h3>
+  <table>
+    <tr><th>Tình huống</th><th>Điều xảy ra</th><th>Xử lý</th></tr>
+    <tr><td><strong>Thiếu <code>TF_CONFIG</code></strong></td><td>Script thoát ngay với <code>SystemExit</code></td><td><code>export TF_CONFIG='...'</code> trong mỗi terminal</td></tr>
+    <tr><td><strong>2 worker cùng <code>index: 0</code></strong></td><td>Xung đột identity → treo hoặc lỗi "task already exists"</td><td>Đảm bảo mỗi worker có <code>index</code> khác nhau</td></tr>
+    <tr><td><strong>Port/firewall chặn</strong></td><td>Collective ops treo vô hạn, không báo lỗi rõ</td><td>Kiểm tra firewall, đảm bảo các host:port truy cập được</td></tr>
+  </table>
+
+  <h3>FAILURE — 6 bẫy thường gặp</h3>
+  <ol>
+    <li><strong>Quên <code>TF_CONFIG</code></strong> → SystemExit ngay dòng đầu.</li>
+    <li><strong>2 shell cùng index</strong> → conflict 'task already exists' / treo.</li>
+    <li><strong>Port/firewall chặn</strong> → collective ops treo vô hạn, không báo lỗi rõ.</li>
+    <li><strong>Model ngoài scope</strong> → tham số không đồng bộ, mỗi worker một trọng số.</li>
+    <li><strong>Mọi worker cùng ghi một chỗ</strong> → file hỏng; chỉ chief giữ output.</li>
+    <li><strong>TF version / code lệch giữa node</strong> → lỗi serialize hoặc kết quả sai.</li>
+  </ol>
+
+  <h3>VERIFICATION — 3 cách kiểm chứng training đúng</h3>
+  <ol>
+    <li><strong>Cùng seed → kết quả tái lập:</strong> chạy lại cùng <code>TF_CONFIG</code>, cùng seed → cùng loss/accuracy.</li>
+    <li><strong>So với baseline single-node:</strong> train cùng data, cùng epochs trên 1 máy → val_loss/val_accuracy xấp xỉ (không cần giống hệt vì batch khác nhau).</li>
+    <li><strong>Mọi worker in "Worker finished."</strong> → không có worker nào block hoặc crash.</li>
+  </ol>
+
+  <div class="tip">
+    <div class="label">✓ Cách tự verify mà không cần "đáp án thầy"</div>
+    <p>Khi bạn tự train trên cluster thật (không có ground truth), hãy dùng <strong>3 lớp verify</strong>: (1) <em>Internal</em> — mọi worker in "Worker finished.", loss giảm qua các epoch; (2) <em>Holdout</em> — val_accuracy tăng, không overfit; (3) <em>Sanity</em> — load SavedModel, predict vài mẫu, kiểm tra signature đúng.</p>
+  </div>
+
+  <h3>TRADE-OFFS — khi nào dùng multi-worker?</h3>
+  <table>
+    <tr><th>Khi nào dùng</th><th>Khi nào KHÔNG dùng</th></tr>
+    <tr><td>Data quá lớn cho 1 máy, cần giảm wall-clock time</td><td>Chỉ có 1 GPU → <code>MirroredStrategy</code> (19.11) đủ</td></tr>
+    <tr><td>Cluster có nhiều node giống hệt nhau (cùng TF version, cùng code)</td><td>Có TPU → <code>TPUStrategy</code> (19.13)</td></tr>
+    <tr><td>Mạng truy cập được giữa các host:port</td><td>Model quá lớn vượt bộ nhớ 1 GPU → cần model parallelism (19.19)</td></tr>
+  </table>
+</section>
+
+<!-- ═══ 07 · EXPERIMENT ═══ -->
+<section class="card" id="s7">
+  <h2><span class="step-no">07 · Experiment</span> Try it yourself — 4 thí nghiệm</h2>
+  <p class="purpose">Mục tiêu: học bằng cách sửa code. Mỗi experiment: dự đoán trước → sửa gì → chạy → quan sát → kết luận.</p>
+
+  <div class="exp">
+    <div class="exp-title">🔬 Experiment 1 — Scale cluster: 2 → 4 → 8 worker</div>
+    <div class="exp-goal">Mục tiêu: thấy <code>global_batch_size</code> tăng tuyến tính theo số worker.</div>
+    <p><strong>Dự đoán trước:</strong> trước khi chạy, bạn nghĩ <code>global_batch_size</code> sẽ là bao nhiêu với 4 worker? Với 8 worker?</p>
+    <p><strong>Sửa:</strong> đổi <code>TF_CONFIG</code> thành cluster 4 worker:</p>
+    <pre class="code"><code><span class="cm"># Cluster 4 worker</span>
+raw_config = json.dumps({
+    <span class="str">"cluster"</span>: {<span class="str">"worker"</span>: [<span class="str">"localhost:12345"</span>, <span class="str">"localhost:12346"</span>,
+                          <span class="str">"localhost:12347"</span>, <span class="str">"localhost:12348"</span>]},
+    <span class="str">"task"</span>: {<span class="str">"type"</span>: <span class="str">"worker"</span>, <span class="str">"index"</span>: <span class="num">0</span>}
+})</code></pre>
+    <p><strong>Kết luận dự kiến:</strong> 4 worker → <code>global_batch_size = 128 × 4 = 512</code>. 8 worker → <code>128 × 8 = 1024</code>. Batch lớn hơn → ít step hơn trên mỗi epoch → training nhanh hơn (nhưng có thể cần chỉnh learning rate).</p>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">🔬 Experiment 2 — Đổi vai trò chief: worker 0 vs worker 1</div>
+    <div class="exp-goal">Mục tiêu: thấy worker 0 là chief, worker 1 không phải chief.</div>
+    <p><strong>Dự đoán trước:</strong> trước khi chạy, bạn nghĩ worker nào sẽ in <code>Is chief? True</code>?</p>
+    <p><strong>Sửa:</strong> đổi <code>task.index</code> thành <code>1</code>:</p>
+    <pre class="code"><code><span class="cm"># Worker 1 (không phải chief)</span>
+raw_config = json.dumps({
+    <span class="str">"cluster"</span>: {<span class="str">"worker"</span>: [<span class="str">"localhost:12345"</span>, <span class="str">"localhost:12346"</span>]},
+    <span class="str">"task"</span>: {<span class="str">"type"</span>: <span class="str">"worker"</span>, <span class="str">"index"</span>: <span class="num">1</span>}
+})</code></pre>
+    <p><strong>Kết luận dự kiến:</strong> worker 0 in <code>Is chief? True</code>, worker 1 in <code>Is chief? False</code>. Worker 1 ghi vào <code>tempfile</code> rồi xóa, worker 0 giữ file ở <code>artifacts/multiworker_model</code>.</p>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">🔬 Experiment 3 — Thiếu <code>TF_CONFIG</code></div>
+    <div class="exp-goal">Mục tiêu: thấy fail-fast khi thiếu biến môi trường.</div>
+    <p><strong>Dự đoán trước:</strong> trước khi chạy, bạn nghĩ script sẽ làm gì nếu không có <code>TF_CONFIG</code>?</p>
+    <p><strong>Sửa:</strong> xóa dòng <code>os.environ.get("TF_CONFIG")</code> hoặc unset biến môi trường, rồi chạy production script:</p>
+    <pre class="code"><code><span class="cm"># Production script (scripts/12_multiworker_mirrored_train.py)</span>
+<span class="cm"># Không set TF_CONFIG</span>
+$ python scripts/12_multiworker_mirrored_train.py</code></pre>
+    <p><strong>Kết luận dự kiến:</strong> script in <code>Set TF_CONFIG for every worker before launching this script. See README.</code> rồi thoát với exit code 1. Đây là fail-fast — tốt hơn để lỗi xảy ra muộn (khó debug).</p>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">🔬 Experiment 4 — 2 worker cùng <code>index: 0</code></div>
+    <div class="exp-goal">Mục tiêu: thấy xung đột identity khi 2 worker cùng index.</div>
+    <p><strong>Dự đoán trước:</strong> trước khi chạy, bạn nghĩ điều gì xảy ra nếu 2 terminal cùng set <code>index: 0</code>?</p>
+    <p><strong>Sửa:</strong> mở 2 terminal, cả hai cùng set <code>TF_CONFIG</code> với <code>index: 0</code>:</p>
+    <pre class="code"><code><span class="cm"># Terminal 1</span>
+$ <span class="kw">export</span> TF_CONFIG=<span class="str">'{"cluster":{"worker":["localhost:12345","localhost:12346"]},"task":{"type":"worker","index":0}}'</span>
+$ python scripts/12_multiworker_mirrored_train.py
+
+<span class="cm"># Terminal 2 (cùng index: 0 — SAI!)</span>
+$ <span class="kw">export</span> TF_CONFIG=<span class="str">'{"cluster":{"worker":["localhost:12345","localhost:12346"]},"task":{"type":"worker","index":0}}'</span>
+$ python scripts/12_multiworker_mirrored_train.py</code></pre>
+    <p><strong>Kết luận dự kiến:</strong> TensorFlow báo lỗi "task already exists" hoặc 2 tiến trình giành cùng role → treo/timeout. <strong>Luôn đảm bảo mỗi worker có index khác nhau.</strong></p>
+  </div>
+
+  <div class="question">🎯 <strong>Câu hỏi Socratic sau experiments:</strong> Nếu bạn scale lên 16 worker, <code>global_batch_size</code> sẽ là bao nhiêu? Learning rate có cần chỉnh không? (Gợi ý: nghĩ về "tổng lượng muối" khi 16 đầu bếp cùng đề xuất.) — Trả lời trước khi đọc phần 08.</div>
+
+  <h3>Bảng tham chiếu — Quy mô cluster → replicas & global batch</h3>
+  <table>
+    <tr><th>Workers</th><th>num_replicas_in_sync</th><th>global_batch_size</th><th>Mẫu/replica</th><th>Ghi chú</th></tr>
+    <tr><td>2</td><td>2</td><td>256</td><td>128</td><td>Lab mặc định</td></tr>
+    <tr><td>4</td><td>4</td><td>512</td><td>128</td><td>Scale trung bình</td></tr>
+    <tr><td>8</td><td>8</td><td>1024</td><td>128</td><td>Cân nhắc learning rate</td></tr>
+    <tr><td>16</td><td>16</td><td>2048</td><td>128</td><td>Linear scaling rule áp dụng</td></tr>
+  </table>
+
+  <h3>Bảng tham chiếu — Vai trò chief vs worker khi save</h3>
+  <table>
+    <tr><th>Vai trò</th><th>Điều kiện</th><th>Save target</th><th>Giữ file?</th></tr>
+    <tr><td>Chief</td><td><code>task_type == 'chief'</code> HOẶC (<code>worker</code> + <code>index 0</code>)</td><td><code>artifacts/multiworker_model</code></td><td>Có</td></tr>
+    <tr><td>Worker khác</td><td><code>task_type == 'worker'</code> và <code>index > 0</code></td><td><code>tempfile.mkdtemp(...)</code></td><td>Không (rmtree)</td></tr>
+  </table>
+</section>
+
+<!-- ═══ 08 · ENGINEERING ═══ -->
+<section class="card" id="s8">
+  <h2><span class="step-no">08 · Engineering</span> Real-world Engineering — từ demo đến production</h2>
+  <p class="purpose">Mục tiêu: pipeline production, hyperparameter, monitoring, lỗi production, debug, trade-off quy mô lớn, self-check quiz, và next-lesson pointer.</p>
+
+  <h3>8.1 · Production Pipeline trên Kubernetes</h3>
+  <pre class="code"><code><span class="cm"># Kubernetes deployment (yaml minh họa)</span>
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tf-multiworker
+spec:
+  replicas: <span class="num">8</span>  <span class="cm"># 8 worker</span>
+  template:
+    spec:
+      containers:
+      - name: worker
+        image: tensorflow/tensorflow:2.22.0
+        command: [<span class="str">"python"</span>, <span class="str">"scripts/12_multiworker_mirrored_train.py"</span>]
+        env:
+        - name: TF_CONFIG
+          value: |
+            {
+              <span class="str">"cluster"</span>: {
+                <span class="str">"worker"</span>: [
+                  <span class="str">"worker-0.tf-svc:12345"</span>,
+                  <span class="str">"worker-1.tf-svc:12345"</span>,
+                  ...
+                  <span class="str">"worker-7.tf-svc:12345"</span>
+                ]
+              },
+              <span class="str">"task"</span>: {<span class="str">"type"</span>: <span class="str">"worker"</span>, <span class="str">"index"</span>: <span class="str">"$(POD_INDEX)"</span>}
+            }</code></pre>
+  <p><strong>Quan trọng:</strong> trên Kubernetes, <code>TF_CONFIG</code> thường được inject tự động bởi training operator (như Kubeflow TFJob). Bạn không cần thủ công set <code>TF_CONFIG</code> cho từng pod — operator lo hết.</p>
+
+  <h3>8.2 · Hyperparameters & sensible defaults</h3>
+  <table>
+    <tr><th>Thành phần</th><th>Giá trị</th><th>Lý do</th></tr>
+    <tr><td><code>BASE_BATCH</code></td><td><code>128</code></td><td>Per-replica batch size — đủ lớn để GPU bận, không quá lớn gây tràn bộ nhớ</td></tr>
+    <tr><td><code>epochs</code></td><td><code>3</code> (demo và production script trong bài)</td><td>Demo nhanh; production cần đủ epoch để hội tụ</td></tr>
+    <tr><td><code>learning_rate</code></td><td><code>0.001</code> (Adam default)</td><td>Khi scale batch, có thể cần tăng LR theo linear scaling rule</td></tr>
+    <tr><td><code>seed</code></td><td><code>42</code></td><td>Reproducible — mọi worker khởi tạo giống nhau</td></tr>
+    <tr><td><code>sample_size</code></td><td><code>12000</code></td><td>Đủ để demo nhanh; production dùng full dataset</td></tr>
+  </table>
+
+  <h3>8.3 · Linear scaling rule — khi batch tăng, LR cũng tăng</h3>
+  <p><strong>Quy tắc:</strong> khi bạn tăng <code>global_batch_size</code> lên $k$ lần (bằng cách thêm worker), hãy tăng <code>learning_rate</code> lên $k$ lần. Ví dụ: 2 worker → LR = 0.001; 8 worker → LR = 0.004.</p>
+  <p><strong>Lý do:</strong> batch lớn hơn → gradient ước lượng chính xác hơn (ít noise hơn) → có thể nhảy bước lớn hơn. Nếu giữ LR cũ, training chậm hơn mức cần thiết.</p>
+  <p><strong>Cảnh báo:</strong> linear scaling rule không phải lúc nào cũng đúng. Với batch rất lớn (> 10000), LR tăng tuyến tính có thể gây diverge. Hãy dùng warmup (tăng LR từ từ trong vài epoch đầu) hoặc LARS/LAMB optimizer.</p>
+
+  <h3>8.4 · Monitoring trong production</h3>
+  <ul>
+    <li><strong>Wall-clock time per epoch:</strong> theo dõi thời gian mỗi epoch. Nếu epoch sau chậm hơn epoch trước → có straggler (worker chậm kéo cả step).</li>
+    <li><strong>Loss/accuracy curve:</strong> so với baseline single-node. Nếu khác biệt lớn → data shard không đều, hoặc bug trong code.</li>
+    <li><strong>Network traffic:</strong> all-reduce gửi/nhận gradient qua mạng. Nếu network bandwidth thấp → overhead lớn, scale không hiệu quả.</li>
+    <li><strong>Worker health:</strong> theo dõi CPU/GPU utilization, memory. Nếu một worker crash → cả cluster treo (vì collective ops cần tất cả worker).</li>
+  </ul>
+
+  <h3>8.5 · Lỗi production phổ biến</h3>
+  <table>
+    <tr><th>Lỗi</th><th>Triệu chứng</th><th>Fix</th></tr>
+    <tr><td>Thiếu <code>TF_CONFIG</code></td><td><code>SystemExit</code> ngay dòng đầu</td><td>Set <code>TF_CONFIG</code> trong mỗi terminal/pod</td></tr>
+    <tr><td>Port/firewall chặn</td><td>Collective ops treo vô hạn</td><td>Mở port, kiểm tra network giữa các host</td></tr>
+    <tr><td>TF version lệch giữa node</td><td>Lỗi serialize hoặc kết quả sai</td><td>Dùng cùng Docker image cho mọi worker</td></tr>
+    <tr><td>Model ngoài scope</td><td>Mỗi worker một trọng số riêng</td><td>Tạo model trong <code>strategy.scope()</code></td></tr>
+    <tr><td>Chỉ chief gọi save</td><td>Deadlock — các worker block</td><td>Mọi worker gọi save, chỉ chief giữ file</td></tr>
+    <tr><td>Straggler worker</td><td>Epoch chậm bất thường</td><td>Check worker health, replace node lỗi</td></tr>
+  </table>
+
+  <h3>8.6 · Debug checklist</h3>
+  <ol>
+    <li><strong>Check <code>TF_CONFIG</code>:</strong> in ra <code>config["task"]</code> — đảm bảo mỗi worker có <code>index</code> khác nhau.</li>
+    <li><strong>Check cluster spec:</strong> đảm bảo <code>cluster["worker"]</code> giống nhau trên mọi worker.</li>
+    <li><strong>Check network:</strong> <code>ping</code> hoặc <code>telnet host port</code> giữa các worker.</li>
+    <li><strong>Check model scope:</strong> đảm bảo <code>model = build_model()</code> nằm trong <code>with strategy.scope():</code>.</li>
+    <li><strong>Check save logic:</strong> đảm bảo mọi worker gọi <code>tf.saved_model.save</code>, chỉ chief giữ file.</li>
+    <li><strong>Check logs:</strong> mọi worker in "Worker finished." → không có worker nào block.</li>
+    <li><strong>Reproduce:</strong> chạy lại cùng <code>TF_CONFIG</code>, cùng seed → cùng kết quả.</li>
+  </ol>
+
+  <h3>8.7 · Trade-off khi scale lớn</h3>
+  <ul>
+    <li><strong>2 → 4 → 8 worker:</strong> wall-clock giảm gần tuyến tính (lý tưởng: 8 worker nhanh gấp 8). Thực tế: overhead all-reduce + straggler → speedup ~6–7x.</li>
+    <li><strong>8 → 16 → 32 worker:</strong> overhead all-reduce tăng (nhiều network traffic hơn), global batch phình (128×32 = 4096) → cần chỉnh learning rate, có thể cần warmup.</li>
+    <li><strong>Beyond 32 worker:</strong> xem xét chuyển sang all-reduce ring algorithm (NCCL), hoặc gradient compression (giảm network traffic).</li>
+  </ul>
+
+  <h3>8.8 · Self-check quiz — bạn đã nắm được gì?</h3>
+  <table>
+    <tr><th>#</th><th>Câu hỏi</th><th>Trả lời</th></tr>
+    <tr><td>1</td><td>Vì sao cần <code>TF_CONFIG</code>?</td><td>Để mỗi worker biết "mình là ai" (type + index) và "cụm có những ai" (cluster spec).</td></tr>
+    <tr><td>2</td><td><code>global_batch_size</code> với 4 worker, per-replica batch = 128?</td><td><code>128 × 4 = 512</code>.</td></tr>
+    <tr><td>3</td><td>All-reduce làm gì?</td><td>Gộp local gradients thành global gradient (trung bình), rồi mọi worker cùng update.</td></tr>
+    <tr><td>4</td><td>Vì sao model phải tạo trong <code>strategy.scope()</code>?</td><td>Để TensorFlow phân phối biến (mirrored variables) trên mọi replica.</td></tr>
+    <tr><td>5</td><td>Vì sao mọi worker đều gọi <code>save</code>?</td><td>Vì collective ops cần tất cả worker tham gia. Chỉ chief giữ file.</td></tr>
+    <tr><td>6</td><td>Worker nào là chief?</td><td><code>task_type == "chief"</code> hoặc <code>task_type == "worker" and task_id == 0</code>.</td></tr>
+  </table>
+
+  <div class="tip">
+    <div class="label">✓ Next lesson pointer</div>
+    <p>Bạn đã nắm MultiWorkerMirroredStrategy — nền tảng cho distributed training trên CPU/GPU cluster. Bài tiếp theo: <strong>19.13 TPUStrategy</strong> — strategy cho phần cứng đặc thù (TPU), với cơ chế sharding khác biệt. Sau đó: <strong>19.17 distributed Keras Tuner</strong> — multi-worker cho hyperparameter search.</p>
+  </div>
+</section>
+
+<!-- ═══ KNOWLEDGE MAP + SUMMARY ═══ -->
+<section class="card">
+  <h2><span class="step-no">∑</span> Knowledge Map & Tóm tắt</h2>
+  <p class="purpose">Kết nối bài này với bài trước và bài sau — và checklist những gì bạn đã nắm.</p>
+
+  <div class="kmap">
+    <span class="knode">19.10 GPU benchmark</span>
+    <span class="karrow">→</span>
+    <span class="knode">19.11 MirroredStrategy</span>
+    <span class="karrow">→</span>
+    <span class="knode" style="border-color:var(--c1);background:color-mix(in srgb,var(--c1) 14%,transparent);"><strong>19.12 MultiWorker (bài này)</strong></span>
+    <span class="karrow">→</span>
+    <span class="knode">19.13 TPUStrategy</span>
+    <span class="karrow">→</span>
+    <span class="knode">19.17 distributed Tuner</span>
+    <span class="karrow">→</span>
+    <span class="knode">19.19 parallelism concepts</span>
+  </div>
+
+  <h3>Checklist năng lực — bạn đã nắm được gì?</h3>
+  <table>
+    <tr><th>Cấp</th><th>Khả năng</th><th>✓?</th></tr>
+    <tr><td><strong>L1 — Recognition</strong></td><td>Nhận diện <code>TF_CONFIG</code>, <code>MultiWorkerMirroredStrategy</code>, all-reduce, chief/worker</td><td>□</td></tr>
+    <tr><td><strong>L2 — Understanding</strong></td><td>Giải thích cơ chế all-reduce $g_{\text{global}} = \frac{1}{N}\sum g_i$, vì sao <code>global_batch = 128 × N</code>, vì sao cần save đồng bộ</td><td>□</td></tr>
+    <tr><td><strong>L3 — Application</strong></td><td>Viết được <code>TF_CONFIG</code> cho cluster 2/4/8 worker, chạy demo script, debug 6 bẫy thường gặp</td><td>□</td></tr>
+    <tr><td><strong>L4 — Transfer</strong></td><td>Scale lên Kubernetes, chỉnh learning rate theo linear scaling rule, monitor straggler, chọn khi nào dùng multi-worker vs MirroredStrategy vs TPUStrategy</td><td>□</td></tr>
+  </table>
+
+  <div class="question">🎯 <strong>Bạn đã sẵn sàng sang bài 19.13 (TPUStrategy) nếu:</strong> bạn có thể (1) viết <code>TF_CONFIG</code> cho cluster 4 worker, (2) giải thích vì sao mọi worker đều gọi <code>save</code>, (3) tính <code>global_batch_size</code> khi scale lên 16 worker. Nếu chưa — quay lại phần 05–06, rồi thử lại.</div>
+</section>
+
+<footer class="footer">
+  <p>Lesson 19.12 · MultiWorkerMirroredStrategy · Chapter 19: Training & Deploying TensorFlow at Scale</p>
+  <p>Template: Code-First AI/ML Lesson (8-Step) · Số liệu verified từ source <code>lesson_19_12_notion_ready.html</code> và <code>typing_lesson_19_12.ipynb</code> · KaTeX 0.16.9</p>
+</footer>
+
+</div><!-- /.page -->
+
+<script>
+(function () {
+  const btn = document.getElementById('themeBtn');
+  const root = document.documentElement;
+  btn.addEventListener('click', () => {
+    const cur = root.getAttribute('data-theme');
+    if (cur === 'dark') root.setAttribute('data-theme', 'light');
+    else if (cur === 'light') root.removeAttribute('data-theme');
+    else root.setAttribute('data-theme', 'dark');
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,768 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 19.10 — GPU Benchmark Matmul</title>
+<meta name="description" content="Bài học 8 bước: Problem → Code → Output → Explain → Math → Mechanism → Experiment → Engineering. Benchmark phép nhân ma trận trên CPU và GPU bằng TensorFlow, đo elapsed time, tính GFLOPS.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='8' width='3' height='6' fill='steelblue'/><rect x='7' y='5' width='3' height='9' fill='darkorange'/><rect x='11' y='2' width='3' height='12' fill='seagreen'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}],throwOnError:false});"></script>
+<style>
+/* Design tokens — kế thừa interactive_lesson_4_1 */
+:root{color-scheme:light;--bg:#f5f7fa;--surface:#fff;--surface-2:#eef1f6;--fg:#151922;--muted:#5d6675;--line:#dfe4ec;--c0:#1f77b4;--c1:#ff7f0e;--c0-ink:#17608f;--c1-ink:#b35400;--danger:#d62728;--danger-ink:#b02222;--success:#24734d;--shadow:0 1px 2px rgba(16,19,24,.05),0 10px 28px rgba(16,19,24,.07);--term-bg:#12151c;--term-fg:#dce1ea;--term-muted:#7d8797;--radius:12px;--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0f1218;--surface:#171b23;--surface-2:#1e232d;--fg:#e8ebf1;--muted:#99a2b1;--line:#2a3140;--c0:#56a0dd;--c1:#ffa15c;--c0-ink:#56a0dd;--c1-ink:#ffa15c;--danger:#ff6b6b;--danger-ink:#ff8080;--success:#5fce96;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px rgba(0,0,0,.35)}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0f1218;--surface:#171b23;--surface-2:#1e232d;--fg:#e8ebf1;--muted:#99a2b1;--line:#2a3140;--c0:#56a0dd;--c1:#ffa15c;--c0-ink:#56a0dd;--c1-ink:#ffa15c;--danger:#ff6b6b;--danger-ink:#ff8080;--success:#5fce96;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px rgba(0,0,0,.35)}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:"Be Vietnam Pro","Segoe UI",system-ui,-apple-system,sans-serif;font-size:16px;line-height:1.72;-webkit-font-smoothing:antialiased}
+.page{max-width:900px;margin:0 auto;padding:28px 22px 80px}
+.hero{background:linear-gradient(135deg,#0e6f8f,#1a7fb0,#2a8fc0);color:#fff;border-radius:18px;padding:34px 34px 28px;box-shadow:var(--shadow);margin-bottom:22px}
+.hero .eyebrow{font-family:"Space Grotesk",sans-serif;text-transform:uppercase;letter-spacing:.12em;font-size:12px;opacity:.85;margin-bottom:8px}
+.hero h1{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:32px;line-height:1.22;margin:0 0 10px;letter-spacing:-.01em}
+.hero p.lead{margin:0;font-size:16.5px;opacity:.94;max-width:720px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.chip{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);border-radius:999px;padding:4px 12px;font-size:12.5px;font-weight:600}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:26px 30px;margin:18px 0}
+.card>h2{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:23px;margin:0 0 6px;line-height:1.3;display:flex;gap:10px;align-items:baseline}
+.card>h2 .step-no{font-size:12px;font-weight:700;letter-spacing:.08em;color:var(--c0);background:color-mix(in srgb,var(--c0) 12%,transparent);border-radius:999px;padding:3px 10px;white-space:nowrap;flex-shrink:0}
+.card>.purpose{color:var(--muted);font-size:13.5px;margin:0 0 16px;padding-bottom:14px;border-bottom:1px dashed var(--line)}
+h3{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:17.5px;margin:22px 0 8px}
+h4{font-family:"Space Grotesk",sans-serif;font-size:15px;margin:16px 0 6px}
+p{margin:10px 0}ul,ol{margin:8px 0;padding-left:22px}li{margin:5px 0}a{color:var(--c0)}strong{font-weight:650}
+code{font-family:var(--mono);font-size:13px;background:var(--surface-2);border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+pre{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:16px 18px;overflow-x:auto;font-family:var(--mono);font-size:12.8px;line-height:1.62;margin:12px 0}
+pre code{background:none;border:none;padding:0;font-size:inherit;color:inherit}
+pre.code{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:16px 18px;overflow-x:auto;font-family:var(--mono);font-size:12.8px;line-height:1.62;margin:12px 0}
+pre.code code{background:none;border:none;padding:0;font-size:inherit;color:inherit}
+.kw{color:#7cb8ff}.str{color:#9ece6a}.cm{color:#6b7484;font-style:italic}.num{color:#e0af68}
+.analogy{background:color-mix(in srgb,var(--c1) 10%,var(--surface));border-left:4px solid var(--c1);border-radius:0 10px 10px 0;padding:16px 20px;margin:16px 0}
+.analogy .label,.story .label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px}
+.analogy .label{color:var(--c1-ink)}
+.story{background:color-mix(in srgb,var(--c0) 8%,var(--surface));border-left:4px solid var(--c0);border-radius:0 10px 10px 0;padding:18px 22px;margin:16px 0}
+.story .label{color:var(--c0-ink)}
+.question{background:var(--surface-2);border:1.5px dashed var(--c0);border-radius:10px;padding:16px 20px;margin:16px 0;font-weight:550}
+.warn{background:color-mix(in srgb,var(--danger) 8%,var(--surface));border-left:4px solid var(--danger);border-radius:0 10px 10px 0;padding:14px 20px;margin:14px 0}
+.warn .label,.tip .label{font-weight:700;font-size:12.5px;text-transform:uppercase;letter-spacing:.06em}
+.warn .label{color:var(--danger-ink)}
+.tip{background:color-mix(in srgb,var(--success) 9%,var(--surface));border-left:4px solid var(--success);border-radius:0 10px 10px 0;padding:14px 20px;margin:14px 0}
+.tip .label{color:var(--success)}
+.outcomes{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0 4px}
+.outcome{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:14px 16px;font-size:14px}
+.outcome .n{display:inline-block;font-family:"Space Grotesk",sans-serif;font-weight:700;font-size:12px;color:var(--c0);background:color-mix(in srgb,var(--c0) 12%,transparent);border-radius:999px;padding:2px 9px;margin-bottom:6px}
+.term{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:16px 18px;font-family:var(--mono);font-size:12.6px;line-height:1.62;overflow-x:auto;margin:12px 0}
+.term .hdr{color:var(--term-muted)}.term .ok{color:#7ecf9b}.term .hl{color:#ffd28a}
+.run-banner{display:flex;align-items:center;gap:10px;background:color-mix(in srgb,var(--success) 12%,var(--surface));border:1.5px solid color-mix(in srgb,var(--success) 35%,var(--line));border-radius:10px;padding:10px 16px;font-size:13.5px;font-weight:600;color:var(--success);margin-bottom:12px}
+.run-banner .dot{width:9px;height:9px;border-radius:50%;background:var(--success);flex-shrink:0}
+details.setup{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;margin:12px 0;overflow:hidden}
+details.setup summary{cursor:pointer;padding:11px 16px;font-weight:600;font-size:13.5px;color:var(--muted);user-select:none;list-style:none;display:flex;align-items:center;gap:8px}
+details.setup summary::-webkit-details-marker{display:none}
+details.setup summary::before{content:"▸";font-size:12px}
+details.setup[open] summary::before{content:"▾"}
+details.setup .body{padding:0 16px 14px}
+details.ans{background:var(--surface-2);border:1px dashed var(--c1);border-radius:10px;margin:10px 0 0;overflow:hidden}
+details.ans summary{cursor:pointer;padding:10px 16px;font-weight:700;font-size:13px;color:var(--c1-ink);user-select:none;list-style:none}
+details.ans summary::-webkit-details-marker{display:none}
+details.ans summary::before{content:"▸ ";font-size:12px}
+details.ans[open] summary::before{content:"▾ "}
+details.ans .body{padding:0 16px 14px;font-size:14px}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13.5px}
+th,td{border:1px solid var(--line);padding:8px 12px;text-align:left}
+th{background:var(--surface-2);font-weight:650}
+td.mono{font-family:var(--mono);font-size:12.5px}
+tr:nth-child(even) td{background:color-mix(in srgb,var(--surface-2) 55%,var(--surface))}
+figure{margin:16px 0;text-align:center}
+figcaption{font-size:13px;color:var(--muted);margin-top:8px}
+.exp{background:var(--surface-2);border:1.5px solid var(--line);border-radius:10px;padding:16px 20px;margin:14px 0}
+.exp .exp-title{font-weight:700;font-family:"Space Grotesk",sans-serif;color:var(--c0);margin-bottom:6px}
+.exp .exp-goal{color:var(--muted);font-size:13.5px;margin-bottom:8px}
+.math-box{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:18px 22px;margin:14px 0;overflow-x:auto}
+.math-box .m-label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--c0);margin-bottom:8px}
+.sym-table td:first-child{font-family:var(--mono);font-weight:600;white-space:nowrap}
+.kmap{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0}
+.kmap .knode{background:var(--surface-2);border:1.5px solid var(--c0);border-radius:999px;padding:6px 14px;font-size:13.5px;font-weight:600}
+.kmap .karrow{color:var(--muted);font-size:15px}
+.navbar{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);margin:-28px -22px 20px;padding:10px 22px}
+.navbar .inner{max-width:900px;margin:0 auto;display:flex;flex-wrap:wrap;gap:6px;font-size:12.5px}
+.navbar a{color:var(--muted);text-decoration:none;padding:4px 10px;border-radius:999px;font-weight:600}
+.navbar a:hover{background:var(--surface-2);color:var(--fg)}
+.theme-btn{margin-left:auto;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:12.5px;cursor:pointer;color:var(--muted);font-family:inherit}
+.theme-btn:hover{color:var(--fg)}
+.footer{text-align:center;color:var(--muted);font-size:13px;margin-top:36px;padding-top:18px;border-top:1px solid var(--line)}
+/* bar chart */
+.bars{margin:14px 0}
+.bar-row{display:grid;grid-template-columns:150px 1fr 110px;gap:10px;align-items:center;margin:7px 0;font-size:13.5px}
+.bar-track{background:var(--surface-2);border:1px solid var(--line);border-radius:999px;height:18px;overflow:hidden}
+.bar-fill{height:100%;border-radius:999px}
+.bar-val{font-family:var(--mono);font-size:12.5px;text-align:right}
+@media(max-width:640px){.hero h1{font-size:24px}.card{padding:18px}.outcomes{grid-template-columns:1fr}.navbar .inner{font-size:11.5px}.bar-row{grid-template-columns:96px 1fr 84px}}
+</style>
+</head>
+<body>
+<div class="page">
+
+<header class="hero">
+  <div class="eyebrow">Chapter 19 · Training &amp; Deploying TensorFlow at Scale · Lesson 19.10</div>
+  <h1>GPU Benchmark Matmul — đo tốc độ CPU vs GPU</h1>
+  <p class="lead">Benchmark phép nhân ma trận trên CPU và GPU bằng TensorFlow: đo elapsed time đúng cách (warm-up + synchronize), tính GFLOPS, và hiểu tại sao GPU nhanh hơn CPU — cùng lúc biết khi nào GPU KHÔNG thắng.</p>
+  <div class="chips">
+    <span class="chip">Beginner</span>
+    <span class="chip">Python · TensorFlow</span>
+    <span class="chip">~25 phút</span>
+    <span class="chip">Code trước → Math sau</span>
+    <span class="chip">GPU optional (CPU-only vẫn chạy)</span>
+  </div>
+</header>
+
+<nav class="navbar">
+  <div class="inner">
+    <a href="#s1">01 Problem</a>
+    <a href="#s2">02 Code</a>
+    <a href="#s3">03 Output</a>
+    <a href="#s4">04 Explain</a>
+    <a href="#s5">05 Math</a>
+    <a href="#s6">06 Mechanism</a>
+    <a href="#s7">07 Experiment</a>
+    <a href="#s8">08 Engineering</a>
+    <a href="#s9">∑ Summary</a>
+    <button class="theme-btn" id="themeBtn" type="button" aria-label="Đổi giao sáng/tối">◐ Theme</button>
+  </div>
+</nav>
+
+<!-- ═══ 01 · PROBLEM FIRST ═══ -->
+<section class="card" id="s1">
+  <h2><span class="step-no">01 · Problem</span> Sếp hỏi: "GPU mình mua có đáng tiền không?"</h2>
+  <p class="purpose">Mục tiêu: mở ra bằng một kịch bản đời thường, một analogy, 3 dòng kết quả học tập, và một câu hỏi định hướng — không công thức, không code, không jargon.</p>
+
+  <div class="story">
+    <div class="label">⚑ Kịch bản thực tế</div>
+    <p>Thứ Hai đầu tuần, team của bạn vừa được cấp một con <strong>GPU RTX 3090</strong> mới cáng. Manager gửi đúng một câu: <em>"Trước khi mình mua thêm con thứ hai, em benchmark thử xem GPU nhanh hơn CPU bao nhiêu lần, và GPU có thực sự 'chạy hết công suất' không?"</em></p>
+    <p>Bạn mở TensorFlow, định nhân hai ma trận <code>2048×2048</code> cho "nhanh", rồi bấm giờ — nhưng số liệu ra lung tung: có lần GPU ghi <code>0.000s</code>, có lần CPU lại "nhanh" bất thường. Bạn nhận ra: <strong>đo thời gian tính toán không đơn giản là bấm giờ</strong> — nhất là với GPU.</p>
+    <p>Trước khi quyết định chi tiền cho phần cứng, bạn cần trả lời 3 câu: (1) GPU nhanh hơn CPU <strong>bao nhiêu lần</strong>? (2) GPU có đạt <strong>hiệu suất cao</strong> so với sức mạnh tối đa của nó không? (3) <strong>Khi nào GPU KHÔNG thắng</strong> — để không mua phần cứng thừa?</p>
+  </div>
+
+  <div class="analogy">
+    <div class="label">💡 Analogies đời thường — bếp nướng bánh</div>
+    <p><strong>Đo "số bánh mỗi giờ" của một cái lò.</strong> Bạn không bấm giờ ngay khi vừa bật lò — phải <em>đợi lò nóng đều</em> trước (warm-up), và khi nướng xong phải <em>đợi bánh chín thật</em> rồi mới tắt đồng hồ (synchronize). Bấm giờ sai lúc = số liệu vô nghĩa, y hệt benchmark GPU.</p>
+    <p><strong>CPU như một đầu bếp bậc thầy; GPU như một xưởng 1000 người bán bún.</strong> Một mình đầu bếp giỏi nấu món phức tạp (branching, logic) thì hơn. Nhưng bảo cả xưởng cùng nhau khuân 2048×2048 bao bì — xưởng thắng áp đảo, vì việc đó lặp đi lặp lại giống hệt nhau cho từng người.</p>
+  </div>
+
+  <h3>Bạn sẽ có thể…</h3>
+  <div class="outcomes">
+    <div class="outcome"><span class="n">Kết quả 1</span><br>Chạy một script benchmark matmul <strong>self-contained, chạy được ngay trên CPU</strong>, và tự kiểm chứng output của mình.</div>
+    <div class="outcome"><span class="n">Kết quả 2</span><br>Giải thích từng dòng <code>warm-up</code>, <code>synchronize</code>, <code>tf.device</code> — và tính được <strong>GFLOPS</strong> từ elapsed time.</div>
+    <div class="outcome"><span class="n">Kết quả 3</span><br>Nêu 3 trường hợp <strong>GPU không thắng</strong>, và biết cách đọc speedup theo kích thước ma trận trước khi mua GPU.</div>
+  </div>
+
+  <div class="question">🎯 <strong>Câu hỏi định hướng:</strong> Tại sao cùng một phép nhân ma trận 2048×2048, GPU mất 0.123 giây còn CPU mất 2.345 giây — và làm sao để con số đó <em>đáng tin</em> thay vì là "ảo giác" của việc bấm giờ sai?</div>
+
+  <h3>Tại sao không "đo bằng mắt" hay dùng cách khác?</h3>
+  <table>
+    <tr><th>Cách đo</th><th>Vấn đề</th><th>Benchmark chuẩn này giải quyết thế nào?</th></tr>
+    <tr><td>Bấm <code>time.time()</code> quanh vòng lặp</td><td>GPU chạy <strong>bất đồng bộ</strong> — stopwatch dừng khi GPU vẫn đang tính → ra 0.000s</td><td>Gọi <code>.numpy()</code> sau vòng lặp để <strong>synchronize</strong> trước khi dừng đồng hồ</td></tr>
+    <tr><td>Đo lần chạy đầu tiên</td><td>Lần đầu chậm do CUDA context init, JIT compile, cấp phát memory</td><td><strong>Warm-up</strong> 1 lần ngoài vùng đo, rồi mới bấm giờ</td></tr>
+    <tr><td>Đo 1 lần duy nhất</td><td>Số liệu ồn — scheduler, thermal throttle, background process</td><td><strong>Repeats</strong> (mặc định 5) để lấy tổng thời gian ổn định</td></tr>
+    <tr><td>So elapsed time rồi kết luận "GPU nhanh hơn"</td><td>Không biết GPU đã dùng <em>bao nhiêu %</em> sức mạnh tối đa</td><td>Tính <strong>GFLOPS</strong> và so với theoretical peak → efficiency</td></tr>
+  </table>
+
+  <p style="font-size:13.5px;color:var(--muted);"><strong>Prerequisites tối thiểu:</strong> Python cơ bản (function, loop, f-string), biết "ma trận" là bảng số. <em>Không cần</em> biết GPU architecture sâu — phần 05–06 sẽ dạy đúng lúc, đúng mức. Máy không có GPU vẫn làm được toàn bộ bài (code fallback về CPU).</p>
+
+  <h3>Bản đồ bài học — bạn đang ở đâu?</h3>
+  <div class="kmap">
+    <span class="knode">19.9 TFLite inference</span>
+    <span class="karrow">→</span>
+    <span class="knode" style="border-color:var(--c1);background:color-mix(in srgb,var(--c1) 14%,transparent);"><strong>19.10 GPU Benchmark (bài này)</strong></span>
+    <span class="karrow">→</span>
+    <span class="knode">19.11 MirroredStrategy vs CentralStorageStrategy</span>
+  </div>
+  <p style="font-size:13.5px;color:var(--muted);">Chapter 19 "Training &amp; Deploying at Scale" đi từ đo lường (bài này) đến phân phối (bài sau). Benchmark là <strong>health check</strong>: trước khi tin vào bất kỳ con số "GPU nhanh X lần" nào, bạn phải biết đo nó đúng cách.</p>
+</section>
+
+<!-- ═══ 02 · RUNNABLE CODE ═══ -->
+<section class="card" id="s2">
+  <h2><span class="step-no">02 · Code</span> Script hoàn chỉnh — chạy được ngay</h2>
+  <p class="purpose">Mục tiêu: một script self-contained, không path hack, không import nội bộ chapter. Chỉ cần pip packages. Chạy được trên CPU.</p>
+  <div class="run-banner"><span class="dot"></span> Run this first — sao chép toàn bộ khối code bên dưới và chạy · <strong>Môi trường:</strong> Python 3.10+ · <code>pip install tensorflow</code> · GPU optional</div>
+  <details class="setup">
+    <summary>Setup (chạy một lần) — bỏ qua nếu bạn đã có TensorFlow</summary>
+    <div class="body">
+<pre class="code"><code class="language-bash"><span class="cm"># Tạo venv và cài TensorFlow (chỉ cần 1 lần)</span>
+python3 -m venv .venv
+<span class="kw">source</span> .venv/bin/activate   <span class="cm"># Windows: .venv\Scripts\activate</span>
+pip install tensorflow</code></pre>
+    </div>
+  </details>
+
+<pre class="code"><code class="language-python"><span class="cm"># -*- coding: utf-8 -*-</span>
+<span class="cm"># Lesson 19.10 — GPU Benchmark Matmul (self-contained, chạy trên CPU)</span>
+<span class="cm"># Đo thời gian nhân ma trận trên CPU và mọi GPU khả dụng, in kết quả.</span>
+<span class="kw">import</span> argparse
+<span class="kw">import</span> time
+
+<span class="kw">try</span>:
+    <span class="kw">import</span> tensorflow <span class="kw">as</span> tf
+<span class="kw">except</span> ImportError:
+    <span class="kw">raise</span> SystemExit(<span class="str">"Chưa cài TensorFlow. Chạy: pip install tensorflow"</span>)
+
+
+<span class="kw">def</span> benchmark(device, size, repeats):
+    <span class="kw">with</span> tf.device(device):                       <span class="cm"># ép mọi op chạy trên device này</span>
+        a = tf.random.normal((size, size))        <span class="cm"># ma trận A: size×size, N(0,1)</span>
+        b = tf.random.normal((size, size))        <span class="cm"># ma trận B: size×size, N(0,1)</span>
+        _ = tf.matmul(a, b).numpy()               <span class="cm"># warm-up + synchronize (ngoài vùng đo)</span>
+        start = time.perf_counter()               <span class="cm"># bắt đầu stopwatch</span>
+        <span class="kw">for</span> _ <span class="kw">in</span> range(repeats):                   <span class="cm"># lặp repeats lần (mặc định 5)</span>
+            result = tf.matmul(a, b)
+        _ = result.numpy()                        <span class="cm"># synchronize: đợi GPU xong thật</span>
+        <span class="kw">return</span> time.perf_counter() - start         <span class="cm"># tổng giây cho repeats lần matmul</span>
+
+
+<span class="kw">def</span> main():
+    p = argparse.ArgumentParser()
+    p.add_argument(<span class="str">"--size"</span>, type=int, default=<span class="num">2048</span>)     <span class="cm"># kích thước ma trận vuông</span>
+    p.add_argument(<span class="str">"--repeats"</span>, type=int, default=<span class="num">5</span>)      <span class="cm"># số lần lặp</span>
+    args = p.parse_args()
+    gpus = tf.config.list_physical_devices(<span class="str">"GPU"</span>)
+    devices = [<span class="str">"/CPU:0"</span>] + [<span class="kw">f</span><span class="str">"/GPU:{i}"</span> <span class="kw">for</span> i <span class="kw">in</span> range(len(gpus))]
+    <span class="kw">for</span> device <span class="kw">in</span> devices:
+        <span class="kw">try</span>:
+            elapsed = benchmark(device, args.size, args.repeats)
+            <span class="kw">print</span>(<span class="kw">f</span><span class="str">"{device:8s}: {elapsed:.3f}s for {args.repeats} matmuls"</span>)
+        <span class="kw">except</span> Exception <span class="kw">as</span> exc:                  <span class="cm"># device lỗi → vẫn chạy tiếp device khác</span>
+            <span class="kw">print</span>(<span class="kw">f</span><span class="str">"{device} unavailable: {type(exc).__name__}: {exc}"</span>)
+    <span class="kw">print</span>(<span class="str">"Benchmark results depend on hardware, drivers, TensorFlow build, and memory bandwidth."</span>)
+
+
+<span class="kw">if</span> __name__ == <span class="str">"__main__"</span>:
+    main()</code></pre>
+  <p style="font-size:13.5px;color:var(--muted);"><strong>Khác bản gốc một chút:</strong> script trong repo dùng helper <code>require_tensorflow()</code> từ <code>scripts/common.py</code> — bài này viết lại thành import trực tiếp + <code>try/except ImportError</code> để bạn chạy được ở bất kỳ đâu, không cần thư mục chapter. Toàn bộ logic benchmark giữ nguyên 100%.</p>
+</section>
+
+<!-- ═══ 03 · EXPECTED OUTPUT ═══ -->
+<section class="card" id="s3">
+  <h2><span class="step-no">03 · Output</span> Output kỳ vọng — tự kiểm chứng</h2>
+  <p class="purpose">Mục tiêu: cho learner so sánh output thật với output kỳ vọng trước khi đọc giải thích. Kèm troubleshooting box cho các lỗi beginner phổ biến nhất.</p>
+
+<pre class="code"><code class="language-bash">python benchmark_matmul.py --size 2048 --repeats 5</code></pre>
+
+  <div class="term">
+<span class="hdr">$ python benchmark_matmul.py --size 2048 --repeats 5</span>
+/CPU:0  : <span class="hl">2.345s</span> for 5 matmuls
+/GPU:0  : <span class="hl">0.123s</span> for 5 matmuls
+<span class="ok">Benchmark results depend on hardware, drivers, TensorFlow build, and memory bandwidth.</span>
+  </div>
+  <p style="font-size:13px;color:var(--muted);margin-top:-4px;">(Số illustrative từ bài gốc — số cụ thể phụ thuộc phần cứng máy bạn. Máy không có GPU chỉ in dòng <code>/CPU:0</code>.)</p>
+
+  <p><strong>Đọc output như thế nào?</strong></p>
+  <ul>
+    <li><code>2.345s</code> / <code>0.123s</code> — tổng thời gian cho <strong>5 lần</strong> nhân ma trận 2048×2048. Tỉ số <code>2.345 / 0.123 ≈ 19</code> → GPU nhanh hơn CPU khoảng <strong>19 lần</strong> (speedup illustrative).</li>
+    <li><code>/CPU:0  :</code> — chú ý 2 dấu cách sau <code>:</code>: device name được format căn phải 8 ký tự (<code>{device:8s}</code>), nên cột kết quả thẳng hàng.</li>
+    <li>Dòng cuối nhắc: số liệu là <em>thực trạng của máy bạn</em> — CPU/GPU model, driver, TensorFlow build, memory bandwidth thay đổi là số đổi theo. Đừng so sánh cứng nhắc giữa hai máy.</li>
+  </ul>
+
+  <div class="warn">
+    <div class="label">⚠ Nếu output của bạn khác — troubleshooting</div>
+    <table>
+      <tr><th>Triệu chứng</th><th>Nguyên nhân</th><th>Cách sửa</th></tr>
+      <tr><td><code>Chưa cài TensorFlow. Chạy: pip install tensorflow</code></td><td>Chưa cài TensorFlow hoặc sai venv</td><td><code>pip install tensorflow</code> · kiểm tra <code>which python</code></td></tr>
+      <tr><td><code>/GPU:0  : 0.000s for 5 matmuls</code></td><td>Chưa synchronize — GPU chạy bất đồng bộ, stopwatch dừng sớm</td><td>Đảm bảo còn dòng <code>_ = result.numpy()</code> trước <code>return</code></td></tr>
+      <tr><td><code>/GPU:0 unavailable: ...</code> (hoặc chỉ in CPU dù máy có GPU)</td><td>GPU driver lỗi, CUDA toolkit không khớp version TensorFlow</td><td>Chạy <code>nvidia-smi</code> kiểm tra driver; cài lại CUDA toolkit đúng version</td></tr>
+      <tr><td><code>RuntimeError: CUDA out of memory</code></td><td><code>--size</code> quá lớn, VRAM không đủ (8192²×4 bytes = 256 MB mỗi tensor)</td><td>Giảm <code>--size</code> (ví dụ 1024 thay vì 4096)</td></tr>
+      <tr><td>GPU chỉ nhanh hơn CPU &lt; 2 lần</td><td>Ma trận quá nhỏ → overhead copy data qua PCIe (10–30 GB/s) chiếm phần lớn</td><td>Tăng <code>--size</code> lên 2048 hoặc 4096 rồi đo lại</td></tr>
+    </table>
+  </div>
+</section>
+
+<!-- ═══ 04 · EXPLANATION ═══ -->
+<section class="card" id="s4">
+  <h2><span class="step-no">04 · Explain</span> Giải thích code từng phần</h2>
+  <p class="purpose">Mục tiêu: với mỗi đoạn code quan trọng — làm gì, shape gì, vì sao viết vậy, đổi tham số thì sao. Mọi thuật ngữ được giới thiệu đúng lúc, đúng chỗ theo thứ tự trong code.</p>
+
+  <h3>4.1 · Import — hai module chuẩn + một guard</h3>
+<pre class="code"><code class="language-python"><span class="kw">import</span> argparse
+<span class="kw">import</span> time
+<span class="kw">try</span>:
+    <span class="kw">import</span> tensorflow <span class="kw">as</span> tf
+<span class="kw">except</span> ImportError:
+    <span class="kw">raise</span> SystemExit(<span class="str">"Chưa cài TensorFlow. Chạy: pip install tensorflow"</span>)</code></pre>
+  <ul>
+    <li><strong>Làm gì:</strong> nạp 3 thứ: <code>argparse</code> (đọc tham số dòng lệnh), <code>time</code> (đồng hồ đo), <code>tensorflow</code> (thư viện tính toán).</li>
+    <li><strong>Vì sao <code>perf_counter</code> chứ không phải <code>time.time()</code>?</strong> — <code>time.time()</code> trả về "giờ wall-clock" (có thể nhảy do hệ thống chỉnh giờ); <code>time.perf_counter()</code> là <strong>stopwatch chuyên dụng</strong> với độ phân giải cao nhất — đúng công cụ cho benchmark. (Ta sẽ dùng nó ở 4.3.)</li>
+    <li><strong>Vì sao <code>try/except ImportError</code>?</strong> — thay cho helper <code>require_tensorflow()</code> của bản gốc: nếu chưa cài, bạn thấy một dòng hướng dẫn rõ ràng thay vì traceback đỏ 30 dòng. <code>SystemExit</code> = thoát chương trình lịch sự.</li>
+    <li><strong>Đổi gì thì sao?</strong> Bỏ <code>try/except</code> → lỗi vẫn báo đúng, chỉ kém thân thiện với người mới.</li>
+  </ul>
+
+  <h3>4.2 · Tạo ma trận và <code>tf.device</code> — "nấu ở bếp nào?"</h3>
+<pre class="code"><code class="language-python"><span class="kw">with</span> tf.device(device):
+    a = tf.random.normal((size, size))
+    b = tf.random.normal((size, size))</code></pre>
+  <ul>
+    <li><strong><code>tf.device(device)</code> là gì?</strong> — <em>context manager</em>: mọi phép tính bên trong khối <code>with</code> đều chạy trên device bạn chỉ định, dạng chuỗi <code>"/CPU:0"</code> hoặc <code>"/GPU:0"</code>. Không có nó, TensorFlow tự chọn device "nhanh nhất mà nó thấy" — benchmark sẽ không còn so sánh được apples-to-apples.</li>
+    <li><strong><code>tf.random.normal((size, size))</code>:</strong> tạo tensor vuông <code>size×size</code> theo phân phối chuẩn N(0,1) — "ma trận số ngẫu nhiên" đủ lớn để đo. Với <code>size=2048</code>: mỗi tensor <code>2048×2048×4 bytes ≈ 16 MB</code> (float32, 4 bytes/phần tử).</li>
+    <li><strong>Shape:</strong> <code>a → (2048, 2048)</code>, <code>b → (2048, 2048)</code> → <code>tf.matmul(a, b) → (2048, 2048)</code>. Hai ma trận vuông cùng cỡ mới nhân được.</li>
+    <li><strong>Đổi gì thì sao?</strong> <code>--size 4096</code> → mỗi tensor <code>4096²×4 bytes</code> (cùng công thức <code>size²×4 bytes</code> như phần 05), thời gian tăng theo <code>N³</code> — CPU có thể mất ~18.5 giây cho 5 lần (theo bảng benchmark).</li>
+  </ul>
+
+  <div class="tip">
+    <div class="label">✓ Mini-glossary — các thuật ngữ vừa xuất hiện</div>
+    <table>
+      <tr><th>Thuật ngữ</th><th>Ý nghĩa một dòng</th><th>Xuất hiện ở</th></tr>
+      <tr><td class="mono">tensor</td><td>Mảng số nhiều chiều (ma trận = tensor 2 chiều)</td><td><code>tf.random.normal(...)</code></td></tr>
+      <tr><td class="mono">eager execution</td><td>TensorFlow tính ngay từng lệnh, không build graph trước — dễ debug như Python thường</td><td>mọi dòng trong hàm <code>benchmark</code></td></tr>
+      <tr><td class="mono">context manager</td><td>Khối <code>with ...:</code> — "quy tắc có hiệu lực bên trong"</td><td><code>with tf.device(...)</code></td></tr>
+      <tr><td class="mono">float32</td><td>Số thực 4 bytes — chuẩn mặc định của GPU</td><td>con số "16 MB"</td></tr>
+      <tr><td class="mono">warm-up</td><td>Chạy 1 lần "hâm nóng" trước khi đo</td><td>dòng <code>_ = tf.matmul(a, b).numpy()</code></td></tr>
+      <tr><td class="mono">synchronize</td><td>Chờ GPU làm xong thật trước khi đọc đồng hồ</td><td>dòng <code>_ = result.numpy()</code></td></tr>
+    </table>
+  </div>
+
+  <h3>4.3 · Warm-up, stopwatch, synchronize — 3 dòng quyết định độ tin cậy</h3>
+<pre class="code"><code class="language-python">_ = tf.matmul(a, b).numpy()      <span class="cm"># warm-up and synchronize</span>
+start = time.perf_counter()
+<span class="kw">for</span> _ <span class="kw">in</span> range(repeats):
+    result = tf.matmul(a, b)
+_ = result.numpy()
+<span class="kw">return</span> time.perf_counter() - start</code></pre>
+  <ul>
+    <li><strong>Warm-up (dòng 1):</strong> lần chạy đầu tiên luôn chậm hơn — TensorFlow phải khởi tạo CUDA context, JIT-compile graph, cấp phát memory. Dòng này nằm <em>ngoài</em> vùng đo, nên "chi phí làm quen" không béo vào kết quả. <code>.numpy()</code> vừa ép thực thi ngay (eager), vừa bắt buộc hoàn thành — nghĩa là warm-up cũng đồng bộ trước khi ta bấm giờ. Gán cho <code>_</code> = "kết quả này không dùng, chỉ cần side effect".</li>
+    <li><strong>Vòng lặp:</strong> <code>for _ in range(repeats)</code> — mặc định <code>repeats=5</code>. Đo 1 lần bị ồn (lịch hệ điều hành, nhiệt độ CPU…); lặp 5–20 lần rồi lấy tổng cho số ổn định hơn.</li>
+    <li><strong>Synchronize (dòng <code>_ = result.numpy()</code>):</strong> điểm mấu chốt. GPU <strong>chạy bất đồng bộ</strong> — Python gửi lệnh xong là đi tiếp, GPU vẫn tính dở dang. Nếu dừng stopwatch ngay sau vòng lặp, bạn đo thời gian <em>gửi lệnh</em>, không phải thời gian <em>tính</em> → ra <code>0.000s</code> như troubleshooting. Gọi <code>.numpy()</code> = "kéo kết quả về CPU" = bắt GPU phải xong đã.</li>
+    <li><strong>Trả về:</strong> <code>perf_counter() - start</code> = tổng giây (float) cho <code>repeats</code> lần matmul — đơn vị giây, không phải mili-giây.</li>
+  </ul>
+
+  <div class="analogy">
+    <div class="label">💡 Quay lại bếp nướng</div>
+    <p>Warm-up = <em>bật lò cho nóng trước khi nướng thử</em>. Synchronize = <em>đợi bánh chín thật rồi mới mở lò bấm giờ</em>. Nếu bạn bấm giờ ngay khi vừa cho bánh vào lò và tắt ngay khi lò còn đang nóng lên, "thời gian nướng" ra vài giây — một con số đẹp nhưng hoàn toàn sai. Benchmark GPU cũng vậy: số đẹp nhưng sai nếu thiếu 2 dòng này.</p>
+  </div>
+
+  <h3>4.4 · <code>main()</code> — argparse, liệt kê device, vòng lặp đo</h3>
+<pre class="code"><code class="language-python">p.add_argument(<span class="str">"--size"</span>, type=int, default=<span class="num">2048</span>)
+p.add_argument(<span class="str">"--repeats"</span>, type=int, default=<span class="num">5</span>)
+gpus = tf.config.list_physical_devices(<span class="str">"GPU"</span>)
+devices = [<span class="str">"/CPU:0"</span>] + [<span class="kw">f</span><span class="str">"/GPU:{i}"</span> <span class="kw">for</span> i <span class="kw">in</span> range(len(gpus))]
+<span class="kw">for</span> device <span class="kw">in</span> devices:
+    <span class="kw">try</span>:
+        elapsed = benchmark(device, args.size, args.repeats)
+        <span class="kw">print</span>(<span class="kw">f</span><span class="str">"{device:8s}: {elapsed:.3f}s for {args.repeats} matmuls"</span>)
+    <span class="kw">except</span> Exception <span class="kw">as</span> exc:
+        <span class="kw">print</span>(<span class="kw">f</span><span class="str">"{device} unavailable: {type(exc).__name__}: {exc}"</span>)</code></pre>
+  <ul>
+    <li><strong>argparse:</strong> <code>--size</code> (mặc định 2048) và <code>--repeats</code> (mặc định 5) — hai "núi vặn" duy nhất của benchmark. Không truyền gì cũng chạy được với giá trị mặc định.</li>
+    <li><strong>Liệt kê device:</strong> <code>tf.config.list_physical_devices("GPU")</code> trả về danh sách GPU vật lý. Máy không có GPU → list rỗng → <code>devices = ["/CPU:0"]</code> — code vẫn chạy đúng, chỉ có 1 dòng output.</li>
+    <li><strong><code>try/except</code>:</strong> một device lỗi (driver hỏng, CUDA out of memory) không làm sập cả benchmark — in thông báo <code>&lt;device&gt; unavailable: &lt;Lỗi&gt;: &lt;chi tiết&gt;</code> rồi chuyển device kế tiếp. <code>type(exc).__name__</code> lấy tên lớp exception (ví dụ <code>InvalidArgumentError</code>).</li>
+    <li><strong>Format:</strong> <code>{device:8s}</code> = chuỗi căn phải 8 ký tự (thiếu thì thêm khoảng trắng); <code>{elapsed:.3f}</code> = 3 chữ số thập phân — cột số thẳng hàng, dễ đọc.</li>
+    <li><strong>Đổi gì thì sao?</strong> <code>--repeats 20</code> → thời gian đo tăng ~4× (20/5 lần), số liệu ổn định hơn. <code>--size 512</code> → nhanh hơn nhiều nhưng GPU gần như không thể hiện (xem bảng speedup ở phần 05).</li>
+  </ul>
+
+  <div class="tip">
+    <div class="label">✓ Cheat-sheet shape &amp; giá trị</div>
+    <table>
+      <tr><th>Biến / tham số</th><th>Giá trị (mặc định)</th><th>Ghi chú</th></tr>
+      <tr><td class="mono">size</td><td class="mono">2048</td><td>Ma trận vuông 2048×2048, mỗi tensor ~16 MB</td></tr>
+      <tr><td class="mono">repeats</td><td class="mono">5</td><td>Số lần matmul cộng dồn vào elapsed</td></tr>
+      <tr><td class="mono">a, b</td><td class="mono">(2048, 2048)</td><td>Hai tensor N(0,1) cùng shape mới nhân được</td></tr>
+      <tr><td class="mono">result</td><td class="mono">(2048, 2048)</td><td>Kết quả <code>tf.matmul(a, b)</code>, giữ lại để sync</td></tr>
+      <tr><td class="mono">elapsed</td><td class="mono">float (giây)</td><td>Tổng cho <code>repeats</code> lần — không phải 1 lần</td></tr>
+    </table>
+  </div>
+</section>
+
+<!-- ═══ 05 · MATH ═══ -->
+<section class="card" id="s5">
+  <h2><span class="step-no">05 · Math</span> GFLOPS — từ trực giác "bánh mỗi giờ" đến công thức</h2>
+  <p class="purpose">Mục tiêu: 3 tầng Math Intuition — (1) đời thường với số cụ thể, (2) ý nghĩa từng ký hiệu nối với dòng code, (3) derivation ngắn. Mỗi công thức kèm một hình minh họa.</p>
+
+  <h3>Level 1 — Intuition (đời thường, dùng lại số của output)</h3>
+  <div class="analogy">
+    <div class="label">💡 "Số bánh mỗi giờ" — quay lại bếp nướng</div>
+    <p>Trong phần 01, ta nói GFLOPS như <em>số bánh mỗi giờ</em> của cái lò. Cách tính y hệt: <strong>lượng việc đã làm ÷ thời gian đã dùng</strong>. Ở đây "việc" là số phép tính điểm chấm (FLOPS) mà một phép nhân ma trận 2048×2048 × 5 lần yêu cầu — <strong>85.9 tỷ phép tính</strong> (số từ bài gốc: <code>2 × 2048³ × 5 = 85.9 × 10⁹</code>).</p>
+    <p>CPU làm hết mớ việc đó mất <strong>2.345 giây</strong> → <code>85.9 / 2.345 ≈ 36.6</code> tỷ phép/giây = <strong>36.6 GFLOPS</strong>. GPU mất <strong>0.123 giây</strong> → <code>85.9 / 0.123 ≈ 698</code> = <strong>698 GFLOPS</strong>. Cùng một mớ việc, xưởng bánh (GPU) làm xong nhanh hơn đầu bếp (CPU) ~19 lần — đúng tỉ số <code>2.345 / 0.123 ≈ 19</code>.</p>
+    <p><strong>Điều kiện "bếp đã nóng, bánh đã chín"</strong> ở đây chính là warm-up + synchronize: nếu không, "thời gian" trong mẫu số bị đo sai → GFLOPS cũng sai theo. Đó là lý do phần 04 dành 3 dòng code cho hai việc đó.</p>
+  </div>
+
+  <h3>Level 2 — Ý nghĩa từng ký hiệu</h3>
+  <div class="math-box">
+    <div class="m-label">Công thức 1 — lượng việc của một phép nhân (ESSENTIAL)</div>
+    $$\text{FLOPS per matmul} = 2 \times N^3$$
+  </div>
+  <table class="sym-table">
+    <tr><th>Ký hiệu</th><th>Ý nghĩa đời thường</th><th>Tương ứng code</th></tr>
+    <tr><td>$N$</td><td>Cạnh của ma trận vuông — "kích thước bếp"</td><td class="mono"><code>size</code> (mặc định 2048)</td></tr>
+    <tr><td>$N^2$</td><td>Số ô cần điền trong ma trận kết quả</td><td>mỗi phần tử của <code>result</code></td></tr>
+    <tr><td>$2N$</td><td>Mỗi ô: $N$ phép nhân + $N$ phép cộng ≈ $2N$ phép</td><td>lõi của <code>tf.matmul(a, b)</code></td></tr>
+    <tr><td>$2N^3$</td><td>Tổng: $N^2$ ô × $2N$ phép mỗi ô</td><td>số việc cho 1 lần <code>tf.matmul</code></td></tr>
+  </table>
+
+  <figure>
+    <div class="term">
+<span class="hdr">Minh họa 2N³ — với N = 3 (bảng 3×3)</span>
+C[i][j] = a[i][0]·b[0][j] + a[i][1]·b[1][j] + a[i][2]·b[2][j]
+          └── 3 nhân ──┘   └── 3 cộng ──┘  ≈ 2×3 = 6 phép mỗi ô
+
+Ô (0,0)  ô (0,1)  ô (0,2)     9 ô = 3² ô, mỗi ô ~6 phép
+  6         6         6        → 9 × 6 = <span class="hl">54 = 2 × 3³</span> ✓
+  ...      ...      ...
+</div>
+    <figcaption><strong>Hình 1 — Tại sao là 2N³:</strong> mỗi ô kết quả là một dòng nhân–cộng độ dài N (≈2N phép), và có N² ô. Với N=2048: mỗi ô ~4096 phép, tổng <code>2 × 2048³</code> FLOPS cho một lần nhân (mẻ 5 lần = <code>85.9 × 10⁹</code> theo bài gốc) — đó là lý do ma trận lớn tốn thời gian theo bậc ba.</figcaption>
+  </figure>
+
+  <div class="math-box">
+    <div class="m-label">Công thức 2 — tổng lượng việc của cả benchmark (USEFUL)</div>
+    $$\text{Total FLOPS} = 2 \times N^3 \times R = 2 \times 2048^3 \times 5 = 85.9 \times 10^9$$
+  </div>
+  <table class="sym-table">
+    <tr><th>Ký hiệu</th><th>Giá trị</th><th>Ý nghĩa</th><th>Tương ứng code</th></tr>
+    <tr><td>$N$</td><td class="mono">2048</td><td>Cạnh ma trận</td><td class="mono"><code>--size</code></td></tr>
+    <tr><td>$R$</td><td class="mono">5</td><td>Số lần lặp — mỗi lần làm đủ $2N^3$</td><td class="mono"><code>--repeats</code></td></tr>
+    <tr><td>$\text{Total FLOPS}$</td><td class="mono">85.9×10⁹</td><td>Tổng việc cần làm trong 1 lần benchmark</td><td>dòng <code>for _ in range(repeats)</code></td></tr>
+  </table>
+
+  <figure>
+    <div class="term">
+<span class="hdr">Minh họa Total FLOPS — 5 lần lặp = 5 "mẻ bánh"</span>
+1 lần matmul 2048² :  2 × 2048³  = 17.18 × 10⁹ FLOPS   <span class="ok">[1 mẻ]</span>
+                      × repeats = 5
+                     ─────────────────────────────────
+Total (đo thực tế)  =  85.9  × 10⁹ FLOPS               <span class="hl">[5 mẻ = 85.9 tỷ]</span>
+</div>
+    <figcaption><strong>Hình 2 — Vùng đo bao gồm 5 mẻ:</strong> stopwatch chạy qua toàn bộ vòng lặp <code>range(repeats)</code>, nên mẫu số của GFLOPS cũng phải nhân với R — nếu quên, bạn "khoe" GFLOPS lớn gấp 5 lần thực tế.</figcaption>
+  </figure>
+
+  <div class="math-box">
+    <div class="m-label">Công thức 3 — GFLOPS: tốc độ (ESSENTIAL)</div>
+    $$\text{GFLOPS} = \frac{\text{Total FLOPS}}{\text{elapsed} \times 10^9}$$
+  </div>
+  <table class="sym-table">
+    <tr><th>Ký hiệu</th><th>Ý nghĩa</th><th>Tương ứng code</th></tr>
+    <tr><td>$\text{Total FLOPS}$</td><td>Tổng số phép tính (85.9×10⁹)</td><td>công thức 2 ở trên</td></tr>
+    <tr><td>$\text{elapsed}$</td><td>Thời gian đo được, đơn vị giây</td><td class="mono"><code>time.perf_counter() - start</code></td></tr>
+    <tr><td>$10^9$</td><td>Chuyển "phép/giây" → "tỉ phép/giây" (G = giga)</td><td>đơn vị GFLOPS</td></tr>
+    <tr><td>$\text{GFLOPS}$</td><td>Số tỉ phép tính mỗi giây — "số bánh mỗi giờ" của lò</td><td>so với theoretical peak</td></tr>
+  </table>
+
+  <figure>
+    <div class="bars">
+      <div class="bar-row"><span>GPU thực tế</span><div class="bar-track"><div class="bar-fill" style="width:2%;background:#1f77b4"></div></div><span class="bar-val">698 GFLOPS</span></div>
+      <div class="bar-row"><span>GPU theoretical peak</span><div class="bar-track"><div class="bar-fill" style="width:100%;background:#9ecae1"></div></div><span class="bar-val">~35 000</span></div>
+      <div class="bar-row"><span>CPU thực tế</span><div class="bar-track"><div class="bar-fill" style="width:0.6%;background:#ff7f0e;min-width:6px"></div></div><span class="bar-val">36.6 GFLOPS</span></div>
+      <div class="bar-row"><span>CPU theoretical peak</span><div class="bar-track"><div class="bar-fill" style="width:0.6%;background:#ffd1a3;min-width:6px"></div></div><span class="bar-val">~200</span></div>
+    </div>
+    <figcaption><strong>Hình 3 — Thực tế vs sức mạnh tối đa (số illustrative):</strong> GPU đạt 698/35000 ≈ <strong>2.0%</strong> efficiency; CPU đạt 36.6/200 ≈ <strong>18.3%</strong>. Absolut GPU nhanh hơn ~19×, nhưng <em>phần trăm sức mạnh</em> CPU dùng lại cao hơn — vì ma trận 2048 còn "quá nhỏ" so với sức GPU.</figcaption>
+  </figure>
+
+  <div class="math-box">
+    <div class="m-label">Công thức 4 — speedup (USEFUL)</div>
+    $$\text{Speedup} = \frac{\text{elapsed}_{\text{CPU}}}{\text{elapsed}_{\text{GPU}}} = \frac{2.345}{0.123} \approx 19\times$$
+  </div>
+
+  <h3>Speedup theo kích thước — vì sao size quyết định tất cả</h3>
+  <p>Số liệu illustrative từ bài gốc (máy cụ thể sẽ khác, nhưng <em>xu hướng</em> là bất biến):</p>
+  <table>
+    <tr><th>Size</th><th>CPU Time (s)</th><th>GPU Time (s)</th><th>Speedup</th><th>Nhận xét</th></tr>
+    <tr><td class="mono">512×512</td><td class="mono">0.15</td><td class="mono">0.05</td><td class="mono">3×</td><td>GPU thắng ít</td></tr>
+    <tr><td class="mono">1024×1024</td><td class="mono">0.6</td><td class="mono">0.08</td><td class="mono">7.5×</td><td>GPU bắt đầu rõ</td></tr>
+    <tr><td class="mono">2048×2048</td><td class="mono">2.3</td><td class="mono">0.12</td><td class="mono">19×</td><td>GPU thắng rõ</td></tr>
+    <tr><td class="mono">4096×4096</td><td class="mono">18.5</td><td class="mono">0.45</td><td class="mono">41×</td><td>GPU thắng lớn</td></tr>
+    <tr><td class="mono">8192×8192</td><td class="mono">148</td><td class="mono">3.2</td><td class="mono">46×</td><td>GPU thắng rất lớn</td></tr>
+  </table>
+
+  <figure>
+    <div class="bars">
+      <div class="bar-row"><span>512 (3×)</span><div class="bar-track"><div class="bar-fill" style="width:6.5%;background:#ff7f0e"></div></div><span class="bar-val">3×</span></div>
+      <div class="bar-row"><span>1024 (7.5×)</span><div class="bar-track"><div class="bar-fill" style="width:16.3%;background:#ff7f0e"></div></div><span class="bar-val">7.5×</span></div>
+      <div class="bar-row"><span>2048 (19×)</span><div class="bar-track"><div class="bar-fill" style="width:41.3%;background:#ff7f0e"></div></div><span class="bar-val">19×</span></div>
+      <div class="bar-row"><span>4096 (41×)</span><div class="bar-track"><div class="bar-fill" style="width:89.1%;background:#ff7f0e"></div></div><span class="bar-val">41×</span></div>
+      <div class="bar-row"><span>8192 (46×)</span><div class="bar-track"><div class="bar-fill" style="width:100%;background:#ff7f0e"></div></div><span class="bar-val">46×</span></div>
+    </div>
+    <figcaption><strong>Hình 4 — Speedup tăng theo size (3× → 46×):</strong> overhead copy dữ liệu qua PCIe (10–30 GB/s) là <em>cố định</em>, nên với ma trận nhỏ nó "ăn" phần lớn thời gian; với ma trận lớn, thời gian tính lấn át overhead. Lưu ý 8192²×4 bytes = 256 MB mỗi tensor — phải đủ VRAM mới chạy được hàng cuối.</figcaption>
+  </figure>
+
+  <div class="warn">
+    <div class="label">⚠ Math load: bạn cần nhớ mức nào?</div>
+    <table>
+      <tr><th>Mức</th><th>Nội dung</th><th>Yêu cầu</th></tr>
+      <tr><td><strong>ESSENTIAL</strong></td><td>$2N^3$, GFLOPS = Total/(elapsed×10⁹), đọc được bảng speedup, efficiency = thực tế/peak</td><td>Hiểu + tự tính được với số của mình</td></tr>
+      <tr><td><strong>USEFUL</strong></td><td>85.9×10⁹ từ 2×2048³×5, công thức speedup 19×</td><td>Hiểu được khi đọc lại</td></tr>
+      <tr><td><strong>ADVANCED</strong></td><td>Đại số FLOPs chi tiết của kernel GEMM, roofline model, memory-bound vs compute-bound</td><td>Để bài 19.11 và tài liệu GPU chuyên sâu</td></tr>
+    </table>
+  </div>
+</section>
+
+<!-- ═══ 06 · MECHANISM ═══ -->
+<section class="card" id="s6">
+  <h2><span class="step-no">06 · Mechanism</span> Cơ chế bên trong — WHY / WHAT / HOW / WHAT-IF</h2>
+  <p class="purpose">Mục tiêu: tại sao từng bước hoạt động, cái gì đang diễn ra bên dưới, và nếu đổi điều kiện thì sao — nối trực tiếp với các dòng code cụ thể, phân biệt trực giác / đã chứng minh / thực nghiệm.</p>
+
+  <h3>WHY — tại sao phải warm-up + synchronize?</h3>
+  <p><strong>Warm-up</strong> (<code>_ = tf.matmul(a, b).numpy()</code> ngoài vùng đo): lần chạy đầu tiên của TensorFlow trên một device mang "chi phí khởi động" — tạo CUDA context (mỗi tiến trình GPU cần một), JIT-compile kernel, cấp phát buffer memory. Nếu tính cả những chi phí này vào benchmark, GPU "trông" chậm oan. Tách ra ngoài = đo đúng <em>phần đang đo</em>.</p>
+  <p><strong>Synchronize</strong> (<code>_ = result.numpy()</code>): GPU theo mô hình <em>enqueue</em> — Python đẩy lệnh vào hàng đợi và đi ngay. <code>result.numpy()</code> là điểm hội tụ: nó bắt buộc dữ liệu phải tồn tại trên CPU → mọi kernel đã enqueue phải hoàn thành. Không có nó, stopwatch dừng khi GPU còn "nướng dở".</p>
+
+  <div class="tip">
+    <div class="label">✓ Phân loại bằng chứng</div>
+    <table>
+      <tr><th>Khẳng định</th><th>Loại</th><th>Cơ sở</th></tr>
+      <tr><td>GPU chạy bất đồng bộ → cần sync trước khi đọc đồng hồ</td><td><strong>Đã chứng minh</strong> (mô hình lập trình CUDA/eager)</td><td>Thiết kế API TensorFlow; biểu hiện cụ thể: elapsed = 0.000s nếu thiếu sync</td></tr>
+      <tr><td>Lần đầu chậm do CUDA init + JIT</td><td><strong>Đã chứng minh</strong> (chi phí khởi động có thật)</td><td>Tiến trình phải tạo context trước khi kernel đầu tiên chạy</td></tr>
+      <tr><td>Ma trận càng lớn, GPU càng thắng (3× → 46×)</td><td><strong>Thực nghiệm</strong> (số illustrative từ bài gốc)</td><td>Bảng benchmark theo size — xu hướng ổn định giữa các máy</td></tr>
+      <tr><td>Efficiency chỉ 2.0% vì "ma trận còn nhỏ"</td><td><strong>Trực giác + thực nghiệm</strong></td><td>Nguyên tắc: size↑ → efficiency↑ (bài gốc gợi ý 8192 sẽ tốt hơn)</td></tr>
+    </table>
+  </div>
+
+  <h3>WHAT — CPU và GPU khác nhau ở đâu?</h3>
+  <table>
+    <tr><th>Đặc điểm</th><th>CPU</th><th>GPU</th></tr>
+    <tr><td>Số nhân</td><td>4–64 nhân (mạnh, phức tạp)</td><td>1000–10000 nhân (đơn giản)</td></tr>
+    <tr><td>Phù hợp</td><td>Tác vụ phức tạp, branching</td><td>Tác vụ song song, giống nhau</td></tr>
+    <tr><td>Memory bandwidth</td><td>~50 GB/s (DDR4/DDR5)</td><td>~900 GB/s (GDDR6X)</td></tr>
+    <tr><td>Latency</td><td>Thấp (tốt cho sequential)</td><td>Cao (tốt cho throughput)</td></tr>
+  </table>
+  <p><strong>Matrix multiplication là phép song song hoàn hảo:</strong> mỗi phần tử của ma trận kết quả được tính <em>độc lập</em> — không phần tử nào cần kết quả của phần tử khác. CPU vài nhân mạnh phải chia nhau làm tuần tự từng nhóm; GPU hàng ngàn nhân đơn giản làm <em>đồng thời</em> — đây là lý do nền tảng (từ bảng trên) cho con số 19× illustrative.</p>
+
+  <h3>HOW — pipeline bên trong một lần gọi <code>benchmark()</code></h3>
+<pre class="code"><code class="language-text">1. tf.device("/GPU:0")        → gắn "bếp" cho toàn bộ khối with
+2. tf.random.normal(...)×2    → tạo a, b (2048² × 4 bytes ≈ 16 MB mỗi tensor)
+3. tf.matmul(a,b).numpy()     → warm-up: CUDA init, JIT, memory alloc + sync (ngoài đo)
+4. perf_counter() → start     → bật stopwatch
+5. loop range(repeats=5)      → enqueue 5 kernel matmul
+6. result.numpy()             → synchronize: đợi 5 kernel xong thật
+7. perf_counter() - start     → elapsed (giây) cho 5 lần
+8. (ngoài hàm) 2×N³×R / elapsed / 10⁹ → GFLOPS</code></pre>
+  <p>Chú ý bất đối xứng thú vị: bước 5 chỉ <em>gửi</em> lệnh (rất nhanh), bước 6 mới là nơi GPU thực sự "làm việc" trong mắt stopwatch. Chính vì vậy thiếu bước 6 thì elapsed ≈ 0.</p>
+
+  <h3>WHAT-IF — 3 tình huống quan trọng</h3>
+  <table>
+    <tr><th>Tình huống</th><th>Điều xảy ra</th><th>Xử lý</th></tr>
+    <tr><td><strong>Ma trận 32×32</strong></td><td>Overhead copy RAM→VRAM qua PCIe (10–30 GB/s) lớn hơn thời gian tính → GPU KHÔNG thắng</td><td>Tăng <code>--size</code>; chỉ benchmark ở size đủ lớn (≥512 mới bắt đầu thấy)</td></tr>
+    <tr><td><strong>Ma trận quá lớn, không vừa VRAM</strong></td><td>Swap liên tục giữa RAM và VRAM → memory bandwidth bottleneck, GPU chậm lại</td><td>Giảm <code>--size</code>; với 8192² mỗi tensor đã là 256 MB</td></tr>
+    <tr><td><strong>Operation có phụ thuộc tuần tự</strong> (vd. RNN giữa các time step)</td><td>Không song song được → hàng ngàn nhân GPU ngồi chờ</td><td>Giữ việc đo đếm trên CPU; chọn model/kiến trúc khác khi deploy</td></tr>
+  </table>
+
+  <h3>FAILURE — khi nào benchmark "nói dối"?</h3>
+  <ul>
+    <li><strong>Quên synchronize</strong> → <code>0.000s</code>, GFLOPS = vô hạn (ảo). Đây là lỗi kinh điển nhất, có ngay trong bảng troubleshooting.</li>
+    <li><strong>Quên warm-up</strong> → lần đo đầu phình to do CUDA init — số liệu lệch, nhất là với <code>--repeats 1</code>.</li>
+    <li><strong>Đo 1 lần duy nhất</strong> → ồn do background process; luôn lặp 5–20 lần.</li>
+    <li><strong>So GFLOPS giữa hai máy khác nhau</strong> → sai phương pháp. Dòng cuối của script nhắc đích danh: kết quả phụ thuộc hardware, drivers, TensorFlow build, memory bandwidth.</li>
+    <li><strong>Khoe efficiency 2% mà không nói size</strong> → efficiency phụ thuộc size (2048 cho 2.0% illustrative; size lớn hơn efficiency cao hơn — đúng nhận định của bài gốc).</li>
+  </ul>
+
+  <h3>VERIFICATION — tự kiểm chứng không cần "đáp án thầy"</h3>
+  <ol>
+    <li><strong>Internal:</strong> chạy 2 lần liên tiếp — elapsed hai lần phải cùng cấp độ (khác vài % là bình thường, khác 10× thì có bug).</li>
+    <li><strong>Tỉ số:</strong> <code>CPU_time / GPU_time</code> phải khớp speedup bạn đọc trên bảng (2048 illustrative ≈ 19×).</li>
+    <li><strong>Liên hệ lý thuyết:</strong> tính tay <code>2 × 2048³ × 5 / (elapsed × 1e9)</code> — kết quả phải ra GFLOPS cùng hàng số với cách bạn tự suy ra từ output.</li>
+    <li><strong>Sanity:</strong> GPU GFLOPS không bao giờ vượt theoretical peak (~35 000 illustrative) — vượt = có gì đó sai trong đo.</li>
+  </ol>
+</section>
+
+<!-- ═══ 07 · EXPERIMENT ═══ -->
+<section class="card" id="s7">
+  <h2><span class="step-no">07 · Experiment</span> Try it yourself — 5 thí nghiệm</h2>
+  <p class="purpose">Mục tiêu: học bằng cách sửa code. Mỗi experiment: dự đoán TRƯỚC khi chạy → một núi vặn → quan sát → mở đáp án.</p>
+
+  <div class="exp">
+    <div class="exp-title">🔬 Experiment 1 — Núi vặn: kích thước ma trận</div>
+    <div class="exp-goal">Mục tiêu: thấy speedup tăng khi size tăng — và vì sao.</div>
+    <p><strong>Trước khi chạy — bạn dự đoán:</strong> nếu đổi <code>--size</code> từ 512 lên 8192, tỉ số <code>CPU_time / GPU_time</code> sẽ tăng, giảm, hay giữ nguyên? Tăng gấp bao nhiêu lần roughly?</p>
+    <p><strong>Núi vặn:</strong> chạy 3 lần với size khác nhau, ghi lại 2 elapsed:</p>
+<pre class="code"><code class="language-bash">python benchmark_matmul.py --size 512   --repeats 5
+python benchmark_matmul.py --size 2048  --repeats 5
+python benchmark_matmul.py --size 8192  --repeats 5   <span class="cm"># 256 MB/tensor — cần VRAM đủ</span></code></pre>
+    <p><strong>Quan sát:</strong> với size=512, GPU gần như không thắng (bảng gốc: 0.15s vs 0.05s → chỉ 3×). Với 2048: ~19×. Với 8192: ~46× — nhưng chỉ khi máy có GPU đủ VRAM.</p>
+    <details class="ans"><summary>Đáp án</summary><div class="body">
+      <p><strong>Speedup TĂNG mạnh theo size: 3× → 19× → 46×</strong> (số illustrative từ bảng bài gốc). Lý do: copy dữ liệu qua PCIe (10–30 GB/s) là chi phí <em>cố định</em> theo size — size nhỏ thì overhead chiếm phần lớn thời gian "của GPU"; size lớn thì thời gian tính N³ lấn át hoàn toàn. Đây cũng là cách giải thích trực giác cho tại sao efficiency chỉ 2% ở 2048 nhưng sẽ cao hơn ở size lớn.</p>
+    </div></details>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">🔬 Experiment 2 — Núi vặn: số lần lặp</div>
+    <div class="exp-goal">Mục tiêu: thấy repeats ảnh hưởng độ ổn định — và cách tự tính lại GFLOPS.</div>
+    <p><strong>Trước khi chạy — bạn dự đoán:</strong> chạy <code>--repeats 1</code> vs <code>--repeats 20</code>, elapsed sẽ đổi khoảng mấy lần? Số GFLOPS bạn tự tính ra có giống nhau không?</p>
+    <p><strong>Núi vặn:</strong></p>
+<pre class="code"><code class="language-bash">python benchmark_matmul.py --size 2048 --repeats 1
+python benchmark_matmul.py --size 2048 --repeats 20</code></pre>
+    <p><strong>Quan sát:</strong> elapsed gần như tỉ lệ với repeats (1 vs 20 → ~20× thời gian). Tính GFLOPS cả hai lần: mẫu số <code>2×2048³×R</code> cũng đổi theo R.</p>
+    <details class="ans"><summary>Đáp án</summary><div class="body">
+      <p><strong>Elapsed tỉ lệ với R</strong> (cùng 1 phép tính lặp R lần), nhưng <strong>GFLOPS≈ không đổi</strong> — vì cả mẫu số (Total FLOPS = 2N³×R) lẫn mẫu số thời gian đều nhân R, R triệt tiêu. Với repeats=1 kết quả ồn hơn (một lần đo duy nhất); repeats=20 ổn định hơn nhưng lâu hơn ~4× so với mặc định 5. Quy tắc bài gốc: lặp 5–20 lần rồi lấy mean/std.</p>
+    </div></details>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">🔬 Experiment 3 — Phá quy tắc: xóa dòng synchronize</div>
+    <div class="exp-goal">Mục tiêu: tự tay tái hiện lỗi "0.000s" kinh điển.</div>
+    <p><strong>Trước khi chạy — bạn dự đoán:</strong> xóa (hoặc comment) dòng <code>_ = result.numpy()</code> rồi chạy trên GPU — elapsed sẽ lớn hơn, nhỏ hơn, hay gần bằng 0? Trên CPU thì sao?</p>
+    <p><strong>Núi vặn:</strong> sửa code trong hàm <code>benchmark</code>:</p>
+<pre class="code"><code class="language-python"><span class="cm"># _ = result.numpy()          # ← comment dòng này đi</span>
+<span class="kw">return</span> time.perf_counter() - start</code></pre>
+    <p><strong>Quan sát:</strong> chạy lại script, đọc dòng <code>/GPU:0</code>.</p>
+    <details class="ans"><summary>Đáp án</summary><div class="body">
+      <p><strong>Trên GPU: elapsed≈ 0.000s</strong> — đúng triệu chứng trong bảng troubleshooting bài gốc ("Elapsed time GPU = 0.000s → chưa synchronize"). Python đã gửi 5 kernel vào hàng đợi rồi dừng đồng hồ ngay; GPU vẫn "nướng bánh" đằng sau. <strong>Trên CPU (máy không GPU): gần như không đổi</strong> — CPU thực thi đồng bộ từng lệnh, nên <code>numpy()</code> không phải "chờ" gì thêm. Bài học: benchmark sai âm thầm nguy hiểm hơn crash đỏ.</p>
+    </div></details>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">🔬 Experiment 4 — Phá quy tắc: xóa dòng warm-up</div>
+    <div class="exp-goal">Mục tiêu: thấy chi phí khởi động bị "béo" vào kết quả.</div>
+    <p><strong>Trước khi chạy — bạn dự đoán:</strong> xóa dòng <code>_ = tf.matmul(a, b).numpy()</code> (warm-up) rồi chạy với <code>--repeats 1</code> — elapsed có lớn hơn bình thường không? Với <code>--repeats 20</code> thì sao?</p>
+    <p><strong>Núi vặn:</strong> comment dòng warm-up, chạy cả hai:</p>
+<pre class="code"><code class="language-bash">python benchmark_matmul.py --size 2048 --repeats 1   <span class="cm"># không warm-up</span>
+python benchmark_matmul.py --size 2048 --repeats 20  <span class="cm"># không warm-up</span></code></pre>
+    <p><strong>Quan sát:</strong> so sánh với kết quả CÓ warm-up ở Experiment 2.</p>
+    <details class="ans"><summary>Đáp án</summary><div class="body">
+      <p><strong>--repeats 1: lệch rõ hơn</strong> — chi phí CUDA init, JIT compile, memory allocation (những thứ warm-up giấu đi) giờ nằm trọn trong stopwatch. <strong>--repeats 20: ảnh hưởng bị "loãng"</strong> — chi phí cố định chia cho 20 lần lặp nên % lỗi nhỏ hơn. Đây là lý do warm-up luôn nằm <em>ngoài</em> vùng đo trong script mẫu, và tại sao benchmark số lần ít càng cần warm-up.</p>
+    </div></details>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">🔬 Experiment 5 — Núi vặn: đếm GFLOPS bằng tay</div>
+    <div class="exp-goal">Mục tiêu: tự nối output → công thức 2 và 3, không cần máy nào khác.</div>
+    <p><strong>Trước khi chạy — bạn dự đoán:</strong> nếu CPU mất 2.345s cho 5 lần matmul 2048², GFLOPS sẽ gần 36 hay gần 3600? Viết phép tính ra giấy trước khi bấm máy.</p>
+    <p><strong>Núi vặn:</strong> lấy elapsed thật của máy bạn (dòng <code>/CPU:0</code>), rồi tính:</p>
+<pre class="code"><code class="language-python"><span class="cm"># Total FLOPS = 2 × size³ × repeats; GFLOPS = Total / (elapsed × 1e9)</span>
+size, repeats, elapsed = <span class="num">2048</span>, <span class="num">5</span>, <span class="num">2.345</span>   <span class="cm"># ← thay elapsed bằng số của bạn</span>
+total = <span class="num">2</span> * size**<span class="num">3</span> * repeats
+gflops = total / (elapsed * <span class="num">1e9</span>)
+<span class="kw">print</span>(<span class="kw">f</span><span class="str">"Total FLOPS: {total:.3e}; GFLOPS: {gflops:.1f}"</span>)
+<span class="cm"># Total FLOPS: 8.590e+10; GFLOPS: 36.6</span></code></pre>
+    <p><strong>Quan sát:</strong> đối chiếu với bảng efficiency: 36.6/200 ≈ 18.3% cho CPU illustrative.</p>
+    <details class="ans"><summary>Đáp án</summary><div class="body">
+      <p><strong>Gần 36, không phải 3600</strong>: <code>85.9×10⁹ / (2.345×10⁹) ≈ 36.6 GFLOPS</code> — đúng số trong bảng efficiency của bài gốc. Mẹo bắt lỗi đơn vị: nếu ra nghìn GFLOPS cho CPU đời thường, bạn đã quên <code>×10⁹</code> ở mẫu số hoặc chia elapsed ở đơn vị sai. GPU illustrative: <code>85.9/0.123 ≈ 698 GFLOPS</code>, efficiency <code>698/35000 ≈ 2.0%</code>.</p>
+    </div></details>
+  </div>
+
+  <div class="question">🎯 <strong>Câu hỏi Socratic sau experiments:</strong> Sếp hỏi: "Máy này GPU nhanh 19×, mua thêm 1 con nữa sẽ nhanh 38× chứ?" — Dựa vào bảng speedup theo size và 3 trường hợp GPU không thắng, bạn trả lời ra sao? — Suy nghĩ trước khi đọc phần 08.</div>
+
+  <h3>Bảng tóm tắt experiments</h3>
+  <table>
+    <tr><th>#</th><th>Thay đổi (núi vặn)</th><th>Quan sát chính</th><th>Bài học</th></tr>
+    <tr><td>1</td><td><code>--size</code> 512 → 8192</td><td>Speedup 3× → 19× → 46×</td><td>Overhead PCIe cố định; size lớn mới thấy GPU</td></tr>
+    <tr><td>2</td><td><code>--repeats</code> 1 → 20</td><td>Elapsed tỉ lệ, GFLOPS ≈ giữ nguyên</td><td>Lặp nhiều → ổn định; công thức tự chỉnh mẫu số</td></tr>
+    <tr><td>3</td><td>Xóa sync</td><td>GPU: 0.000s (CPU: gần như đổi)</td><td>GPU bất đồng bộ — luôn sync trước khi đọc đồng hồ</td></tr>
+    <tr><td>4</td><td>Xóa warm-up</td><td>Lệch rõ ở repeats=1, loãng ở repeats=20</td><td>Chi phí khởi động phải nằm ngoài vùng đo</td></tr>
+    <tr><td>5</td><td>Tính GFLOPS tay</td><td>CPU ≈ 36.6, GPU ≈ 698 (illustrative)</td><td>Total = 2N³×R; không quên ×10⁹</td></tr>
+  </table>
+</section>
+
+<!-- ═══ 08 · ENGINEERING ═══ -->
+<section class="card" id="s8">
+  <h2><span class="step-no">08 · Engineering</span> Real-world Engineering — từ demo đến quyết định mua GPU</h2>
+  <p class="purpose">Mục tiêu: benchmark nằm ở đâu trong pipeline production, hyperparameter mặc định hợp lý, lỗi thường gặp, trade-off khi scale, self-check quiz, và chỉ bài tiếp theo.</p>
+
+  <h3>8.1 · Benchmark nằm ở đâu trong pipeline?</h3>
+  <pre class="code"><code class="language-text">Chọn hardware  →  <span class="hl">Benchmark matmul (bài này)</span>  →  Chọn size training thực tế
+     ↑                        ↓                              ↓
+  mua thêm GPU?        speedup + GFLOPS + efficiency    ước tính thời gian/epoch
+                         ↓
+              So với theoretical peak → quyết định tối ưu (memory vs compute)</code></pre>
+  <p>Trong production, benchmark này là bước <strong>capacity planning</strong>: trước khi train model lớn (hàng tuần, tốn GPU-hours), bạn đo "sức khỏe" phần cứng y như bác sĩ đo huyết áp. Kết quả quyết định: mua GPU thêm, chọn batch size, hay tối ưu code trước.</p>
+
+  <h3>8.2 · Hyperparameters &amp; giá trị mặc định</h3>
+  <table>
+    <tr><th>Tham số</th><th>Mặc định</th><th>Lý do</th></tr>
+    <tr><td class="mono">--size</td><td class="mono">2048</td><td>Đủ lớn để GPU thể hiện rõ (speedup ~19× illustrative), vừa đủ VRAM/CPU</td></tr>
+    <tr><td class="mono">--repeats</td><td class="mono">5</td><td>Trong khoảng 5–20 khuyến nghị — ổn định mà không lâu; tổng FLOPS = 85.9×10⁹</td></tr>
+    <tr><td>Warm-up</td><td>1 lần, ngoài đo</td><td>Gấp CUDA init + JIT + memory alloc ra khỏi stopwatch</td></tr>
+    <tr><td>Sync</td><td><code>.numpy()</code> sau loop</td><td>Bắt GPU hoàn thành trước khi dừng đồng hồ</td></tr>
+    <tr><td>Đồng hồ</td><td><code>time.perf_counter()</code></td><td>Độ phân giải cao, không bị chỉnh giờ hệ thống ảnh hưởng</td></tr>
+    <tr><td>Fallback</td><td>luôn có <code>/CPU:0</code></td><td>Máy không GPU vẫn benchmark được, code không crash</td></tr>
+  </table>
+
+  <h3>8.3 · Lỗi production phổ biến</h3>
+  <table>
+    <tr><th>Lỗi</th><th>Triệu chứng</th><th>Fix</th></tr>
+    <tr><td>Quên synchronize</td><td><code>0.000s</code>, GFLOPS "vô hạn"</td><td>Thêm <code>_ = result.numpy()</code> trước <code>return</code></td></tr>
+    <tr><td>Quên warm-up</td><td>Repeats thấp lệch lớn so với repeats cao</td><td>Warm-up 1 lần ngoài vùng đo</td></tr>
+    <tr><td>CUDA out of memory</td><td>Exception với size lớn (8192²×4 = 256 MB/tensor)</td><td>Giảm <code>--size</code>; kiểm tra VRAM bằng <code>nvidia-smi</code></td></tr>
+    <tr><td>Driver / CUDA không khớp</td><td><code>GPU unavailable: InvalidArgumentError</code></td><td>Đối chiếu version driver ↔ CUDA ↔ TensorFlow build</td></tr>
+    <tr><td>So số liệu giữa 2 máy</td><td>Team cãi nhau về "GPU nhanh 19× hay 3×"</td><td>In kèm model hardware; nhớ dòng disclaimer của script</td></tr>
+    <tr><td>Speedup thấp &lt; 2×</td><td>Đo ở size quá nhỏ (vd. 32×32)</td><td>Tăng size; overhead PCIe 10–30 GB/s nuốt kết quả</td></tr>
+  </table>
+
+  <h3>8.4 · Trade-off khi scale lên</h3>
+  <ul>
+    <li><strong>Ma trận lớn hơn → GPU thắng lớn hơn</strong> (3× → 46×) nhưng VRAM là hạn chế cứng: 8192²×4 bytes = 256 MB mỗi tensor — phải đủ VRAM mới chạy được.</li>
+    <li><strong>Memory bandwidth bottleneck:</strong> ma trận không vừa VRAM → swap liên tục, GPU mất lợi thế. Đây là 1 trong 3 trường hợp GPU không thắng.</li>
+    <li><strong>Operation không song song</strong> (RNN có phụ thuộc giữa time step): hàng ngàn nhân GPU chờ lẫn nhau — benchmark matmul <em>không</em> dự đoán được hiệu suất cho mọi workload.</li>
+    <li><strong>Throughput vs latency:</strong> GPU tối ưu throughput (nhiều việc cùng lúc, latency cao); CPU tối ưu latency (một việc xong ngay). Batch inference nhỏ, đòi phản hồi tức thì → CPU có thể hợp lý hơn.</li>
+    <li><strong>Nhân đôi GPU không nhân đôi speedup:</strong> bài 19.11 (MirroredStrategy) sẽ cho bạn cách dùng nhiều GPU đúng — và cả chi phí giao tiếp giữa chúng.</li>
+  </ul>
+
+  <h3>8.5 · Self-check quiz — 4 câu hỏi</h3>
+  <ol>
+    <li><strong>Tại sao dòng <code>_ = tf.matmul(a, b).numpy()</code> phải nằm NGOÀI phạm vi <code>perf_counter()</code>?</strong> — Gợi ý: nó là warm-up, chạy trước <code>start</code>.</li>
+    <li><strong>Nếu elapsed = 0.000s cho 5 lần matmul 2048², lỗi nằm ở đâu — tính sai công thức, hay thiếu synchronize? Vì sao CPU lại ít bị lỗi này?</strong></li>
+    <li><strong>Tính nhanh:</strong> ma trận 2048², 5 lần, elapsed = 2.345s → Total FLOPS và GFLOPS? (Đáp án phải khớp 85.9×10⁹ và 36.6.)</li>
+    <li><strong>Trường hợp nào GPU KHÔNG thắng?</strong> — liệt kê cả 3, kèm một lý do cho mỗi trường hợp.</li>
+  </ol>
+
+  <details class="ans"><summary>Đáp án quiz (mở sau khi tự trả lời)</summary><div class="body">
+    <ol>
+      <li>Vì đó là <strong>warm-up</strong>: gánh CUDA init, JIT, memory alloc phải nằm ngoài vùng đo — nếu nằm trong, bạn đo cả "thời gian làm quen" của GPU.</li>
+      <li>Thiếu <strong>synchronize</strong> — <code>result.numpy()</code> bị xóa nên stopwatch dừng khi GPU vẫn enqueue/đang tính. CPU ít bị vì thực thi đồng bộ từng lệnh: lệnh xong thì kết quả đã tồn tại thật.</li>
+      <li>Total = <code>2 × 2048³ × 5 = 85.9 × 10⁹</code> FLOPS; GFLOPS = <code>85.9 / 2.345 ≈ 36.6</code>.</li>
+      <li>(1) <strong>Ma trận quá nhỏ</strong> — overhead copy qua PCIe (10–30 GB/s) lớn hơn thời gian tính; (2) <strong>Memory bandwidth bottleneck</strong> — không vừa VRAM, swap liên tục; (3) <strong>Operation không song song</strong> — vd. RNN phụ thuộc giữa các time step.</li>
+    </ol>
+  </div></details>
+
+  <h3>8.6 · Bài tiếp theo</h3>
+  <div class="kmap">
+    <span class="knode">19.10 Benchmark (bài này)</span>
+    <span class="karrow">→</span>
+    <span class="knode" style="border-color:var(--c1);background:color-mix(in srgb,var(--c1) 14%,transparent);"><strong>19.11 MirroredStrategy vs CentralStorageStrategy</strong></span>
+  </div>
+  <p>Bạn đã biết đo <em>một</em> device nhanh hay chậm. Bài 19.11 đi tiếp: khi có <em>nhiều</em> GPU, TensorFlow phân phối training như thế nào — <code>MirroredStrategy</code> (nhân bản model trên mỗi GPU) so với <code>CentralStorageStrategy</code> (một bản duy nhất, params tập trung). Benchmark ở đây chính là nền để bạn hiểu chi phí thật của "nhân bản" vs "tập trung".</p>
+</section>
+
+<!-- ═══ KNOWLEDGE MAP + SUMMARY ═══ -->
+<section class="card" id="s9">
+  <h2><span class="step-no">∑</span> Knowledge Map &amp; Checklist</h2>
+  <p class="purpose">Kết nối bài này với bài trước và bài sau — và checklist những gì bạn đã nắm.</p>
+
+  <div class="kmap">
+    <span class="knode">tf.device + warm-up + synchronize</span>
+    <span class="karrow">→</span>
+    <span class="knode">elapsed time (perf_counter)</span>
+    <span class="karrow">→</span>
+    <span class="knode" style="border-color:var(--c1);background:color-mix(in srgb,var(--c1) 14%,transparent);"><strong>GFLOPS + speedup (bài này)</strong></span>
+    <span class="karrow">→</span>
+    <span class="knode">CPU vs GPU architecture</span>
+    <span class="karrow">→</span>
+    <span class="knode">19.11 Multi-GPU Strategy</span>
+  </div>
+
+  <h3>Checklist năng lực — bạn đã nắm được gì?</h3>
+  <table>
+    <tr><th>Cấp</th><th>Khả năng</th><th>✓?</th></tr>
+    <tr><td><strong>L1 — Recognition</strong></td><td>Nhận diện warm-up, synchronize, GFLOPS, speedup; đọc được output benchmark</td><td>□</td></tr>
+    <tr><td><strong>L2 — Understanding</strong></td><td>Giải thích tại sao cần sync (GPU bất đồng bộ), tại sao size quyết định speedup (3×→46×)</td><td>□</td></tr>
+    <tr><td><strong>L3 — Application</strong></td><td>Chạy script với size/repeats khác nhau, tự tính GFLOPS, sửa được lỗi 0.000s</td><td>□</td></tr>
+    <tr><td><strong>L4 — Transfer</strong></td><td>Dùng benchmark trả lời câu hỏi "có nên mua GPU?", nêu 3 trường hợp GPU không thắng, ước lượng efficiency vs peak</td><td>□</td></tr>
+  </table>
+
+  <div class="question">🎯 <strong>Bạn đã sẵn sàng sang bài 19.11 nếu:</strong> bạn (1) giải thích được vì sao thiếu <code>.numpy()</code> cho ra 0.000s, (2) tự tính GFLOPS từ elapsed của máy mình, (3) trả lời được câu Socratic "19× × 2 GPU = 38×?". Nếu chưa — quay lại phần 04–05, chạy lại Experiment 3–5, rồi thử lại.</div>
+</section>
+
+<footer class="footer">
+  <p>Lesson 19.10 · GPU Benchmark Matmul · Chapter 19: Training &amp; Deploying TensorFlow at Scale</p>
+  <p>Template: Code-First AI/ML Lesson (8-Step) · Số liệu lấy từ bài gốc (illustrative) · KaTeX 0.16.9</p>
+</footer>
+
+</div><!-- /.page -->
+
+<script>
+(function () {
+  const btn = document.getElementById('themeBtn');
+  const root = document.documentElement;
+  btn.addEventListener('click', () => {
+    const cur = root.getAttribute('data-theme');
+    if (cur === 'dark') root.setAttribute('data-theme', 'light');
+    else if (cur === 'light') root.setAttribute('data-theme', 'dark');
+    else root.setAttribute('data-theme', window.matchMedia('(prefers-color-scheme: dark)').matches ? 'light' : 'dark');
+  });
+})();
+</script>
+</body>
+</html>

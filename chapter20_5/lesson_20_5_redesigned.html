@@ -1,0 +1,669 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 20.5 — PostgreSQL trong Docker vs SQLite: Khi nào bạn phải chuyển</title>
+<meta name="description" content="Bài học 8 bước: Problem → Code → Output → Explain → Math → Mechanism → Experiment → Engineering. Decision matrix, latency simulator, migration dry-run — mọi số liệu đều precomputed bằng Python seed=42.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='3' width='12' height='10' rx='1.5' fill='%231f77b4'/><circle cx='5' cy='8' r='1.2' fill='white'/><circle cx='8' cy='8' r='1.2' fill='white'/><circle cx='11' cy='8' r='1.2' fill='white'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV" crossorigin="anonymous">
+<style>
+:root{color-scheme:light;--bg:#f5f7fa;--surface:#fff;--surface-2:#eef1f6;--fg:#151922;--muted:#5d6675;--line:#dfe4ec;--c0:#1f77b4;--c1:#ff7f0e;--c0-ink:#17608f;--c1-ink:#b35400;--danger:#d62728;--danger-ink:#b02222;--success:#24734d;--shadow:0 1px 2px rgba(16,19,24,.05),0 10px 28px rgba(16,19,24,.07);--term-bg:#12151c;--term-fg:#dce1ea;--term-muted:#7d8797;--radius:12px;--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0f1218;--surface:#171b23;--surface-2:#1e232d;--fg:#e8ebf1;--muted:#99a2b1;--line:#2a3140;--c0:#56a0dd;--c1:#ffa15c;--c0-ink:#56a0dd;--c1-ink:#ffa15c;--danger:#ff6b6b;--danger-ink:#ff8080;--success:#5fce96;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px rgba(0,0,0,.35)}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0f1218;--surface:#171b23;--surface-2:#1e232d;--fg:#e8ebf1;--muted:#99a2b1;--line:#2a3140;--c0:#56a0dd;--c1:#ffa15c;--c0-ink:#56a0dd;--c1-ink:#ffa15c;--danger:#ff6b6b;--danger-ink:#ff8080;--success:#5fce96;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px rgba(0,0,0,.35)}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:"Be Vietnam Pro","Segoe UI",system-ui,-apple-system,sans-serif;font-size:16px;line-height:1.72;-webkit-font-smoothing:antialiased}
+.page{max-width:900px;margin:0 auto;padding:28px 22px 80px}
+.hero{background:linear-gradient(135deg,#17608f,#1f77b4 55%,#2a8fc0);color:#fff;border-radius:18px;padding:34px 34px 28px;box-shadow:var(--shadow);margin-bottom:22px}
+.hero .eyebrow{font-family:"Space Grotesk",sans-serif;text-transform:uppercase;letter-spacing:.12em;font-size:12px;opacity:.85;margin-bottom:8px}
+.hero h1{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:clamp(1.6rem,3.6vw,2.2rem);line-height:1.22;margin:0 0 10px;letter-spacing:-.01em}
+.hero p.lead{margin:0;font-size:16.5px;opacity:.94;max-width:720px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.chip{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);border-radius:999px;padding:4px 12px;font-size:12.5px;font-weight:600;font-family:var(--mono)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:26px 30px;margin:18px 0}
+.card>h2{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:23px;margin:0 0 6px;line-height:1.3;display:flex;gap:10px;align-items:baseline}
+.card>h2 .step-no{font-size:12px;font-weight:700;letter-spacing:.08em;color:var(--c0);background:color-mix(in srgb,var(--c0) 12%,transparent);border-radius:999px;padding:3px 10px;white-space:nowrap;flex-shrink:0}
+.card>.purpose{color:var(--muted);font-size:13.5px;margin:0 0 16px;padding-bottom:14px;border-bottom:1px dashed var(--line)}
+h3{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:17.5px;margin:22px 0 8px}
+p{margin:10px 0}ul,ol{margin:8px 0;padding-left:22px}li{margin:5px 0}a{color:var(--c0)}strong{font-weight:650}
+code{font-family:var(--mono);font-size:13px;background:var(--surface-2);border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+pre.code{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:16px 18px;overflow-x:auto;font-family:var(--mono);font-size:12.8px;line-height:1.62;margin:12px 0}
+pre.code code{background:none;border:none;padding:0;font-size:inherit;color:inherit}
+.kw{color:#7cb8ff}.str{color:#9ece6a}.cm{color:#6b7484;font-style:italic}.num{color:#e0af68}
+.analogy{background:color-mix(in srgb,var(--c1) 10%,var(--surface));border-left:4px solid var(--c1);border-radius:0 10px 10px 0;padding:16px 20px;margin:16px 0}
+.analogy .label,.story .label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px}
+.analogy .label{color:var(--c1-ink)}
+.story{background:color-mix(in srgb,var(--c0) 8%,var(--surface));border-left:4px solid var(--c0);border-radius:0 10px 10px 0;padding:18px 22px;margin:16px 0}
+.story .label{color:var(--c0-ink)}
+.question{background:var(--surface-2);border:1.5px dashed var(--c0);border-radius:10px;padding:16px 20px;margin:16px 0;font-weight:550}
+.warn{background:color-mix(in srgb,var(--danger) 8%,var(--surface));border-left:4px solid var(--danger);border-radius:0 10px 10px 0;padding:14px 20px;margin:14px 0}
+.warn .label,.tip .label{font-weight:700;font-size:12.5px;text-transform:uppercase;letter-spacing:.06em}
+.warn .label{color:var(--danger-ink)}
+.tip{background:color-mix(in srgb,var(--success) 9%,var(--surface));border-left:4px solid var(--success);border-radius:0 10px 10px 0;padding:14px 20px;margin:14px 0}
+.tip .label{color:var(--success)}
+.outcomes{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0 4px}
+@media(max-width:700px){.outcomes{grid-template-columns:1fr}}
+.outcome{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:14px 16px;font-size:14px}
+.outcome .n{display:inline-block;font-family:"Space Grotesk",sans-serif;font-weight:700;font-size:12px;color:var(--c0);background:color-mix(in srgb,var(--c0) 12%,transparent);border-radius:999px;padding:2px 9px;margin-bottom:6px}
+.term{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:16px 18px;font-family:var(--mono);font-size:12.6px;line-height:1.62;overflow-x:auto;margin:12px 0;white-space:pre-wrap}
+.term .hdr{color:var(--term-muted)}.term .ok{color:#7ecf9b}.term .hl{color:#ffd28a}.term .bad{color:#ff8080}
+.run-banner{display:flex;align-items:center;gap:10px;background:color-mix(in srgb,var(--success) 12%,var(--surface));border:1.5px solid color-mix(in srgb,var(--success) 35%,var(--line));border-radius:10px;padding:10px 16px;font-size:13.5px;font-weight:600;color:var(--success);margin-bottom:12px}
+.run-banner .dot{width:9px;height:9px;border-radius:50%;background:var(--success);flex-shrink:0}
+.exp{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:16px 20px;margin:14px 0}
+.exp-title{font-family:"Space Grotesk",sans-serif;font-weight:700;font-size:15px;color:var(--c0-ink);margin-bottom:6px}
+.exp-goal{color:var(--muted);font-size:13.5px;margin-bottom:10px;font-style:italic}
+.predict{background:color-mix(in srgb,var(--c1) 8%,var(--surface));border:1px dashed var(--c1);border-radius:8px;padding:10px 14px;margin:10px 0;font-size:14px}
+.predict strong{color:var(--c1-ink)}
+details.answer{margin-top:10px;background:var(--surface);border:1px solid var(--line);border-radius:8px}
+details.answer summary{cursor:pointer;padding:10px 14px;font-weight:600;font-size:13.5px;color:var(--muted);list-style:none}
+details.answer summary::-webkit-details-marker{display:none}
+details.answer summary::before{content:"▸ ";font-size:12px}
+details.answer[open] summary::before{content:"▾ "}
+details.answer .body{padding:4px 14px 14px;font-size:14px}
+table.data{border-collapse:collapse;width:100%;font-size:.92rem;margin:10px 0 14px;background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+table.data th,table.data td{padding:9px 14px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+table.data th{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);background:var(--surface-2);font-weight:600}
+table.data tr:last-child td{border-bottom:none}
+table.data td.mono{font-family:var(--mono);font-size:.88em}
+.good{color:var(--success);font-weight:600}.bad{color:var(--danger);font-weight:600}
+.math-box{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:14px 16px;text-align:center;overflow-x:auto;font-size:17px;margin:12px 0}
+.math-box .m-label{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:6px;font-weight:600}
+.kmap{white-space:pre;overflow-x:auto;font-family:var(--mono);font-size:13px;line-height:1.55;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:12px 0}
+.quiz{counter-reset:q;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:16px 20px;margin:12px 0}
+.quiz>div{counter-increment:q;margin-bottom:12px;padding-left:28px;position:relative}
+.quiz>div::before{content:counter(q) ".";position:absolute;left:0;top:0;font-weight:700;color:var(--c0);font-family:"Space Grotesk",sans-serif}
+footer.footer{text-align:center;color:var(--muted);font-size:13px;margin-top:30px;padding-top:20px;border-top:1px solid var(--line)}
+</style>
+</head>
+<body>
+<div class="page">
+
+<header class="hero">
+<div class="eyebrow">Chapter 20 · Data Engineering</div>
+<h1>Bài 20.5 — PostgreSQL trong Docker vs SQLite: Khi nào bạn phải chuyển</h1>
+<p class="lead">Từ một pipeline training bị <code>SQLITE_BUSY</code> crash giữa đêm, qua bảng điểm 6 tiêu chí, đến migration dry-run đếm từng dòng phải sửa. Cuối bài bạn tự chạy decision matrix, latency simulator và cost arithmetic — mọi con số đều precomputed bằng Python seed=42.</p>
+<div class="chips">
+<span class="chip">Level: Intermediate</span>
+<span class="chip">Prerequisite: 20_1–20_4, ch11_4</span>
+<span class="chip">Runtime: stdlib only</span>
+<span class="chip">Network: không cần</span>
+<span class="chip">GPU: không cần</span>
+</div>
+</header>
+
+<!-- ═══ 01 · PROBLEM ═══ -->
+<section class="card" id="s1">
+<h2><span class="step-no">01 · Problem</span> Pipeline training crash lúc 2 giờ sáng — vì một file SQLite</h2>
+<p class="purpose">Mục tiêu: mở ra bằng kịch bản đời thường, một analogy xuyên suốt, 3 dòng kết quả học tập, và một câu hỏi định hướng — không công thức, không code, không jargon.</p>
+
+<div class="story">
+<div class="label">⚑ Kịch bản thực tế</div>
+<p>Bạn đang chạy regularization sweep (bài 11.4) với <strong>4 tiến trình song song</strong>, mỗi tiến trình ghi metric vào cùng file <code>runs.db</code> SQLite. Đúng lúc 2 tiến trình cùng <code>INSERT</code> một row, tiến trình thứ ba nhận <code>sqlite3.OperationalError: database is locked</code> và crash — trong khi bạn chỉ muốn "lưu kết quả training" đơn giản.</p>
+<p>Lỗi không phải do code bạn viết sai. Lỗi do bạn <strong>chọn sai engine</strong> cho bài toán có nhiều writer. SQLite tuyệt vời cho 90% trường hợp — nhưng trường hợp còn lại, bạn cần PostgreSQL trong Docker. Câu hỏi không phải "chuyển hay không" mà là <strong>"chuyển khi nào"</strong>.</p>
+</div>
+
+<div class="analogy">
+<div class="label">💡 Analogy xuyên suốt — cuốn sổ kế toán</div>
+<p><strong>SQLite = một cuốn sổ giấy duy nhất đặt trên bàn.</strong> Không có server, không có port, không có password. Bạn mở sổ, ghi trực tiếp vào đó. Nhanh, rẻ, đơn giản. Nhưng nếu hai người cùng cầm bút muốn ghi vào <em>cùng một dòng</em>, một người phải chờ — cuốn sổ chỉ có một chỗ trống. Đây chính là giới hạn <strong>"1 writer"</strong> của SQLite.</p>
+<p><strong>PostgreSQL = một nhân viên kế toán riêng ngồi trong phòng riêng (Docker container).</strong> Nhiều người gửi phiếu qua cửa sổ (TCP port 5432). Nhân viên sắp xếp thứ tự, khóa từng dòng (row-level lock), và ghi vào sổ giúp bạn. Chi phí: phải nuôi nhân viên (image ~400 MB), phải quản lý mật khẩu, phải đảm bảo phòng không sập (volume).</p>
+<p>Analogy này sẽ quay lại đúng lúc bạn gặp công thức decision matrix — để bạn thấy mỗi "tiêu chí" thực ra là một câu hỏi: <em>"cuốn sổ giấy còn đủ, hay cần thuê nhân viên?"</em></p>
+</div>
+
+<h3>Bạn sẽ có thể…</h3>
+<div class="outcomes">
+<div class="outcome"><span class="n">Kết quả 1</span><br>Chạy một script Python <strong>không cần cài đặt gì</strong> (chỉ stdlib) để tính decision matrix, latency simulator và migration dry-run — mọi số đều tái lập được với seed=42.</div>
+<div class="outcome"><span class="n">Kết quả 2</span><br>Giải thích bảng so sánh <strong>6 tiêu chí</strong> (concurrency, latency, auth/RBAC, JSON/full-text, replication, ecosystem) và chỉ ra ngưỡng chuyển: điểm PG ≤ 4 ở lại, ≥ 8 chuyển, = 6 theo chi phí cơ hội.</div>
+<div class="outcome"><span class="n">Kết quả 3</span><br>Thực hiện migration SQLite → PostgreSQL an toàn theo 5 bước, biết chính xác <strong>1 dòng trong 3 câu SQL</strong> cần sửa và <strong>7 occurrences</strong> trong schema phải port.</div>
+</div>
+
+<div class="question">🎯 <strong>Câu hỏi định hướng:</strong> Làm thế nào một bảng điểm 6 tiêu chí — chạy được trong 10 dòng Python — có thể thay thế hàng giờ tranh luận "cho chắc dựng PostgreSQL ngay từ đầu"?</div>
+
+<h3>Tại sao không dùng cách khác?</h3>
+<table class="data">
+<tr><th>Cách tiếp cận</th><th>Vấn đề</th><th>Bài này giải quyết thế nào?</th></tr>
+<tr><td>Dựng PostgreSQL ngay từ đầu "cho chắc"</td><td>Overhead 400 MB image + credentials + backup cho data có thể chỉ 5 MB và 1 user</td><td>Decision matrix định lượng: chỉ chuyển khi ≥ 4/6 tiêu chí nghiêng về PG</td></tr>
+<tr><td>Ở lại SQLite mãi mãi</td><td><code>SQLITE_BUSY</code> storm khi multi-writer, không có row-level lock, không replica</td><td>4 "tín hiệu đỏ" nhận diện sớm; migration 5 bước có rollback plan</td></tr>
+<tr><td>Quyết định bằng cảm tính</td><td>"Thấy nhiều người dùng PG thì chuyển theo" — không đo được chi phí cơ hội</td><td>Bảng điểm số + latency simulator + cost arithmetic — quyết định bằng số</td></tr>
+<tr><td>Đọc tài liệu PostgreSQL hàng nghìn trang</td><td>Quá nhiều chi tiết, không biết phần nào quan trọng cho quyết định kiến trúc</td><td>4 lệnh docker tối thiểu (<code>run</code>, <code>ps</code>, <code>logs</code>, <code>exec</code>) + 4 rule port dialect</td></tr>
+</table>
+
+<p><strong>Prerequisites tối thiểu:</strong> Python cơ bản (dict, list, loop), biết "database" là nơi lưu dữ liệu, đã nghe qua Docker nhưng chưa cần chạy. <em>Không cần</em> biết SQL nâng cao trước — phần 05 sẽ dạy đúng lúc, đúng mức.</p>
+</section>
+
+<!-- ═══ 02 · RUNNABLE CODE ═══ -->
+<section class="card" id="s2">
+<h2><span class="step-no">02 · Code</span> Script hoàn chỉnh — chạy được ngay, không cần cài gì</h2>
+<p class="purpose">Mục tiêu: một script self-contained, chỉ dùng Python stdlib (<code>random</code>, <code>re</code>, <code>sqlite3</code>, <code>os</code>, <code>tempfile</code>). Chạy dưới 5 giây trên CPU. Sao chép toàn bộ khối code bên dưới và chạy.</p>
+
+<div class="run-banner"><span class="dot"></span> Run this first — không cần <code>pip install</code>, chỉ cần Python 3.10+</div>
+
+<pre class="code"><code><span class="cm"># -*- coding: utf-8 -*-
+# Lesson 20.5 — SQLite vs PostgreSQL: khi nao ban phai chuyen
+# Chi can Python stdlib. Chay &lt; 5s. Moi so deu tai lap voi seed=42.</span>
+<span class="kw">import</span> random, re, sqlite3, tempfile, os
+
+<span class="cm"># --- 1. Decision matrix: 6 tieu chi, moi toggle ON = +2 diem PostgreSQL ---</span>
+toggles = {<span class="str">"multi_writer"</span>: True, <span class="str">"team_5"</span>: True, <span class="str">"replica"</span>: False,
+           <span class="str">"file_1gb"</span>: False, <span class="str">"windows"</span>: False, <span class="str">"auth_rbac"</span>: True}
+pg = 2 * sum(toggles.values()); sq = 12 - pg
+verdict = (<span class="str">"o lai SQLite"</span> <span class="kw">if</span> pg &lt;= 4
+           <span class="kw">else</span> (<span class="str">"chuyen PostgreSQL"</span> <span class="kw">if</span> pg &gt;= 8
+                  <span class="kw">else</span> <span class="str">"ranh gioi - chon theo chi phi co hoi"</span>))
+print(<span class="str">f"Diem PostgreSQL = {pg}, SQLite = {sq} -&gt; {verdict}"</span>)
+
+<span class="cm"># --- 2. Latency simulator: 1000 query, seed=42 ---</span>
+random.seed(42)
+local = [max(0.02, random.gauss(0.13, 0.04)) <span class="kw">for</span> _ <span class="kw">in</span> range(1000)]
+net = [l + random.gauss(2.0, 0.5) <span class="kw">for</span> l <span class="kw">in</span> local]
+sl, sn = sorted(local), sorted(net)
+print(<span class="str">f"Local   : mean={sum(local)/1000:.3f} p95={sl[949]:.3f} total={sum(local):.2f} ms"</span>)
+print(<span class="str">f"Network : mean={sum(net)/1000:.3f} p95={sn[949]:.3f} total={sum(net):.2f} ms"</span>)
+print(<span class="str">f"Chenh lech: {sum(net)/sum(local):.1f}x slower"</span>)
+
+<span class="cm"># --- 3. Schema SQLite: dem occurrences can port ---</span>
+schema = (<span class="str">"CREATE TABLE users(id INTEGER PRIMARY KEY AUTOINCREMENT, active BOOLEAN DEFAULT 1);"</span>
+          <span class="str">"CREATE TABLE orders(id INTEGER PRIMARY KEY AUTOINCREMENT, amount REAL);"</span>
+          <span class="str">"CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT);"</span>)
+path = os.path.join(tempfile.mkdtemp(), <span class="str">"sales.db"</span>)
+con = sqlite3.connect(path); con.executescript(schema); con.commit(); con.close()
+n1 = schema.count(<span class="str">"AUTOINCREMENT"</span>)
+n2 = schema.count(<span class="str">"INTEGER PRIMARY KEY"</span>)
+n3 = schema.count(<span class="str">"BOOLEAN DEFAULT 1"</span>)
+print(<span class="str">f"Schema: AUTOINCREMENT={n1} INTEGER PRIMARY KEY={n2} BOOLEAN={n3} -&gt; tong {n1+n2+n3} occurrences"</span>)
+
+<span class="cm"># --- 4. Migration dry-run: 4 rule porting, dem dong phai sua ---</span>
+rules = [r<span class="str">"strftime\('%Y-%m', sale_date\)"</span>, r<span class="str">"ROUND\(AVG\(amount\), 2\)"</span>,
+         r<span class="str">"INTEGER PRIMARY KEY AUTOINCREMENT"</span>, r<span class="str">"BOOLEAN DEFAULT 1"</span>]
+queries = [<span class="str">"SELECT strftime('%Y-%m', sale_date) AS ym, ROUND(AVG(amount), 2) AS avg_amt FROM sales GROUP BY ym;"</span>,
+           <span class="str">"SELECT region, COUNT(*) AS n FROM sales GROUP BY region HAVING COUNT(*) &gt; 100;"</span>,
+           <span class="str">"SELECT customer_id, ROW_NUMBER() OVER (PARTITION BY region ORDER BY amount DESC) AS rk FROM sales;"</span>]
+changed = sum(1 <span class="kw">for</span> q <span class="kw">in</span> queries <span class="kw">if</span> any(re.search(p, q) <span class="kw">for</span> p <span class="kw">in</span> rules))
+print(<span class="str">f"Migration dry-run: {changed}/{len(queries)} cau SQL co dong phai sua (chi cau co strftime)"</span>)</code></pre>
+</section>
+
+<!-- ═══ 03 · EXPECTED OUTPUT ═══ -->
+<section class="card" id="s3">
+<h2><span class="step-no">03 · Output</span> Output kỳ vọng — tự kiểm chứng</h2>
+<p class="purpose">Mục tiêu: cho learner so sánh output thật với output kỳ vọng trước khi đọc giải thích. Kèm troubleshooting box cho 3 lỗi beginner phổ biến nhất.</p>
+
+<div class="term"><span class="hdr">$ python3 lesson_20_5.py</span>
+Diem PostgreSQL = <span class="hl">6</span>, SQLite = <span class="hl">6</span> -&gt; ranh gioi - chon theo chi phi co hoi
+Local   : mean=<span class="hl">0.129</span> p95=<span class="hl">0.200</span> total=<span class="hl">129.29</span> ms
+Network : mean=<span class="hl">2.120</span> p95=<span class="hl">2.950</span> total=<span class="hl">2119.99</span> ms
+Chenh lech: <span class="bad">16.4x</span> slower
+Schema: AUTOINCREMENT=<span class="ok">3</span> INTEGER PRIMARY KEY=<span class="ok">3</span> BOOLEAN=<span class="ok">1</span> -&gt; tong <span class="hl">7</span> occurrences
+Migration dry-run: <span class="hl">1</span>/3 cau SQL co dong phai sua (chi cau co strftime)</div>
+
+<p><strong>Đọc output như thế nào?</strong></p>
+<ul>
+<li><code>Diem PG = 6, SQLite = 6</code> — với 3 toggle ON (multi_writer, team_5, auth_rbac), hai phía hòa. Đây là "ranh giới" — quyết định theo chi phí cơ hội (phần 08).</li>
+<li><code>Local mean 0.129 ms, Network mean 2.120 ms</code> — PostgreSQL chậm hơn <strong>16.4 lần</strong> về latency. Nhưng absolute: 1000 query chỉ chênh ~2 giây — chấp nhận được với workload training.</li>
+<li><code>Schema: 7 occurrences</code> — 3 AUTOINCREMENT + 3 INTEGER PRIMARY KEY + 1 BOOLEAN. Đây là công việc port dialect khi migration.</li>
+<li><code>1/3 câu SQL cần sửa</code> — chỉ câu có <code>strftime()</code> (hàm ngày SQLite) phải đổi sang <code>to_char()</code>. GROUP BY và window function là standard SQL, chạy nguyên văn trên PostgreSQL.</li>
+</ul>
+
+<div class="warn">
+<div class="label">⚠ Nếu output của bạn khác — troubleshooting</div>
+<table class="data">
+<tr><th>Triệu chứng</th><th>Nguyên nhân</th><th>Cách sửa</th></tr>
+<tr><td><code>AttributeError: module 'tempfile' has no attribute 'getdtemp'</code></td><td>Sai tên hàm (typo)</td><td>Dùng <code>tempfile.mkdtemp()</code> — tạo thư mục tạm, an toàn trên mọi OS</td></tr>
+<tr><td>Điểm PG khác 6 dù giữ nguyên toggle</td><td>Thay đổi giá trị toggle (ví dụ <code>"replica": True</code>)</td><td>Mỗi toggle ON = +2 điểm PG. 3 toggle ON = 6, 4 toggle ON = 8 (chuyển PG)</td></tr>
+<tr><td>Latency mean khác 0.129</td><td>Thay đổi <code>random.seed(42)</code> hoặc tham số gauss</td><td>Giữ nguyên <code>seed(42)</code> và <code>gauss(0.13, 0.04)</code> để tái lập số liệu bài</td></tr>
+</table>
+</div>
+</section>
+
+<!-- ═══ 04 · EXPLANATION ═══ -->
+<section class="card" id="s4">
+<h2><span class="step-no">04 · Explain</span> Giải thích code từng phần</h2>
+<p class="purpose">Mục tiêu: với mỗi đoạn code quan trọng — làm gì, input/output gì, vì sao viết vậy, đổi tham số thì sao. Thuật ngữ kỹ thuật giới thiệu just-in-time.</p>
+
+<h3>4.1 · Decision matrix — tại sao nhân 2?</h3>
+<pre class="code"><code>toggles = {<span class="str">"multi_writer"</span>: True, <span class="str">"team_5"</span>: True, <span class="str">"replica"</span>: False,
+           <span class="str">"file_1gb"</span>: False, <span class="str">"windows"</span>: False, <span class="str">"auth_rbac"</span>: True}
+pg = 2 * sum(toggles.values()); sq = 12 - pg</code></pre>
+<ul>
+<li><strong>Làm gì:</strong> đếm số tiêu chí nghiêng về PostgreSQL, nhân 2 để được điểm PG. Điểm SQLite = 12 − điểm PG (tổng luôn = 12, vì có 6 tiêu chí × 2 điểm tối đa).</li>
+<li><strong>Vì sao nhân 2?</strong> Để tạo 3 vùng rõ ràng: ≤ 4 (ở lại SQLite), = 6 (ranh giới), ≥ 8 (chuyển PostgreSQL). Nếu chỉ nhân 1, các ngưỡng 2/3/4 khó nhớ hơn.</li>
+<li><strong>Đổi gì thì sao?</strong> Bật thêm <code>"replica": True</code> → 4 toggle ON → PG = 8 → verdict chuyển thành "chuyen PostgreSQL". Đây chính là "ngưỡng chuyển" mà Experiment 1 sẽ khám phá.</li>
+</ul>
+
+<div class="tip">
+<div class="label">✓ Mini-glossary — thuật ngữ vừa xuất hiện</div>
+<table class="data">
+<tr><th>Thuật ngữ</th><th>Định nghĩa</th><th>Xuất hiện lần đầu ở</th></tr>
+<tr><td><strong>toggle</strong></td><td>Cờ boolean (True/False) đại diện cho một tiêu chí kiến trúc</td><td>Section 02, dòng 5</td></tr>
+<tr><td><strong>multi-writer</strong></td><td>Nhiều tiến trình cùng INSERT/UPDATE vào database</td><td>Section 01 (câu chuyện crash)</td></tr>
+<tr><td><strong>auth/RBAC</strong></td><td>Authentication + Role-Based Access Control — phân quyền đọc/ghi theo role</td><td>Section 02, dòng 7</td></tr>
+<tr><td><strong>seed=42</strong></td><td>Giá trị khởi tạo cho random number generator — cùng seed → cùng số</td><td>Section 02, dòng 11</td></tr>
+<tr><td><strong>gauss(mean, std)</strong></td><td>Sinh số ngẫu nhiên theo phân phối Gaussian (normal) với mean và standard deviation cho trước</td><td>Section 02, dòng 12</td></tr>
+<tr><td><strong>p95</strong></td><td>Phân vị 95% — 95% giá trị nhỏ hơn hoặc bằng ngưỡng này. Mô tả "case xấu" mà mean che mất</td><td>Section 03, output</td></tr>
+<tr><td><strong>AUTOINCREMENT</strong></td><td>Syntax SQLite cho cột tự tăng. PostgreSQL dùng <code>BIGSERIAL</code></td><td>Section 02, dòng 19</td></tr>
+</table>
+</div>
+
+<h3>4.2 · Latency simulator — tại sao network = local + gauss?</h3>
+<pre class="code"><code>random.seed(42)
+local = [max(0.02, random.gauss(0.13, 0.04)) <span class="kw">for</span> _ <span class="kw">in</span> <span class="kw">range</span>(1000)]
+net = [l + random.gauss(2.0, 0.5) <span class="kw">for</span> l <span class="kw">in</span> local]</code></pre>
+<ul>
+<li><strong>Làm gì:</strong> sinh 1000 mẫu latency local (mean 0,13 ms theo tham số trong code). Latency network = local + roundtrip TCP mô phỏng (mean +2 ms, std 0,5 ms).</li>
+<li><strong>Vì sao network = local + gauss?</strong> Để giữ correlation: cùng một query, nếu local chậm thì network cũng chậm (vì server processing time giống nhau). Chỉ khác ở roundtrip TCP. Đây là mô phỏng offline — không chạy query thật, nhưng phản ánh đúng cấu trúc variance.</li>
+<li><strong>Vì sao <code>max(0.02, ...)</code>?</strong> Latency không thể âm. Gauss có thể sinh số âm (xác suất nhỏ), nên ta clip ở 0.02 ms (floor hợp lý cho disk I/O).</li>
+<li><strong>Đổi gì thì sao?</strong> Tăng <code>gauss(2.0, 0.5)</code> lên <code>gauss(5.0, 1.0)</code> → network mean tăng, total_ms network tăng, ratio 16.4x có thể lên 40x. Đây là Experiment 2.</li>
+</ul>
+
+<h3>4.3 · Schema occurrences — tại sao đếm?</h3>
+<pre class="code"><code>n1 = schema.count(<span class="str">"AUTOINCREMENT"</span>)
+n2 = schema.count(<span class="str">"INTEGER PRIMARY KEY"</span>)
+n3 = schema.count(<span class="str">"BOOLEAN DEFAULT 1"</span>)
+print(<span class="str">f"... tong {n1+n2+n3} occurrences"</span>)</code></pre>
+<ul>
+<li><strong>Làm gì:</strong> đếm số lần xuất hiện của mỗi pattern SQLite-specific trong schema mẫu (3 bảng: users, orders, products).</li>
+<li><strong>Kết quả:</strong> AUTOINCREMENT = 3 (mỗi bảng 1), INTEGER PRIMARY KEY = 3 (mỗi bảng 1), BOOLEAN DEFAULT 1 = 1 (chỉ bảng users có cột <code>active</code>). Tổng = 7 occurrences cần port sang PostgreSQL.</li>
+<li><strong>Vì sao quan trọng?</strong> 7 occurrences là "effort estimate" cho migration. Nếu schema thật của bạn có 50 occurrences, effort tăng ~7×. Đây là input cho cost-benefit analysis ở phần 08.</li>
+</ul>
+
+<h3>4.4 · Migration dry-run — tại sao chỉ 1/3 câu cần sửa?</h3>
+<pre class="code"><code>changed = sum(1 <span class="kw">for</span> q <span class="kw">in</span> queries <span class="kw">if</span> any(re.search(p, q) <span class="kw">for</span> p <span class="kw">in</span> rules))</code></pre>
+<ul>
+<li><strong>Làm gì:</strong> với mỗi câu SQL trong 3 câu mẫu, kiểm tra xem có pattern nào (trong 4 rule porting) xuất hiện không. Đếm số câu có ít nhất 1 pattern.</li>
+<li><strong>Kết quả:</strong> 1/3 — chỉ câu Q1 có <code>strftime()</code> và <code>ROUND(AVG(...), 2)</code>. Câu Q2 (GROUP BY + HAVING) và Q3 (window function ROW_NUMBER) là <strong>standard SQL</strong>, chạy nguyên văn trên PostgreSQL.</li>
+<li><strong>Bài học:</strong> query thường port rẻ (0–1 dòng sửa), schema hay đắt hơn (7 occurrences). Đây là lý do migration "rẻ hơn tưởng" — nhưng vẫn cần verify row count (phần 08).</li>
+</ul>
+</section>
+
+<!-- ═══ 05 · MATH ═══ -->
+<section class="card" id="s5">
+<h2><span class="step-no">05 · Math</span> Decision matrix — từ analogy đến công thức</h2>
+<p class="purpose">Mục tiêu: 3 tầng Math Intuition — (1) đời thường (quay lại analogy cuốn sổ), (2) ý nghĩa ký hiệu, (3) derivation ngắn. Mỗi công thức có visualization.</p>
+
+<h3>Level 1 — Intuition (đời thường)</h3>
+<div class="analogy">
+<div class="label">💡 Quay lại analogy cuốn sổ</div>
+<p>Hãy tưởng tượng bạn đang quyết định: <em>"Giữ cuốn sổ giấy trên bàn, hay thuê nhân viên kế toán?"</em> Mỗi lần một tiêu chí kiến trúc xuất hiện (nhiều người muốn ghi cùng lúc, cần khóa từng dòng, cần sao lưu tự động), bạn tự hỏi: <strong>"Cuốn sổ giấy còn đáp ứng được không?"</strong></p>
+<p>Nếu câu trả lời là "không" cho 1–2 tiêu chí, cuốn sổ vẫn đủ (chấp nhận workaround). Nếu "không" cho 4–6 tiêu chí, chi phí workaround vượt chi phí thuê nhân viên → chuyển sang PostgreSQL. Decision matrix chính là <strong>cách đếm câu trả lời "không"</strong> bằng số.</p>
+</div>
+
+<h3>Level 2 — Ý nghĩa từng ký hiệu</h3>
+<div class="math-box">
+<div class="m-label">Decision Score</div>
+$$\text{Score}_{PG} = 2 \times \sum_{i=1}^{6} \mathbb{1}[\text{criterion}_i = \text{ON}]$$
+</div>
+
+<table class="data">
+<tr><th>Ký hiệu</th><th>Ý nghĩa đời thường</th><th>Tương ứng code</th></tr>
+<tr><td>$\text{Score}_{PG}$</td><td>Điểm PostgreSQL — càng cao càng nên chuyển</td><td><code>pg = 2 * sum(toggles.values())</code></td></tr>
+<tr><td>$\mathbb{1}[\cdot]$</td><td>Indicator function: 1 nếu điều kiện đúng, 0 nếu sai</td><td><code>toggles.values()</code> (True = 1, False = 0)</td></tr>
+<tr><td>$\text{criterion}_i$</td><td>Tiêu chí thứ i trong 6 tiêu chí (multi_writer, team_5, ...)</td><td>Key trong dict <code>toggles</code></td></tr>
+<tr><td>$\times 2$</td><td>Hệ số nhân để tạo 3 vùng rõ ràng: ≤4, =6, ≥8</td><td><code>2 *</code> ở dòng 7</td></tr>
+<tr><td>$\sum_{i=1}^{6}$</td><td>Tổng qua 6 tiêu chí — đếm số toggle ON</td><td><code>sum(...)</code></td></tr>
+</table>
+
+<div class="math-box">
+<div class="m-label">Verdict Rule</div>
+$$\text{verdict} = \begin{cases} \text{"ở lại SQLite"} & \text{nếu } \text{Score}_{PG} \leq 4 \\ \text{"ranh giới"} & \text{nếu } \text{Score}_{PG} = 6 \\ \text{"chuyển PostgreSQL"} & \text{nếu } \text{Score}_{PG} \geq 8 \end{cases}$$
+</div>
+
+<h3>Level 3 — Derivation ngắn (ESSENTIAL)</h3>
+<p><strong>Bước 0 — Tại sao 6 tiêu chí?</strong> Vì đây là 6 điểm khác biệt cốt lõi giữa SQLite và PostgreSQL (bảng so sánh phần 06). Mỗi tiêu chí là một "câu hỏi kiến trúc" — nếu câu trả lời nghiêng về PostgreSQL, ta cộng điểm.</p>
+
+<p><strong>Bước 1 — Tại sao nhân 2?</strong> Nếu chỉ dùng $\sum \mathbb{1}$ (đếm số toggle ON), ta có các giá trị 0, 1, 2, 3, 4, 5, 6. Khó chia vùng rõ ràng. Nhân 2 → 0, 2, 4, 6, 8, 10, 12. Giờ ta có 3 vùng:
+<ul>
+<li><strong>≤ 4</strong> (0–2 toggle ON): ở lại SQLite</li>
+<li><strong>= 6</strong> (3 toggle ON): ranh giới — chọn theo chi phí cơ hội</li>
+<li><strong>≥ 8</strong> (4–6 toggle ON): chuyển PostgreSQL</li>
+</ul>
+</p>
+
+<p><strong>Bước 2 — Tại sao 12 là tối đa?</strong> Vì có 6 tiêu chí, mỗi tiêu chí tối đa 2 điểm (khi toggle ON). $6 \times 2 = 12$. Điểm SQLite = 12 − điểm PG (tổng luôn = 12, vì mỗi tiêu chí chỉ có 1 phía thắng).</p>
+
+<div class="math-box">
+<div class="m-label">Tổng điểm bảo toàn</div>
+$$\text{Score}_{PG} + \text{Score}_{SQLite} = 12 \quad \forall \text{ cấu hình toggle}$$
+</div>
+
+<p><strong>Bước 3 — Visualization: decision landscape.</strong> Hãy tưởng tượng một trục số từ 0 đến 12. Mỗi lần bật một toggle, điểm PG nhảy +2 (và điểm SQLite nhảy −2). "Ngưỡng chuyển" là vị trí mà tại đó chi phí workaround (ở lại SQLite) vượt chi phí nuôi PostgreSQL.</p>
+
+<div class="tip">
+<div class="label">✓ Liên kết derivation → code</div>
+<p>Bước 1 = đúng dòng code <code>pg = 2 * sum(toggles.values())</code>. Bước 2 = đúng dòng <code>sq = 12 - pg</code>. Bước 3 = đúng cấu trúc <code>if-elif-else</code> trong verdict. Derivation không phải trang trí — mỗi biến đổi đều dẫn đến một dòng code cụ thể.</p>
+</div>
+
+<div class="warn">
+<div class="label">⚠ Math load: bạn cần nhớ mức nào?</div>
+<table class="data">
+<tr><th>Mức</th><th>Nội dung</th><th>Yêu cầu</th></tr>
+<tr><td><strong>ESSENTIAL</strong></td><td>Công thức decision score, 3 ngưỡng (≤4, =6, ≥8), 6 tiêu chí</td><td>Hiểu + viết lại được</td></tr>
+<tr><td><strong>USEFUL</strong></td><td>Tại sao nhân 2, tại sao 12 là tối đa, visualization trục số</td><td>Hiểu được khi đọc lại</td></tr>
+<tr><td><strong>ADVANCED</strong></td><td>Chi phí cơ hội tại ngưỡng =6, trade-off latency vs. concurrency</td><td>Để phần 08 Engineering</td></tr>
+</table>
+</div>
+</section>
+
+<!-- ═══ 06 · MECHANISM ═══ -->
+<section class="card" id="s6">
+<h2><span class="step-no">06 · Mechanism</span> Cơ chế bên trong — tại sao 6 tiêu chí lại quan trọng?</h2>
+<p class="purpose">Mục tiêu: WHY / WHAT / HOW / WHAT IF — phân biệt trực giác, giả định, kết luận chứng minh, và kinh nghiệm thực nghiệm.</p>
+
+<h3>WHY — tại sao cần bảng so sánh 6 tiêu chí?</h3>
+<p>Bởi vì quyết định "SQLite hay PostgreSQL" không phải câu hỏi có/ không, mà là <strong>câu hỏi trade-off</strong>. SQLite thắng ở latency (0 ms roundtrip), nhưng thua ở 5 tiêu chí còn lại (concurrency, auth, JSON, replication, ecosystem). Bảng 6 tiêu chí giúp bạn <strong>định lượng trade-off</strong> thay vì quyết định bằng cảm tính.</p>
+
+<div class="analogy">
+<div class="label">💡 Bảng so sánh như bảng điểm thi</div>
+<p>Hãy tưởng tượng bạn chấm bài thi của 2 thí sinh (SQLite và PostgreSQL) trên 6 môn. Mỗi môn tối đa 2 điểm. Tổng điểm = 12. Thí sinh nào ≥ 8 điểm → đậu. Thí sinh nào ≤ 4 điểm → rớt. Ở giữa (6 điểm) → tùy vào "chi phí cơ hội" (nếu đậu sớm rẻ hơn rớt muộn, cho đậu).</p>
+<p>Decision matrix chính là <strong>bảng điểm thi</strong> đó. Mỗi toggle ON = một môn PostgreSQL đậu. Mỗi toggle OFF = một môn SQLite đậu.</p>
+</div>
+
+<h3>WHAT — bảng so sánh 6 tiêu chí (từ source)</h3>
+<table class="data">
+<thead><tr><th>Tiêu chí</th><th>SQLite</th><th>PostgreSQL</th><th>Ai thắng?</th></tr></thead>
+<tbody>
+<tr><td><strong>Concurrency</strong><br><small>đa client ghi</small></td><td>1 writer · nhiều reader (WAL)</td><td>Nhiều writer · row-level lock · MVCC</td><td><span class="good">PG</span></td></tr>
+<tr><td><strong>Network latency</strong><br><small>độ trễ truy vấn</small></td><td>0 ms (in-process, cùng đĩa)</td><td>+1–3 ms roundtrip TCP</td><td><span class="good">SQLite</span></td></tr>
+<tr><td><strong>Auth / RBAC</strong><br><small>phân quyền</small></td><td>Không có (ai mở file được thì đọc được)</td><td>pg_hba.conf · roles · GRANT/REVOKE</td><td><span class="good">PG</span></td></tr>
+<tr><td><strong>JSON &amp; full-text</strong><br><small>truy vấn JSON/search</small></td><td>JSON1 extension · FTS5 (đúng version)</td><td>jsonb · GIN index · tsvector sẵn</td><td><span class="good">PG</span></td></tr>
+<tr><td><strong>Replication</strong><br><small>sao lưu / standby</small></td><td>Copy file (không online)</td><td>Streaming replication · hot standby</td><td><span class="good">PG</span></td></tr>
+<tr><td><strong>Ecosystem</strong><br><small>ORM / migration</small></td><td>sqlite3 (stdlib) · limited SQLAlchemy</td><td>psycopg2 · Alembic · pg_dump</td><td><span class="good">PG</span></td></tr>
+</tbody>
+</table>
+
+<h3>HOW — 4 lệnh Docker tối thiểu để chạy PostgreSQL</h3>
+<pre class="code"><code><span class="cm"># 1. Tao container tu image (env POSTGRES_PASSWORD bat buoc)</span>
+docker run -d --name mypg \
+  -e POSTGRES_PASSWORD=devpass \
+  -p 5432:5432 \
+  -v pgdata:/var/lib/postgresql/data \
+  postgres:16-alpine
+
+<span class="cm"># 2. Liet ke container dang chay</span>
+docker ps --filter name=mypg
+<span class="cm">#   → mypg   Up 7 seconds   0.0.0.0:5432-&gt;5432/tcp</span>
+
+<span class="cm"># 3. Xem log khoi dong (initdb, accepting connections)</span>
+docker logs mypg
+<span class="cm">#   → The files belonging to this database system will be owned...</span>
+<span class="cm">#   → database system is ready to accept connections</span>
+
+<span class="cm"># 4. Vao trong container chay psql</span>
+docker exec -it mypg psql -U postgres
+<span class="cm">#   → psql (16.x) — go \q de thoat</span></code></pre>
+
+<p><strong>3 khái niệm Docker cần nắm:</strong></p>
+<ul>
+<li><strong>image</strong> — file hệ thống đóng băng, read-only. <code>postgres:16</code> = bản full (~607 MB), <code>postgres:16-alpine</code> = bản gọn (~400 MB). Số liệu thật từ <code>docker image inspect</code>: full = 635.988.165 byte, alpine = 419.072.015 byte.</li>
+<li><strong>container</strong> — instance chạy từ image. <code>docker run</code> tạo ra; <code>docker rm</code> xóa — data trong container <em>mất theo</em> trừ khi mount volume.</li>
+<li><strong>volume</strong> — thư mục ngoài container, mount vào <code>/var/lib/postgresql/data</code>. Container chết, data sống. Đây là lý do <code>-v pgdata:...</code> là flag quan trọng nhất.</li>
+</ul>
+
+<h3>WHAT IF — 4 tín hiệu đỏ cần chuyển sang PostgreSQL</h3>
+<table class="data">
+<tr><th>Tín hiệu</th><th>Triệu chứng</th><th>PostgreSQL giải quyết thế nào?</th></tr>
+<tr><td><strong>#1 · &gt;1 process ghi đồng thời</strong></td><td><code>SQLITE_BUSY</code> storm, tiến trình crash</td><td>Row-level lock + MVCC: writer khác chỉ chờ đúng row bị lock</td></tr>
+<tr><td><strong>#2 · Cần row-level lock</strong></td><td>Pattern "đọc → tính → ghi" cần atomic ở mức row (ví dụ: trừ số dư)</td><td><code>SELECT ... FOR UPDATE</code> lock đúng 1 dòng</td></tr>
+<tr><td><strong>#3 · Cần replica / backup tự động</strong></td><td>Backup bằng <code>cp runs.db</code> trong lúc writer ghi = data corruption</td><td>Streaming replication + <code>pg_dump</code> consistent snapshot</td></tr>
+<tr><td><strong>#4 · Vượt 1 file / nhiều client</strong></td><td>Data &gt; 1 GB, hoặc team 5 người cùng truy cập qua network</td><td>PostgreSQL phục vụ qua TCP chuẩn, không phụ thuộc file share</td></tr>
+</table>
+
+<div class="warn">
+<div class="label">⚠ Failure mode — quên <code>-v</code> khi <code>docker run</code></div>
+<p>Không lỗi ngay — mọi thứ chạy bình thường. Lỗi xuất hiện khi <strong><code>docker rm</code> lần đầu</strong>: data mất theo container, không cách nào khôi phục (trừ khi có dump). Đây là failure mode <em>silent</em> — nguy hiểm nhất. Phòng ngừa: (1) luôn có <code>-v</code>, (2) cron <code>pg_dump</code> định kỳ, (3) sau <code>docker run</code> chạy <code>docker volume inspect pgdata</code> để xác nhận mount point tồn tại.</p>
+</div>
+
+<h3>VERIFICATION — 3 cách độc lập kiểm chứng số liệu</h3>
+<ol>
+<li><strong>So sánh với <code>numbers_output.json</code>:</strong> chạy lại <code>python3 compute_numbers.py</code> (seed=42) → các trường <code>lat_local</code>, <code>lat_net</code>, <code>migration</code>, <code>docker</code> phải khớp từng byte.</li>
+<li><strong>Latency simulator:</strong> local mean 0.129 ms, p95 0.200 ms, total 129.29 ms; network mean 2.120 ms, p95 2.950 ms, total 2119.99 ms. Ratio = 16.4×.</li>
+<li><strong>Schema occurrences:</strong> 3 AUTOINCREMENT + 3 INTEGER PRIMARY KEY + 1 BOOLEAN = 7. Migration dry-run: 1/3 câu SQL cần sửa (Q1 có <code>strftime</code>).</li>
+</ol>
+</section>
+
+<!-- ═══ 07 · EXPERIMENT ═══ -->
+<section class="card" id="s7">
+<h2><span class="step-no">07 · Experiment</span> Try it yourself — 4 thí nghiệm</h2>
+<p class="purpose">Mục tiêu: học bằng cách sửa code. Mỗi experiment: predict-first → sửa gì → chạy → quan sát → kết luận.</p>
+
+<div class="exp">
+<div class="exp-title">🔬 Experiment 1 — Decision matrix: bật/tắt toggle, tìm ngưỡng chuyển</div>
+<div class="exp-goal">Mục tiêu: thấy khi nào verdict chuyển từ "ở lại SQLite" sang "chuyển PostgreSQL".</div>
+<div class="predict"><strong>Trước khi chạy:</strong> Nếu bạn bật 4 toggle ON (multi_writer, team_5, replica, file_1gb), điểm PG sẽ là bao nhiêu? Verdict sẽ là gì?</div>
+<p><strong>Sửa:</strong> đổi <code>toggles</code> trong code:</p>
+<pre class="code"><code>toggles = {<span class="str">"multi_writer"</span>: True, <span class="str">"team_5"</span>: True, <span class="str">"replica"</span>: True,
+           <span class="str">"file_1gb"</span>: True, <span class="str">"windows"</span>: False, <span class="str">"auth_rbac"</span>: False}</code></pre>
+<p><strong>Chạy và quan sát:</strong> điểm PG = ? Verdict = ?</p>
+<details class="answer"><summary>Xem đáp án</summary><div class="body">
+<p><strong>Đáp án:</strong> 4 toggle ON → PG = 2 × 4 = 8 → verdict = "chuyen PostgreSQL". Đây chính là ngưỡng ≥ 8. Nếu chỉ bật 3 toggle (ví dụ bỏ <code>file_1gb</code>), PG = 6 → "ranh giới". Nếu bật 2 toggle, PG = 4 → "o lai SQLite".</p>
+<p><strong>Bài học:</strong> ngưỡng chuyển không phải "cảm tính" mà là số đếm được. 3 toggle ON = ranh giới, 4+ toggle ON = chuyển.</p>
+</div></details>
+</div>
+
+<div class="exp">
+<div class="exp-title">🔬 Experiment 2 — Latency simulator: tăng network penalty</div>
+<div class="exp-goal">Mục tiêu: thấy ratio 16.4× thay đổi thế nào khi network chậm hơn.</div>
+<div class="predict"><strong>Trước khi chạy:</strong> Nếu bạn đổi <code>gauss(2.0, 0.5)</code> thành <code>gauss(5.0, 1.0)</code>, ratio sẽ tăng hay giảm? Ước lượng bao nhiêu?</div>
+<p><strong>Sửa:</strong> đổi dòng 13 trong code:</p>
+<pre class="code"><code>net = [l + random.gauss(<span class="num">5.0</span>, <span class="num">1.0</span>) <span class="kw">for</span> l <span class="kw">in</span> local]  <span class="cm"># tang penalty</span></code></pre>
+<p><strong>Chạy và quan sát:</strong> network mean = ? total = ? ratio = ?</p>
+<details class="answer"><summary>Xem đáp án</summary><div class="body">
+<p><strong>Đáp án:</strong> Khi tăng penalty từ <code>gauss(2.0, 0.5)</code> sang <code>gauss(5.0, 1.0)</code>, network mean tăng theo tỉ lệ penalty (2 → 5 ms), ratio tăng tương ứng. Chạy code để thấy số liệu chính xác.</p>
+<p><strong>Bài học:</strong> ratio không cố định — phụ thuộc vào network quality. Trong production, nếu PostgreSQL đặt xa (cross-region), penalty có thể &gt; 5 ms → ratio &gt; 40×. Đây là lý do cần connection pooling (giảm roundtrip) hoặc cache layer (Redis) cho hot data.</p>
+</div></details>
+</div>
+
+<div class="exp">
+<div class="exp-title">🔬 Experiment 3 — Schema occurrences: thêm bảng, đếm lại</div>
+<div class="exp-goal">Mục tiêu: thấy effort migration tăng thế nào khi schema phức tạp hơn.</div>
+<div class="predict"><strong>Trước khi chạy:</strong> Nếu bạn thêm 2 bảng nữa (mỗi bảng có 1 AUTOINCREMENT + 1 INTEGER PRIMARY KEY + 1 BOOLEAN DEFAULT 1), tổng occurrences sẽ là bao nhiêu?</div>
+<p><strong>Sửa:</strong> thêm 2 bảng vào <code>schema</code>:</p>
+<pre class="code"><code>schema = (<span class="str">"CREATE TABLE users(id INTEGER PRIMARY KEY AUTOINCREMENT, active BOOLEAN DEFAULT 1);"</span>
+          <span class="str">"CREATE TABLE orders(id INTEGER PRIMARY KEY AUTOINCREMENT, amount REAL);"</span>
+          <span class="str">"CREATE TABLE products(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT);"</span>
+          <span class="str">"CREATE TABLE customers(id INTEGER PRIMARY KEY AUTOINCREMENT, active BOOLEAN DEFAULT 1);"</span>
+          <span class="str">"CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT, active BOOLEAN DEFAULT 1);"</span>)</code></pre>
+<p><strong>Chạy và quan sát:</strong> n1 = ? n2 = ? n3 = ? tổng = ?</p>
+<details class="answer"><summary>Xem đáp án</summary><div class="body">
+<p><strong>Đáp án:</strong> Mỗi bảng thêm có 1 AUTOINCREMENT + 1 INTEGER PRIMARY KEY. Bảng có BOOLEAN thì thêm 1 occurrence. Chạy code để đếm tổng và so sánh với 7 occurrences ban đầu.</p>
+<p><strong>Bài học:</strong> effort migration scale tuyến tính với số bảng. Nếu schema thật có 20 bảng, ước lượng 20–30 occurrences → 2–3 giờ port (thay vì 1 giờ cho 7 occurrences).</p>
+</div></details>
+</div>
+
+<div class="exp">
+<div class="exp-title">🔬 Experiment 4 — Migration dry-run: thêm query phi tuyến</div>
+<div class="exp-goal">Mục tiêu: thấy query phức tạp hơn có cần sửa nhiều hơn không.</div>
+<div class="predict"><strong>Trước khi chạy:</strong> Nếu bạn thêm 1 câu SQL có <code>strftime('%Y-%m-%d', sale_date)</code> (khác pattern hiện tại), số câu cần sửa sẽ là bao nhiêu?</div>
+<p><strong>Sửa:</strong> thêm 1 câu vào <code>queries</code>:</p>
+<pre class="code"><code>queries = [<span class="str">"SELECT strftime('%Y-%m', sale_date) AS ym, ROUND(AVG(amount), 2) AS avg_amt FROM sales GROUP BY ym;"</span>,
+           <span class="str">"SELECT region, COUNT(*) AS n FROM sales GROUP BY region HAVING COUNT(*) &gt; 100;"</span>,
+           <span class="str">"SELECT customer_id, ROW_NUMBER() OVER (PARTITION BY region ORDER BY amount DESC) AS rk FROM sales;"</span>,
+           <span class="str">"SELECT strftime('%Y-%m-%d', sale_date) AS full_date FROM sales;"</span>]</code></pre>
+<p><strong>Chạy và quan sát:</strong> changed = ?</p>
+<details class="answer"><summary>Xem đáp án</summary><div class="body">
+<p><strong>Đáp án:</strong> Vẫn <code>changed = 1</code> (không đổi). Câu Q4 có <code>strftime('%Y-%m-%d', sale_date)</code> — khác pattern rule hiện tại <code>strftime\('%Y-%m', sale_date\)</code> nên <strong>không match</strong>, dry-run bỏ sót. Để bắt được, cần thêm rule: <code>r"strftime\('%Y-%m-%d', sale_date\)"</code>.</p>
+<p><strong>Bài học:</strong> migration dry-run chỉ phát hiện pattern đã biết. Pattern mới (ví dụ <code>strftime</code> với format khác) cần thêm rule. Đây là lý do migration thật cần audit toàn bộ query log, không chỉ 3 câu mẫu.</p>
+</div></details>
+</div>
+
+<div class="question">🎯 <strong>Câu hỏi Socratic sau experiments:</strong> Nếu bạn deploy PostgreSQL trên server cách xa client 5000 km (cross-region), latency penalty sẽ là bao nhiêu ms? Ratio sẽ thay đổi thế nào? — Trả lời trước khi đọc phần 08.</div>
+</section>
+
+<!-- ═══ 08 · ENGINEERING ═══ -->
+<section class="card" id="s8">
+<h2><span class="step-no">08 · Engineering</span> Real-world Engineering — từ demo đến production</h2>
+<p class="purpose">Mục tiêu: production pipeline fit, key hyperparameters + sensible defaults, common failure modes, trade-offs at scale, self-check quiz, next-lesson pointer.</p>
+
+<h3>8.1 · Production pipeline — 5 bước migration an toàn</h3>
+<pre class="code"><code><span class="cm"># 1. Dump schema SQLite</span>
+sqlite3 sales.db .schema &gt; schema.sql
+
+<span class="cm"># 2. Port dialect (4 rule trong Experiment 4)</span>
+<span class="cm">#    AUTOINCREMENT → BIGSERIAL</span>
+<span class="cm">#    BOOLEAN DEFAULT 1 → BOOLEAN DEFAULT TRUE</span>
+<span class="cm">#    strftime → to_char</span>
+<span class="cm">#    ROUND(x, 2) → ROUND(x::numeric, 2)</span>
+
+<span class="cm"># 3. Export data</span>
+sqlite3 sales.db .dump &gt; data.sql
+
+<span class="cm"># 4. Import vao PostgreSQL (trong container)</span>
+docker exec -i mypg psql -U postgres &lt; schema.sql
+docker exec -i mypg psql -U postgres &lt; data.sql
+
+<span class="cm"># 5. Verify row count (BLOCKING STEP)</span>
+docker exec -it mypg psql -U postgres -c <span class="str">"SELECT COUNT(*) FROM users;"</span>
+sqlite3 sales.db <span class="str">"SELECT COUNT(*) FROM users;"</span>
+<span class="cm"># → 2 phai bang nhau. Neu khong, DUNG lai, khong switch traffic.</span></code></pre>
+
+<div class="warn">
+<div class="label">⚠ Blocking step — verify row count</div>
+<p>Bước 5 là <strong>blocking step</strong>: nếu <code>COUNT(*)</code> lệch 2 phía, <em>không đổi connection string</em>. SQLite cũ vẫn là nguồn truth. Lỗi kinh điển: schema port xong, data thiếu rows (dump lỗi, hay filter nhầm) → production đọc nhầm dữ liệu thiếu mà không báo lỗi.</p>
+</div>
+
+<h3>8.2 · Cost arithmetic — chi phí cloud vs self-hosted vs SQLite</h3>
+<table class="data">
+<thead><tr><th>Thành phần giá</th><th>Đơn giá (tham số)</th><th>Quy mô</th><th>Chi phí 12 tháng</th></tr></thead>
+<tbody>
+<tr><td>Storage</td><td class="mono">$0,00002 / GB-tháng</td><td class="mono">100 GB × 12 tháng</td><td class="mono">$0,024</td></tr>
+<tr><td>Requests</td><td class="mono">$0,01 / 10^6 request</td><td class="mono">10^6 request</td><td class="mono">$0,01</td></tr>
+<tr><td>Compute (1 vCPU always-on)</td><td class="mono">$0,008 / vCPU-giờ</td><td class="mono">24×30×12 giờ</td><td class="mono">$69,12</td></tr>
+<tr><td><strong>Tổng cloud (mô phỏng)</strong></td><td class="mono">—</td><td class="mono">storage + requests + compute</td><td class="mono"><strong>$69,15</strong></td></tr>
+<tr><td>Self-hosted Docker (server $50/tháng)</td><td class="mono">tham số in bài</td><td class="mono">12 tháng</td><td class="mono">$600,00</td></tr>
+<tr><td>SQLite (embedded, 0 server)</td><td class="mono">$0</td><td class="mono">12 tháng</td><td class="mono"><span class="good">$0,00</span></td></tr>
+</tbody>
+</table>
+
+<div class="math-box">
+<div class="m-label">Cost Formula</div>
+$$\text{storage} = 0{,}00002 \times 100 \times 12 = \$0{,}024$$
+$$\text{requests} = 0{,}01 \times 1 = \$0{,}01$$
+$$\text{compute} = 0{,}008 \times 24 \times 30 \times 12 = \$69{,}12$$
+$$\text{total} = \$0{,}024 + \$0{,}01 + \$69{,}12 = \$69{,}15$$
+</div>
+
+<p><strong>Nhận xét quan trọng:</strong> chi phí storage+requests thuần (không compute) = $0,034/năm — gần như bằng 0. <strong>Compute mới là thành phần lớn ($69,12 / $69,15 = 99,96%)</strong>. Đây là lý do "SQLite miễn phí" đúng về tiền, nhưng sai về chi phí cơ hội khi cần replica/auth.</p>
+
+<h3>8.3 · Effort estimate — 2 phương án</h3>
+<table class="data">
+<tr><th>Phương án</th><th>Effort</th><th>Risk</th><th>Phù hợp khi</th></tr>
+<tr><td><strong>A · Ở lại SQLite</strong></td><td><span class="good">0 giờ setup DB</span></td><td>Khi xuất hiện multi-writer → migration gấp giữa production</td><td>Decision matrix ≤ 4</td></tr>
+<tr><td><strong>B · Chuyển PostgreSQL/Docker</strong></td><td><span class="bad">2–4 giờ</span>: docker-compose (15 phút), port dialect (1 giờ, Experiment 4 cho thấy chỉ ~1 dòng/câu query cần sửa), dump + verify (30 phút), đổi connection string (15 phút)</td><td>Overhead 400 MB image + credentials + backup</td><td>Decision matrix ≥ 8</td></tr>
+</table>
+
+<h3>8.4 · Common failure modes</h3>
+<table class="data">
+<tr><th>Lỗi</th><th>Triệu chứng</th><th>Cách sửa</th></tr>
+<tr><td><code>SQLITE_BUSY</code> khi nhiều tiến trình ghi</td><td>Tiến trình crash, metric thiếu</td><td>Chuyển PostgreSQL, hoặc dùng retry với backoff (workaround)</td></tr>
+<tr><td>Data mất sau <code>docker rm</code></td><td>Quên flag <code>-v pgdata:/var/lib/postgresql/data</code></td><td>Luôn dùng volume; chạy <code>docker volume inspect pgdata</code> để xác nhận</td></tr>
+<tr><td>Migration xong mà <code>COUNT(*)</code> lệch 2 phía</td><td>Dump bị filter nhầm, hoặc schema port sai kiểu</td><td>Chạy lại <code>.dump</code> không WHERE, kiểm tra 7 occurrences schema</td></tr>
+<tr><td><code>strftime</code> báo lỗi trên PostgreSQL</td><td>Hàm đặc thù SQLite, không tồn tại trên PG</td><td>Port sang <code>to_char(sale_date, 'YYYY-MM')</code></td></tr>
+<tr><td><code>AUTOINCREMENT</code> báo syntax error trên PG</td><td>Syntax SQLite, PG dùng <code>SERIAL</code> / <code>BIGSERIAL</code></td><td>Port sang <code>BIGSERIAL PRIMARY KEY</code></td></tr>
+</table>
+
+<h3>8.5 · Trade-offs at scale</h3>
+<ul>
+<li><strong>Latency vs. concurrency:</strong> SQLite thắng latency (0 ms), nhưng thua concurrency (1 writer). Với workload training (vài query/epoch), 2 giây chênh lệch không đáng kể. Với high-frequency trading (&gt;10.000 query/giây), cần PostgreSQL + Redis cache.</li>
+<li><strong>Volume arithmetic:</strong> image Alpine 399,7 MB + data 7,5 MB/replica. Với 1 replica, tổng = 407,2 MB. SQLite file = 6,76 MB. Ratio = 60,2×. Đây là lý do "cho chắc dựng PG ngay từ đầu" là lãng phí — data 7 MB phải kèm theo image 400 MB.</li>
+<li><strong>Migration cost:</strong> 7 occurrences schema + 1 dòng SQL = 1–2 giờ. Nhưng nếu schema có 50 occurrences + 20 câu SQL phi tuyến = 10–15 giờ. Ước lượng effort trước khi quyết định.</li>
+</ul>
+
+<h3>8.6 · Self-check quiz — 4 câu hỏi</h3>
+<div class="quiz">
+<div><strong>Câu 1:</strong> Decision matrix cho điểm PG = 6. Bạn nên làm gì?<br>
+<em>Đáp án:</em> Đây là "ranh giới" — chọn theo chi phí cơ hội. Nếu migration sớm rẻ hơn data corruption (ví dụ: đang có multi-writer nhưng chưa crash), chuyển. Nếu chưa có tín hiệu đỏ, ở lại và monitor.</div>
+<div><strong>Câu 2:</strong> Latency simulator cho ratio 16.4×. Điều này có nghĩa là PostgreSQL "chậm hơn" SQLite 16.4 lần không?<br>
+<em>Đáp án:</em> Không. Ratio 16.4× là về <em>latency per query</em>, không phải <em>throughput</em>. Absolute: 1000 query chỉ chênh ~2 giây. Với workload training, chấp nhận được. Chỉ đáng lo khi &gt;10.000 query/giây.</div>
+<div><strong>Câu 3:</strong> Schema có 7 occurrences. Bạn ước lượng effort migration bao lâu?<br>
+<em>Đáp án:</em> 2–4 giờ (15 phút docker-compose, 1 giờ port dialect, 30 phút dump + verify, 15 phút đổi connection string). Schema càng nhiều bảng thì effort tăng tuyến tính theo số occurrences.</div>
+<div><strong>Câu 4:</strong> Tín hiệu đỏ #3 (cần replica) xuất hiện. Bạn có cần chạy decision matrix không?<br>
+<em>Đáp án:</em> Không cần. Tín hiệu đỏ #1–#4 là "blocking signals" — bất cứ khi nào xuất hiện, nâng priority migration bất kể điểm. Replica không thể workaround bằng retry.</div>
+</div>
+
+<h3>8.7 · Next lesson pointer</h3>
+<div class="tip">
+<div class="label">✓ Bạn đã sẵn sàng sang bài 20_6 (Data Quality &amp; Indexing) nếu:</div>
+<p>Bạn có thể (1) chạy decision matrix và giải thích 3 ngưỡng (≤4, =6, ≥8), (2) giải thích tại sao latency ratio 16.4× nhưng absolute chỉ ~2 giây/1000 query, (3) thực hiện 5 bước migration và verify row count. Nếu chưa — quay lại phần 05–06, rồi thử lại Experiment 1–4.</p>
+<p><strong>Bài 20_6 sẽ dạy:</strong> sau khi chọn engine, tối ưu EXPLAIN/index và dựng luật kiểm tra dữ liệu. Đây là bước tiếp theo để đảm bảo database không chỉ "chạy được" mà còn "chạy nhanh".</p>
+</div>
+</section>
+
+<!-- ═══ KNOWLEDGE MAP ═══ -->
+<section class="card">
+<h2><span class="step-no">∑</span> Knowledge Map & Tóm tắt</h2>
+<p class="purpose">Kết nối bài này với bài trước và bài sau — và checklist những gì bạn đã nắm.</p>
+
+<div class="kmap">chapter20_5/lesson_20_5_redesigned.html
+|
++-- Section 1: Problem
+|   +-- Story: pipeline training crash vi SQLITE_BUSY
+|   +-- Analogy: cuon so giay (SQLite) vs. nhan vien ke toan (PostgreSQL)
+|   +-- 3 ket qua hoc tap: decision matrix, 6 tieu chi, migration 5 buoc
+|
++-- Section 2: Code
+|   +-- Decision matrix: 6 toggle, moi toggle ON = +2 diem PG
+|   +-- Latency simulator: 1000 query, seed=42, gauss(0.13, 0.04)
+|   +-- Schema occurrences: 3 AUTOINC + 3 INT PK + 1 BOOL = 7
+|   +-- Migration dry-run: 4 rule porting, 1/3 cau SQL can sua
+|
++-- Section 3: Output
+|   +-- Diem PG = 6, SQLite = 6 -&gt; ranh gioi
+|   +-- Local mean 0.129 ms, p95 0.200 ms, total 129.29 ms
+|   +-- Network mean 2.120 ms, p95 2.950 ms, total 2119.99 ms
+|   +-- Ratio 16.4x slower
+|   +-- Schema: 7 occurrences, 1/3 cau SQL can sua
+|
++-- Section 4: Explain
+|   +-- Tai sao nhan 2? De tao 3 vung ro rang: &lt;=4, =6, &gt;=8
+|   +-- Tai sao network = local + gauss? Gitu correlation, chi khac roundtrip
+|   +-- Tai sao dem occurrences? Uoc luong effort migration
+|   +-- Tai sao chi 1/3 cau can sua? GROUP BY + window la standard SQL
+|
++-- Section 5: Math
+|   +-- Decision Score = 2 * sum(indicator)
+|   +-- Verdict rule: &lt;=4 o lai, =6 ranh gioi, &gt;=8 chuyen
+|   +-- Tong diem bao toan: Score_PG + Score_SQLite = 12
+|
++-- Section 6: Mechanism
+|   +-- Bang 6 tieu chi: SQLite thang latency, PG thang 5 tieu chi con lai
+|   +-- 4 lenh Docker: run, ps, logs, exec
+|   +-- 3 khai niem: image (read-only), container (writable), volume (song sot)
+|   +-- 4 tin hieu do: multi-writer, row-lock, replica, nhieu client
+|
++-- Section 7: Experiment
+|   +-- Exp 1: Bat 4 toggle -&gt; PG = 8 -&gt; chuyen
+|   +-- Exp 2: Tang penalty -&gt; ratio tang tu 16.4x
+|   +-- Exp 3: Them 2 bang -&gt; occurrences 7 -&gt; tang
+|   +-- Exp 4: Them query -&gt; changed van la 1 (bo sot pattern moi)
+|
++-- Section 8: Engineering
+    +-- 5 buoc migration: dump, port, export, import, verify COUNT
+    +-- Cost: storage $0.024 + requests $0.01 + compute $69.12 = $69.15/nam
+    +-- Compute chiem 99.96% — quyet dinh theo tieu chi, khong theo tien
+    +-- Effort: A (0h) vs B (2-4h)
+    +-- Failure modes: SQLITE_BUSY, quen -v, COUNT lech, strftime loi
+    +-- Quiz: 4 cau, next lesson: 20_6 (Data Quality &amp; Indexing)</div>
+
+<h3>✓ Checklist năng lực — bạn đã nắm được gì?</h3>
+<table class="data">
+<tr><th>Cấp</th><th>Khả năng</th><th>✓?</th></tr>
+<tr><td><strong>L1 — Recognition</strong></td><td>Nhận diện SQLite (embedded, 1 file) vs PostgreSQL (client/server), 6 tiêu chí, 4 lệnh Docker</td><td>□</td></tr>
+<tr><td><strong>L2 — Understanding</strong></td><td>Giải thích decision matrix (tại sao nhân 2, tại sao 12 là tối đa), latency ratio 16.4× nhưng absolute chỉ ~2 giây</td><td>□</td></tr>
+<tr><td><strong>L3 — Application</strong></td><td>Tự chạy script, debug output, thực hiện 4 experiments, port 4 rule dialect</td><td>□</td></tr>
+<tr><td><strong>L4 — Transfer</strong></td><td>Áp dụng decision matrix cho project thật, ước lượng effort migration, thiết kế rollback plan</td><td>□</td></tr>
+</table>
+
+<div class="question">🎯 <strong>Bạn đã sẵn sàng sang bài 20_6 (Data Quality &amp; Indexing) nếu:</strong> bạn có thể (1) chạy decision matrix và giải thích 3 ngưỡng, (2) giải thích tại sao latency ratio 16.4× nhưng absolute chỉ ~2 giây/1000 query, (3) thực hiện 5 bước migration và verify row count. Nếu chưa — quay lại phần 05–06, rồi thử lại Experiment 1–4.</div>
+</section>
+
+<footer class="footer">
+<p>Bài 20.5 · PostgreSQL trong Docker vs SQLite: Khi nào bạn phải chuyển · Chapter 20: Data Engineering</p>
+<p>Template: Code-First AI/ML Lesson (8-Step) · Dữ liệu & số liệu verified bằng script thật (seed 42) · KaTeX 0.16.9</p>
+</footer>
+
+</div><!-- /.page -->
+
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}],throwOnError:false});"></script>
+</body>
+</html>

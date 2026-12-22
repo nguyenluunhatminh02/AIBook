@@ -1,0 +1,717 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 13.3 — tf.data Performance Patterns</title>
+<meta name="description" content="Bài học 8 bước: Problem → Code → Output → Explain → Math → Mechanism → Experiment → Engineering. Tối ưu pipeline tf.data với parallel map, prefetch và cache.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='10' width='3' height='4' fill='%230e6f66'/><rect x='6.5' y='6' width='3' height='8' fill='%230e6f66'/><rect x='11' y='2' width='3' height='12' fill='%230e6f66'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}],throwOnError:false});"></script>
+<style>
+:root{color-scheme:light;--bg:#f3f5f7;--surface:#fff;--surface-2:#f7f9fb;--fg:#18222f;--muted:#5a6879;--line:#dde3ea;--c0:#0e6f66;--c1:#a45806;--c0-ink:#0b5a53;--c1-ink:#8a4a05;--danger:#a4262c;--danger-ink:#8a1f24;--success:#1f6a43;--shadow:0 1px 2px rgba(16,24,40,.06),0 10px 24px rgba(16,24,40,.06);--term-bg:#111a26;--term-fg:#e6edf5;--term-muted:#8a96a6;--radius:12px;--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0d1218;--surface:#151c25;--surface-2:#1b2430;--fg:#e8eef5;--muted:#9aa8b8;--line:#2a3645;--c0:#4fb8ad;--c1:#e6ab5c;--c0-ink:#7cd4ca;--c1-ink:#f0c080;--danger:#f08a86;--danger-ink:#ff9a96;--success:#79cc9c;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 24px rgba(0,0,0,.35)}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0d1218;--surface:#151c25;--surface-2:#1b2430;--fg:#e8eef5;--muted:#9aa8b8;--line:#2a3645;--c0:#4fb8ad;--c1:#e6ab5c;--c0-ink:#7cd4ca;--c1-ink:#f0c080;--danger:#f08a86;--danger-ink:#ff9a96;--success:#79cc9c;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 24px rgba(0,0,0,.35)}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:"Be Vietnam Pro","Segoe UI",system-ui,-apple-system,sans-serif;font-size:16px;line-height:1.72;-webkit-font-smoothing:antialiased}
+.page{max-width:900px;margin:0 auto;padding:28px 22px 80px}
+.hero{background:linear-gradient(135deg,var(--c0-ink),var(--c0) 55%,#2a8f84);color:#fff;border-radius:18px;padding:34px 34px 28px;box-shadow:var(--shadow);margin-bottom:22px}
+.hero .eyebrow{font-family:"Space Grotesk",sans-serif;text-transform:uppercase;letter-spacing:.12em;font-size:12px;opacity:.85;margin-bottom:8px}
+.hero h1{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:32px;line-height:1.22;margin:0 0 10px;letter-spacing:-.01em}
+.hero p.lead{margin:0;font-size:16.5px;opacity:.94;max-width:720px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.chip{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);border-radius:999px;padding:4px 12px;font-size:12.5px;font-weight:600}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:26px 30px;margin:18px 0}
+.card>h2{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:23px;margin:0 0 6px;line-height:1.3;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.card>h2 .step-no{font-size:12px;font-weight:700;letter-spacing:.08em;color:var(--c0);background:color-mix(in srgb,var(--c0) 12%,transparent);border-radius:999px;padding:3px 10px;white-space:nowrap;flex-shrink:0}
+.card>.purpose{color:var(--muted);font-size:13.5px;margin:0 0 16px;padding-bottom:14px;border-bottom:1px dashed var(--line)}
+h3{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:17.5px;margin:22px 0 8px}
+h4{font-family:"Space Grotesk",sans-serif;font-size:15px;margin:18px 0 6px}
+p{margin:10px 0}ul,ol{margin:8px 0;padding-left:22px}li{margin:5px 0}a{color:var(--c0)}strong{font-weight:650}
+code{font-family:var(--mono);font-size:13px;background:var(--surface-2);border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+pre.code{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:16px 18px;overflow-x:auto;font-family:var(--mono);font-size:12.8px;line-height:1.62;margin:12px 0}
+pre.code code{background:none;border:none;padding:0;font-size:inherit;color:inherit}
+.kw{color:#7cb8ff}.str{color:#9ece6a}.cm{color:#6b7484;font-style:italic}.num{color:#e0af68}.fn{color:#c0a0e8}
+.analogy{background:color-mix(in srgb,var(--c1) 10%,var(--surface));border-left:4px solid var(--c1);border-radius:0 10px 10px 0;padding:16px 20px;margin:16px 0}
+.analogy .label,.story .label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px}
+.analogy .label{color:var(--c1-ink)}
+.story{background:color-mix(in srgb,var(--c0) 8%,var(--surface));border-left:4px solid var(--c0);border-radius:0 10px 10px 0;padding:18px 22px;margin:16px 0}
+.story .label{color:var(--c0-ink)}
+.question{background:var(--surface-2);border:1.5px dashed var(--c0);border-radius:10px;padding:16px 20px;margin:16px 0;font-weight:550}
+.warn{background:color-mix(in srgb,var(--danger) 8%,var(--surface));border-left:4px solid var(--danger);border-radius:0 10px 10px 0;padding:14px 20px;margin:14px 0}
+.warn .label,.tip .label{font-weight:700;font-size:12.5px;text-transform:uppercase;letter-spacing:.06em}
+.warn .label{color:var(--danger-ink)}
+.tip{background:color-mix(in srgb,var(--success) 9%,var(--surface));border-left:4px solid var(--success);border-radius:0 10px 10px 0;padding:14px 20px;margin:14px 0}
+.tip .label{color:var(--success)}
+.outcomes{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0 4px}
+.outcome{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:14px 16px;font-size:14px}
+.outcome .n{display:inline-block;font-family:"Space Grotesk",sans-serif;font-weight:700;font-size:12px;color:var(--c0);background:color-mix(in srgb,var(--c0) 12%,transparent);border-radius:999px;padding:2px 9px;margin-bottom:6px}
+.run-banner{display:flex;align-items:center;gap:10px;background:color-mix(in srgb,var(--success) 12%,var(--surface));border:1.5px solid color-mix(in srgb,var(--success) 35%,var(--line));border-radius:10px;padding:10px 16px;font-size:13.5px;font-weight:600;color:var(--success);margin-bottom:12px}
+.run-banner .dot{width:9px;height:9px;border-radius:50%;background:var(--success);flex-shrink:0}
+details.setup{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;margin:12px 0;overflow:hidden}
+details.setup summary{cursor:pointer;padding:11px 16px;font-weight:600;font-size:13.5px;color:var(--muted);user-select:none;list-style:none;display:flex;align-items:center;gap:8px}
+details.setup summary::-webkit-details-marker{display:none}
+details.setup summary::before{content:"▸";font-size:12px}
+details.setup[open] summary::before{content:"▾"}
+details.setup .body{padding:0 16px 14px}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13.5px}
+th,td{border:1px solid var(--line);padding:8px 12px;text-align:left}
+th{background:var(--surface-2);font-weight:650}
+td.mono{font-family:var(--mono);font-size:12.5px}
+tr:nth-child(even) td{background:color-mix(in srgb,var(--surface-2) 55%,var(--surface))}
+.math-box{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:18px 22px;margin:14px 0;overflow-x:auto}
+.math-box .m-label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--c0);margin-bottom:8px}
+.sym-table td:first-child{font-family:var(--mono);font-weight:600;white-space:nowrap}
+.exp{background:var(--surface-2);border:1.5px solid var(--line);border-radius:10px;padding:16px 20px;margin:14px 0}
+.exp .exp-title{font-weight:700;font-family:"Space Grotesk",sans-serif;color:var(--c0);margin-bottom:6px}
+.exp .exp-goal{color:var(--muted);font-size:13.5px;margin-bottom:8px}
+.exp details{margin-top:10px}
+.exp details summary{cursor:pointer;font-size:13px;color:var(--c0);font-weight:600}
+.kmap{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0}
+.kmap .knode{background:var(--surface-2);border:1.5px solid var(--c0);border-radius:999px;padding:6px 14px;font-size:13.5px;font-weight:600}
+.kmap .karrow{color:var(--muted);font-size:15px}
+.navbar{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);margin:-28px -22px 20px;padding:10px 22px}
+.navbar .inner{max-width:900px;margin:0 auto;display:flex;flex-wrap:wrap;gap:6px;font-size:12.5px}
+.navbar a{color:var(--muted);text-decoration:none;padding:4px 10px;border-radius:999px;font-weight:600}
+.navbar a:hover{background:var(--surface-2);color:var(--fg)}
+.theme-btn{margin-left:auto;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:12.5px;cursor:pointer;color:var(--muted);font-family:inherit}
+.theme-btn:hover{color:var(--fg)}
+.footer{text-align:center;color:var(--muted);font-size:13px;margin-top:36px;padding-top:18px;border-top:1px solid var(--line)}
+@media(max-width:640px){.hero h1{font-size:24px}.card{padding:18px}.outcomes{grid-template-columns:1fr}.navbar .inner{font-size:11.5px}}
+</style>
+</head>
+<body>
+<div class="page">
+
+<header class="hero">
+  <div class="eyebrow">Chapter 13 · Loading &amp; Preprocessing · Lesson 13.3</div>
+  <h1>tf.data Performance Patterns</h1>
+  <p class="lead">Tối ưu pipeline dữ liệu TensorFlow: so sánh ba cấu hình (sequential map, parallel map, prefetch) và thí nghiệm cache() để GPU không bao giờ phải "đói" trong lúc train.</p>
+  <div class="chips">
+    <span class="chip">Beginner</span>
+    <span class="chip">Python · TensorFlow</span>
+    <span class="chip">~20 phút</span>
+    <span class="chip">Code trước → Math sau</span>
+  </div>
+</header>
+
+<nav class="navbar">
+  <div class="inner">
+    <a href="#s1">01 Problem</a>
+    <a href="#s2">02 Code</a>
+    <a href="#s3">03 Output</a>
+    <a href="#s4">04 Explain</a>
+    <a href="#s5">05 Math</a>
+    <a href="#s6">06 Mechanism</a>
+    <a href="#s7">07 Experiment</a>
+    <a href="#s8">08 Engineering</a>
+    <button class="theme-btn" id="themeBtn" type="button" aria-label="Đổi giao sáng/tối">◐ Theme</button>
+  </div>
+</nav>
+
+<!-- ═══ 01 · PROBLEM FIRST ═══ -->
+<section class="card" id="s1">
+  <h2><span class="step-no">01 · Problem</span> GPU đang "đói" — và lỗi không phải ở model</h2>
+  <p class="purpose">Mục tiêu: mở ra bằng một kịch bản đời thường, một analogy xuyên suốt bài, ba dòng kết quả học tập, và một câu hỏi định hướng — không công thức, không code, không jargon.</p>
+
+  <div class="story">
+    <div class="label">⚑ Kịch bản thực tế</div>
+    <p>Bạn vừa mua một GPU mạnh để train model phân loại ảnh. Nhưng khi bấm "Run", thanh tiến trình bò chậm rì. Mở profiler ra xem, bạn sốc: <strong>GPU chỉ hoạt động 30% thời gian</strong>, 70% còn lại nó ngồi không — vì đang chờ CPU đọc ảnh từ ổ cứng, resize, chuẩn bị batch.</p>
+    <p>Bạn trả tiền cho một con GPU 30 triệu, mà nó dành phần lớn thời gian để… nghỉ ngơi. Vấn đề không phải model, không phải thuật toán — vấn đề là <strong>pipeline dữ liệu</strong> đang nghẽn.</p>
+  </div>
+
+  <div class="analogy">
+    <div class="label">💡 Analogy — Nhà hàng bận rộn</div>
+    <p>Hãy tưởng tượng nhà hàng của bạn có một <strong>đầu bếp giỏi (GPU)</strong> và một <strong>phụ bếp (CPU)</strong> lo chuẩn bị nguyên liệu.</p>
+    <p><strong>Tình huống 1 — Sequential map:</strong> Phụ bếp cắt từng cọng hành một, đưa cho đầu bếp. Đầu bếp xào nhanh, rồi… <em>đứng chờ</em> phụ bếp cắt cọng tiếp. GPU đói.</p>
+    <p><strong>Tình huống 2 — Parallel map:</strong> Bạn thuê thêm 4 phụ bếp, mỗi người cắt một phần. Đầu bếp có nguyên liệu liên tục, làm việc gần 100% công suất.</p>
+    <p><strong>Tình huống 3 — Prefetch:</strong> Trong khi đầu bếp đang xào món hiện tại, phụ bếp đã <em>bắt đầu chuẩn bị</em> nguyên liệu cho món tiếp theo. Hai việc chồng lên nhau (overlap).</p>
+    <p><strong>Tình huống 4 — Cache:</strong> Nước dùng đã ninh xong, bạn <em>cất vào tủ lạnh</em>. Lần sau chỉ việc lấy ra dùng, không ninh lại. Đổi chỗ tủ (RAM) lấy thời gian.</p>
+    <p>Bài này sẽ chạy <strong>benchmark thực tế</strong> trên chính máy bạn để thấy rõ ba tình huống đầu, rồi thí nghiệm tình huống tủ lạnh (cache).</p>
+  </div>
+
+  <h3>Bạn sẽ có thể…</h3>
+  <div class="outcomes">
+    <div class="outcome"><span class="n">Kết quả 1</span><br>Chạy benchmark so sánh <strong>3 cấu hình pipeline</strong> tf.data, đọc kết quả checksum và elapsed time.</div>
+    <div class="outcome"><span class="n">Kết quả 2</span><br>Giải thích vì sao <code>num_parallel_calls=tf.data.AUTOTUNE</code> giúp tăng tốc, và <code>prefetch</code> chồng lấp hai việc gì với nhau.</div>
+    <div class="outcome"><span class="n">Kết quả 3</span><br>Biết vị trí đặt <code>.cache()</code> trong pipeline, điều kiện an toàn (hàm deterministic), và trade-off RAM ↔ thời gian.</div>
+  </div>
+
+  <div class="question">🎯 <strong>Câu hỏi định hướng:</strong> Làm thế nào ba kỹ thuật — song song hoá, chồng lấp, và lưu đệm — có thể biến một pipeline "GPU đói" thành một pipeline "GPU no" mà <em>không thay đổi model, không thay đổi dữ liệu</em>?</div>
+
+  <h3>Tại sao không chỉ "mua GPU mạnh hơn"?</h3>
+  <table>
+    <tr><th>Cách tiếp cận</th><th>Vấn đề</th><th>tf.data optimization giải quyết thế nào?</th></tr>
+    <tr><td>Mua GPU đắt hơn</td><td>GPU vẫn ngồi không nếu pipeline nghẽn; tốn tiền vô ích</td><td>Tận dụng GPU hiện có lên gần 100% — miễn phí</td></tr>
+    <tr><td>Giảm batch size</td><td>GPU vẫn phải chờ; throughput giảm</td><td>Giữ batch size lớn, prefetch để GPU luôn có việc</td></tr>
+    <tr><td>Load toàn bộ data vào RAM</td><td>Dataset lớn (hàng GB ảnh) không vừa RAM</td><td>Streaming + cache chọn lọc — chỉ cache phần đắt</td></tr>
+    <tr><td>Đoán bottleneck rồi tối ưu</td><td>Đoán sai → tối ưu nhầm chỗ</td><td>"Profile before tuning" — đo trước, tối ưu sau</td></tr>
+  </table>
+
+  <p><strong>Prerequisites tối thiểu:</strong> Python cơ bản (function, loop), biết TensorFlow là gì (Lesson 13.1–13.2). <em>Không cần</em> biết sâu về multi-threading — phần 06 sẽ giải thích vừa đủ.</p>
+
+  <h3>Bản đồ bài học — bạn đang ở đâu?</h3>
+  <div class="kmap">
+    <span class="knode">13.1 tf.data API</span>
+    <span class="karrow">→</span>
+    <span class="knode">13.2 CSV &amp; Input Pipeline</span>
+    <span class="karrow">→</span>
+    <span class="knode" style="border-color:var(--c1);background:color-mix(in srgb,var(--c1) 14%,transparent);"><strong>13.3 Performance Patterns (bài này)</strong></span>
+    <span class="karrow">→</span>
+    <span class="knode">13.4 TFRecord</span>
+  </div>
+</section>
+
+<!-- ═══ 02 · RUNNABLE CODE ═══ -->
+<section class="card" id="s2">
+  <h2><span class="step-no">02 · Code</span> Script hoàn chỉnh — chạy được ngay</h2>
+  <p class="purpose">Mục tiêu: một script self-contained, không path hack, không import nội bộ chapter. Chỉ cần pip tensorflow. Chạy được trên CPU — GPU không bắt buộc.</p>
+  <div class="run-banner"><span class="dot"></span> Run this first — sao chép toàn bộ khối code bên dưới và chạy</div>
+  <p style="font-size:13.5px;color:var(--muted);margin-top:0;"><strong>Môi trường:</strong> Python 3 · <code>pip install tensorflow</code></p>
+  <details class="setup">
+    <summary>Setup (chạy một lần) — bỏ qua nếu bạn đã có môi trường</summary>
+    <div class="body">
+<pre class="code"><code class="language-bash"># Tạo venv và cài dependencies (chỉ cần 1 lần)
+python3 -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install tensorflow</code></pre>
+    </div>
+  </details>
+
+  <pre class="code"><code class="language-python"># -*- coding: utf-8 -*-
+# Lesson 13.3 — tf.data Performance Patterns (self-contained)
+# So sánh 3 cấu hình pipeline + thí nghiệm cache(). Chạy được trên CPU.
+
+from __future__ import annotations
+
+import argparse
+import time
+import tensorflow as tf
+
+
+def cpu_transform(x: tf.Tensor) -&gt; tf.Tensor:
+    # Phép biến đổi cố ý "đắt CPU" để thấy rõ khác biệt giữa các pipeline.
+    x = tf.cast(x, tf.float32)
+    return tf.reduce_sum(tf.sin(x + tf.range(128, dtype=tf.float32)))
+
+
+def consume(dataset: tf.data.Dataset) -&gt; float:
+    start = time.perf_counter()
+    total = 0.0
+    for batch in dataset:
+        total += float(tf.reduce_sum(batch).numpy())
+    elapsed = time.perf_counter() - start
+    print(f"  checksum={total:.3f}; elapsed={elapsed:.3f}s")
+    return elapsed
+
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--items", type=int, default=100_000)
+args = parser.parse_args([])   # notebook: argv rỗng
+
+base = tf.data.Dataset.range(args.items)
+
+configs = {
+    "sequential map + batch": base.map(cpu_transform).batch(256),
+    "parallel map + batch": base.map(
+        cpu_transform, num_parallel_calls=tf.data.AUTOTUNE
+    ).batch(256),
+    "parallel map + batch + prefetch": base.map(
+        cpu_transform, num_parallel_calls=tf.data.AUTOTUNE
+    ).batch(256).prefetch(tf.data.AUTOTUNE),
+}
+
+for name, ds in configs.items():
+    print(name)
+    consume(ds)
+
+print("\nExperiment: add cache() after expensive deterministic preprocessing")
+cached = base.map(cpu_transform, num_parallel_calls=tf.data.AUTOTUNE).cache().batch(256)
+
+print("first pass:")
+consume(cached)
+
+print("second pass:")
+consume(cached)
+
+print("\nInterpretation: caching trades storage for less repeated input work;\n"
+      "prefetch overlaps input preparation with model computation. Profile before tuning.")</code></pre>
+</section>
+
+<!-- ═══ 03 · EXPECTED OUTPUT ═══ -->
+<section class="card" id="s3">
+  <h2><span class="step-no">03 · Output</span> Kết quả mong đợi</h2>
+  <p class="purpose">Mục tiêu: biết chính xác script phải in ra gì, và cách xử lý khi output lệch.</p>
+
+  <h3>Output định dạng (số cụ thể phụ thuộc CPU của bạn)</h3>
+  <pre class="code"><code class="language-text">sequential map + batch
+  checksum=&lt;float&gt;; elapsed=&lt;float&gt;s
+parallel map + batch
+  checksum=&lt;float&gt;; elapsed=&lt;float&gt;s
+parallel map + batch + prefetch
+  checksum=&lt;float&gt;; elapsed=&lt;float&gt;s
+
+Experiment: add cache() after expensive deterministic preprocessing
+first pass:
+  checksum=&lt;float&gt;; elapsed=&lt;float&gt;s
+second pass:
+  checksum=&lt;float&gt;; elapsed=&lt;float&gt;s
+
+Interpretation: caching trades storage for less repeated input work;
+prefetch overlaps input preparation with model computation. Profile before tuning.</code></pre>
+
+  <div class="tip">
+    <div class="label">✓ Ba điều phải đúng</div>
+    <ol>
+      <li><strong>5 checksum giống hệt nhau</strong> — vì cùng dữ liệu (0..99999), cùng hàm <code>cpu_transform</code>. Nếu lệch → bạn gõ sai Bước 2.</li>
+      <li><strong>Thứ tự thời gian:</strong> sequential &gt; parallel ≥ parallel+prefetch (cấu hình 1 chậm nhất).</li>
+      <li><strong>Second pass &lt; First pass</strong> rõ rệt — cache đã hoạt động.</li>
+    </ol>
+  </div>
+
+  <div class="warn">
+    <div class="label">⚠ Nếu output của bạn khác</div>
+    <ul>
+      <li><strong>Checksum lệch giữa 3 cấu hình:</strong> kiểm tra lại <code>cpu_transform</code> — đảm bảo không có yếu tố ngẫu nhiên (<code>tf.random</code>) trong hàm.</li>
+      <li><strong>Second pass không nhanh hơn first pass:</strong> kiểm tra vị trí <code>.cache()</code> — phải đặt <em>sau</em> <code>map</code>, <em>trước</em> <code>batch</code>.</li>
+      <li><strong>Lỗi <code>unrecognized arguments</code>:</strong> bạn đang chạy trong Jupyter nhưng dùng <code>parse_args()</code> thay vì <code>parse_args([])</code>.</li>
+      <li><strong>Chạy quá 60 giây:</strong> giảm <code>--items</code> xuống 20000 để test nhanh.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ═══ 04 · STEP-BY-STEP EXPLANATION ═══ -->
+<section class="card" id="s4">
+  <h2><span class="step-no">04 · Explain</span> Giải thích từng khối code</h2>
+  <p class="purpose">Mục tiêu: đi từng dòng, giải thích biến/shape/lý do, giới thiệu thuật ngữ just-in-time theo thứ tự xuất hiện trong code.</p>
+
+  <h3>Khối 1 — Import và hàm <code>cpu_transform</code></h3>
+  <pre class="code"><code class="language-python">from __future__ import annotations
+import argparse
+import time
+import tensorflow as tf
+
+def cpu_transform(x: tf.Tensor) -&gt; tf.Tensor:
+    x = tf.cast(x, tf.float32)
+    return tf.reduce_sum(tf.sin(x + tf.range(128, dtype=tf.float32)))</code></pre>
+
+  <h4>Mini-glossary (thuật ngữ vừa xuất hiện)</h4>
+  <ul>
+    <li><strong><code>from __future__ import annotations</code></strong>: bật PEP 563 — hoãn đánh giá type hint (<code>-&gt; tf.Tensor</code>) thành chuỗi, không thực thi lúc khai báo. Phải là dòng đầu file .py.</li>
+    <li><strong><code>argparse</code></strong>: thư viện chuẩn đọc tham số dòng lệnh (ví dụ <code>--items 200000</code>).</li>
+    <li><strong><code>time.perf_counter()</code></strong>: đồng hồ độ phân giải cao, thích hợp đo khoảng thời gian ngắn (khác <code>time.time()</code> chỉ dùng cho timestamp).</li>
+    <li><strong><code>tf.cast(x, tf.float32)</code></strong>: ép kiểu. Phần tử từ <code>Dataset.range</code> là <code>int64</code>, nhưng <code>tf.sin</code> chỉ nhận số thực → phải cast.</li>
+    <li><strong><code>tf.range(128)</code></strong>: tạo vector <code>[0, 1, 2, ..., 127]</code> — 128 phần tử.</li>
+    <li><strong>Broadcast</strong>: khi cộng scalar <code>x</code> với vector 128 phần tử, TensorFlow tự "nhân bản" <code>x</code> thành vector 128 phần tử rồi cộng từng cặp.</li>
+    <li><strong><code>tf.reduce_sum</code></strong>: cộng dồn toàn bộ 128 giá trị thành một scalar. Mỗi lời gọi tốn ~128 phép sin → đủ nặng để thấy khác biệt giữa các pipeline.</li>
+  </ul>
+
+  <div class="tip">
+    <div class="label">💡 Tại sao phép biến đổi phải "đắt"?</div>
+    <p>Nếu <code>cpu_transform</code> chỉ là <code>x * 2</code> (1 phép nhân), overhead tạo luồng song song sẽ <em>lớn hơn</em> lợi ích song song. Ta cần phép tính đủ nặng (~128 sin) để khi chia cho nhiều luồng, thời gian giảm rõ rệt.</p>
+  </div>
+
+  <h3>Khối 2 — Hàm <code>consume</code>: duyệt dataset và đo</h3>
+  <pre class="code"><code class="language-python">def consume(dataset: tf.data.Dataset) -&gt; float:
+    start = time.perf_counter()
+    total = 0.0
+    for batch in dataset:
+        total += float(tf.reduce_sum(batch).numpy())
+    elapsed = time.perf_counter() - start
+    print(f"  checksum={total:.3f}; elapsed={elapsed:.3f}s")
+    return elapsed</code></pre>
+
+  <h4>Mini-glossary</h4>
+  <ul>
+    <li><strong>Checksum</strong>: tổng toàn bộ giá trị trong dataset. Ba cấu hình khác nhau phải cho <em>cùng checksum</em> — đây là cách kiểm tra tính đúng đắn (correctness).</li>
+    <li><strong><code>for batch in dataset</code></strong>: lặp từng batch. Vì đã <code>.batch(256)</code>, mỗi <code>batch</code> là tensor shape <code>(256,)</code> (batch cuối có thể nhỏ hơn).</li>
+    <li><strong><code>.numpy()</code></strong>: chuyển EagerTensor về NumPy scalar — chỉ chạy được trong eager mode (mặc định notebook).</li>
+    <li><strong><code>:.3f</code></strong>: f-string làm tròn 3 chữ số thập phân.</li>
+  </ul>
+
+  <h3>Khối 3 — Dataset gốc và 3 cấu hình</h3>
+  <pre class="code"><code class="language-python">parser = argparse.ArgumentParser()
+parser.add_argument("--items", type=int, default=100_000)
+args = parser.parse_args([])   # notebook: argv rỗng
+
+base = tf.data.Dataset.range(args.items)
+
+configs = {
+    "sequential map + batch": base.map(cpu_transform).batch(256),
+    "parallel map + batch": base.map(
+        cpu_transform, num_parallel_calls=tf.data.AUTOTUNE
+    ).batch(256),
+    "parallel map + batch + prefetch": base.map(
+        cpu_transform, num_parallel_calls=tf.data.AUTOTUNE
+    ).batch(256).prefetch(tf.data.AUTOTUNE),
+}</code></pre>
+
+  <h4>Mini-glossary</h4>
+  <ul>
+    <li><strong><code>100_000</code></strong>: số literal Python — gạch dưới chỉ để dễ đọc, giá trị vẫn là 100000.</li>
+    <li><strong><code>parse_args([])</code></strong>: truyền list rỗng = "không có tham số dòng lệnh". Trong Jupyter, <code>sys.argv</code> chứa tham số kernel (kiểu <code>-f .../kernel-xxx.json</code>) nên <code>parse_args()</code> sẽ báo lỗi.</li>
+    <li><strong><code>Dataset.range(N)</code></strong>: dataset lazy gồm <code>0, 1, 2, ..., N-1</code>. Lazy = chưa sinh số nào, chỉ dựng pipeline — dữ liệu chỉ tính khi lặp.</li>
+    <li><strong><code>num_parallel_calls=tf.data.AUTOTUNE</code></strong>: cho phép xử lý nhiều phần tử song song; <code>AUTOTUNE</code> báo TensorFlow tự chọn số luồng tối ưu theo CPU.</li>
+    <li><strong><code>.prefetch(tf.data.AUTOTUNE)</code></strong>: chuẩn bị trước batch tiếp theo trong khi batch hiện tại đang xử lý (overlap).</li>
+  </ul>
+
+  <h3>Khối 4 — Vòng lặp benchmark và thí nghiệm cache</h3>
+  <pre class="code"><code class="language-python">for name, ds in configs.items():
+    print(name)
+    consume(ds)
+
+print("\nExperiment: add cache() after expensive deterministic preprocessing")
+cached = base.map(cpu_transform, num_parallel_calls=tf.data.AUTOTUNE).cache().batch(256)
+
+print("first pass:")
+consume(cached)
+
+print("second pass:")
+consume(cached)</code></pre>
+
+  <h4>Mini-glossary</h4>
+  <ul>
+    <li><strong><code>.cache()</code></strong>: lưu kết quả của <code>map</code> vào RAM sau lần đọc đầu; các lần đọc sau lấy từ cache, bỏ qua toàn bộ phép biến đổi.</li>
+    <li><strong>Vị trí đặt cache:</strong> <em>sau</em> <code>map</code> (cache kết quả đã transform — đắt) và <em>trước</em> <code>batch</code> (cache theo từng phần tử, đổi <code>batch_size</code> cũng không phải tính lại).</li>
+    <li><strong>Deterministic</strong>: hàm xác định — cùng input luôn ra cùng output. <code>cpu_transform</code> chỉ có <code>sin</code> và <code>reduce_sum</code> (không ngẫu nhiên) → cache an toàn.</li>
+    <li><strong>First pass</strong>: lần đầu, TensorFlow chạy <code>cpu_transform</code> cho 100000 phần tử VÀ ghi vào cache — đắt nhất.</li>
+    <li><strong>Second pass</strong>: dữ liệu đã trong cache, đọc từ RAM — nhanh hơn rõ rệt.</li>
+  </ul>
+
+  <div class="tip">
+    <div class="label">💡 Trade-off của cache</div>
+    <p>Cache đổi <strong>bộ nhớ RAM</strong> lấy <strong>thời gian</strong>. Với 100000 float32 (~0.4 MB) thì không đáng kể. Nhưng dataset ảnh hàng triệu mẫu có thể tốn hàng GB RAM → có thể gây lỗi bộ nhớ (xem phần 08).</p>
+  </div>
+</section>
+
+<!-- ═══ 05 · MATHEMATICAL FOUNDATIONS ═══ -->
+<section class="card" id="s5">
+  <h2><span class="step-no">05 · Math</span> Công thức — từ intuition đến ký hiệu</h2>
+  <p class="purpose">Mục tiêu: mỗi công thức bắt đầu bằng intuition đời thường (dùng lại analogy nhà hàng), rồi mới đến ký hiệu toán, với mỗi ký hiệu được đặt tên và map về dòng code.</p>
+
+  <h3>Công thức 1 — Checksum: đại lượng bất biến</h3>
+
+  <div class="analogy">
+    <div class="label">💡 Intuition (L1)</div>
+    <p>Quay lại nhà hàng: dù bạn có 1 phụ bếp hay 4 phụ bếp, tổng số đĩa thức ăn phục vụ trong đêm phải <em>như nhau</em>. Checksum chính là "tổng đĩa" — nó kiểm tra tính đúng đắn, không phụ thuộc số luồng hay thứ tự xử lý.</p>
+    <p>Với dataset <code>range(100000)</code> và hàm <code>cpu_transform</code> (tính sin 128 lần rồi cộng dồn), checksum là tổng của 100000 × 128 = 12,800,000 phép sin.</p>
+  </div>
+
+  <div class="math-box">
+    <div class="m-label">Công thức (L2) — ESSENTIAL</div>
+    <div>$$\text{checksum} = \sum_{x=0}^{N-1}\;\sum_{i=0}^{127}\sin\!\left(x + i\right)$$</div>
+    <table class="sym-table" style="margin-top:12px;font-size:13.5px">
+      <tr><td>$N$</td><td>Số phần tử dataset (<code>args.items</code> = 100000) — dòng <code>Dataset.range(args.items)</code></td></tr>
+      <tr><td>$x$</td><td>Phần tử thứ $x$ của dataset (0, 1, 2, ..., 99999) — đối số của <code>cpu_transform(x)</code></td></tr>
+      <tr><td>$i$</td><td>Chỉ số trong vector 128 phần tử — từ <code>tf.range(128)</code></td></tr>
+      <tr><td>$\sin(x+i)$</td><td>Phép sin tại vị trí $x+i$ — từ <code>tf.sin(x + tf.range(128))</code></td></tr>
+      <tr><td>$\sum$ ngoài</td><td>Cộng dồn 128 giá trị — từ <code>tf.reduce_sum(...)</code></td></tr>
+      <tr><td>$\sum$ ngoài cùng</td><td>Cộng dồn toàn bộ dataset — từ vòng <code>for batch in dataset</code> trong <code>consume</code></td></tr>
+    </table>
+  </div>
+
+  <p>Vì <code>tf.sin</code> là hàm số học thuần (không ngẫu nhiên), checksum chỉ phụ thuộc tập giá trị đầu vào, không phụ thuộc thứ tự hay số luồng → cả 3 cấu hình và 2 lần cache đều phải cho cùng một giá trị.</p>
+
+  <h3>Công thức 2 — Hệ số tăng tốc (speedup) của song song hoá</h3>
+
+  <div class="analogy">
+    <div class="label">💡 Intuition (L1)</div>
+    <p>Nhà hàng có 1 phụ bếp mất 10 phút cắt hành. Thuê 4 phụ bếp, mỗi người cắt 1/4 → còn 2.5 phút. Speedup = 10 / 2.5 = 4×. Nhưng thực tế có thể chỉ 3× vì phải phân công, giao tiếp (overhead).</p>
+  </div>
+
+  <div class="math-box">
+    <div class="m-label">Công thức (L2) — ESSENTIAL</div>
+    <div>$$S_{\parallel} = \frac{T_{\text{seq}}}{T_{\text{parallel}}}$$</div>
+    <table class="sym-table" style="margin-top:12px;font-size:13.5px">
+      <tr><td>$S_{\parallel}$</td><td>Hệ số tăng tốc (speedup) — giá trị càng lớn càng tốt</td></tr>
+      <tr><td>$T_{\text{seq}}$</td><td>Thời gian cấu hình 1 (sequential) — dòng <code>consume(configs["sequential map + batch"])</code></td></tr>
+      <tr><td>$T_{\text{parallel}}$</td><td>Thời gian cấu hình 2 hoặc 3 — dòng <code>consume(configs["parallel map + batch"])</code></td></tr>
+    </table>
+  </div>
+
+  <p>Nếu map tốn phần lớn thời gian, lý thuyết cho $S_{\parallel} \leq p$ (với $p$ là số nhân CPU). Thực tế thấp hơn do overhead lập lịch và giới hạn bộ nhớ.</p>
+
+  <h3>Công thức 3 — Hệ số tăng tốc của cache</h3>
+
+  <div class="analogy">
+    <div class="label">💡 Intuition (L1)</div>
+    <p>Nước dùng ninh 4 tiếng (first pass). Lần sau lấy từ tủ lạnh, chỉ 5 giây (second pass). Speedup = 4 giờ / 5 giây = rất lớn. Cache đổi chỗ tủ (RAM) lấy thời gian.</p>
+  </div>
+
+  <div class="math-box">
+    <div class="m-label">Công thức (L2) — ESSENTIAL</div>
+    <div>$$S_{\text{cache}} = \frac{T_{\text{first pass}}}{T_{\text{second pass}}} \;\geq\; 1$$</div>
+    <table class="sym-table" style="margin-top:12px;font-size:13.5px">
+      <tr><td>$S_{\text{cache}}$</td><td>Hệ số tăng tốc của cache — luôn ≥ 1</td></tr>
+      <tr><td>$T_{\text{first pass}}$</td><td>Thời gian lần duyệt đầu — dòng <code>consume(cached)</code> đầu tiên</td></tr>
+      <tr><td>$T_{\text{second pass}}$</td><td>Thời gian lần duyệt hai — dòng <code>consume(cached)</code> thứ hai</td></tr>
+    </table>
+  </div>
+
+  <p>Nếu $S_{\text{cache}}$ xấp xỉ 1, cache chưa hoạt động → kiểm tra lại vị trí <code>.cache()</code> (phải sau <code>map</code>, trước <code>batch</code>).</p>
+
+  <h3>Công thức 4 — Chồng lấp với prefetch</h3>
+
+  <div class="analogy">
+    <div class="label">💡 Intuition (L1)</div>
+    <p>Không prefetch: đầu bếp xào món A (2 phút), rồi chờ phụ bếp chuẩn bị món B (2 phút), rồi xào B (2 phút). Tổng: 6 phút.</p>
+    <p>Có prefetch: trong khi đầu bếp xào A, phụ bếp đã chuẩn bị B. Xào A xong, B đã sẵn sàng. Tổng: 4 phút (bị chi phối bởi bên chậm hơn).</p>
+  </div>
+
+  <div class="math-box">
+    <div class="m-label">Công thức (L2) — USEFUL</div>
+    <div>$$T_{\text{no prefetch}} = T_{\text{input}} + T_{\text{model}}$$</div>
+    <div style="margin-top:10px">$$T_{\text{prefetch}} = \max\!\left(T_{\text{input}},\, T_{\text{model}}\right)$$</div>
+    <table class="sym-table" style="margin-top:12px;font-size:13.5px">
+      <tr><td>$T_{\text{input}}$</td><td>Thời gian chuẩn bị dữ liệu (CPU đọc, transform, batch)</td></tr>
+      <tr><td>$T_{\text{model}}$</td><td>Thời gian model tính toán (GPU forward + backward)</td></tr>
+      <tr><td>$\max$</td><td>Thời gian bị chi phối bởi bên chậm hơn — hai việc chạy song song</td></tr>
+    </table>
+  </div>
+
+  <p>Lợi ích lớn nhất khi $T_{\text{input}} \approx T_{\text{model}}$ — khi đó thời gian gần như giảm một nửa so với cộng dồn tuần tự.</p>
+
+  <div class="tip">
+    <div class="label">✓ Tóm tắt 4 công thức</div>
+    <ul>
+      <li><strong>Checksum:</strong> kiểm tra đúng đắn — 5 lần chạy phải cho cùng giá trị.</li>
+      <li><strong>$S_{\parallel}$:</strong> speedup song song — lý thuyết ≤ số nhân CPU.</li>
+      <li><strong>$S_{\text{cache}}$:</strong> speedup cache — luôn ≥ 1, càng lớn càng tốt.</li>
+      <li><strong>Prefetch overlap:</strong> $T = \max(T_{\text{input}}, T_{\text{model}})$ thay vì $T_{\text{input}} + T_{\text{model}}$.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ═══ 06 · INTERNAL MECHANISM ═══ -->
+<section class="card" id="s6">
+  <h2><span class="step-no">06 · Mechanism</span> Cơ chế bên trong — WHY / WHAT / HOW / WHAT-IF</h2>
+  <p class="purpose">Mục tiêu: hiểu sâu vì sao ba kỹ thuật hoạt động, liên kết với dòng code cụ thể, phân biệt intuition vs proven vs empirical.</p>
+
+  <h3>WHY — Vì sao GPU "đói"?</h3>
+  <p>GPU được thiết kế để tính toán song song hàng nghìn phép toán cùng lúc. Nhưng nó chỉ tính được khi có dữ liệu trong bộ nhớ GPU (VRAM). Nếu CPU không kịp chuẩn bị batch tiếp theo, GPU phải chờ → utilization thấp.</p>
+  <p>Liên kết code: dòng <code>for batch in dataset</code> trong <code>consume</code> — nếu pipeline chậm, mỗi vòng lặp GPU phải chờ.</p>
+
+  <h3>WHAT — Ba kỹ thuật giải quyết gì?</h3>
+  <table>
+    <tr><th>Kỹ thuật</th><th>Giải quyết vấn đề gì?</th><th>Liên kết code</th></tr>
+    <tr><td><strong>Parallel map</strong></td><td>Map tuần tự (1 luồng) không tận dụng CPU nhiều nhân</td><td><code>num_parallel_calls=tf.data.AUTOTUNE</code></td></tr>
+    <tr><td><strong>Prefetch</strong></td><td>GPU chờ CPU chuẩn bị batch tiếp theo</td><td><code>.prefetch(tf.data.AUTOTUNE)</code> ở cuối pipeline</td></tr>
+    <tr><td><strong>Cache</strong></td><td>Lặp lại phép biến đổi đắt qua nhiều epoch</td><td><code>.cache()</code> sau map, trước batch</td></tr>
+  </table>
+
+  <h3>HOW — Cơ chế hoạt động chi tiết</h3>
+
+  <h4>Parallel map — đa luồng</h4>
+  <p>Khi bạn gọi <code>base.map(cpu_transform, num_parallel_calls=tf.data.AUTOTUNE)</code>, TensorFlow tạo một <strong>pool of threads</strong> (nhóm luồng). Mỗi luồng lấy một phần tử từ dataset, áp <code>cpu_transform</code>, rồi trả kết quả về. <code>AUTOTUNE</code> bảo TensorFlow tự chọn số luồng tối ưu theo số nhân CPU (thường = số nhân vật lý).</p>
+  <p><strong>Proven:</strong> trên CPU nhiều nhân, speedup gần tuyến tính khi map đắt. <strong>Empirical:</strong> nếu map quá nhẹ (ví dụ <code>x * 2</code>), overhead tạo luồng có thể làm chậm hơn.</p>
+
+  <h4>Prefetch — chồng lấp (overlap)</h4>
+  <p>Khi bạn gọi <code>.prefetch(tf.data.AUTOTUNE)</code>, TensorFlow tạo một <strong>buffer</strong> (vùng đệm) chứa sẵn vài batch. Trong khi GPU xử lý batch hiện tại, CPU đã bắt đầu dựng batch tiếp theo và đưa vào buffer. Khi GPU xong, batch tiếp theo đã sẵn sàng trong buffer → không phải chờ.</p>
+  <p><strong>Proven:</strong> prefetch luôn giúp khi $T_{\text{input}}$ và $T_{\text{model}}$ xấp xỉ nhau. <strong>Empirical:</strong> nếu $T_{\text{input}} \ll T_{\text{model}}$ (CPU nhanh hơn GPU nhiều), prefetch ít lợi ích vì GPU vẫn là bottleneck.</p>
+
+  <h4>Cache — lưu đệm</h4>
+  <p>Khi bạn gọi <code>.cache()</code>, TensorFlow tạo một <strong>bộ nhớ đệm trong RAM</strong>. Lần đầu duyệt dataset, nó tính <code>cpu_transform</code> cho từng phần tử và lưu kết quả vào cache. Lần sau, nó đọc trực tiếp từ cache, bỏ qua toàn bộ phép biến đổi.</p>
+  <p><strong>Proven:</strong> cache an toàn khi hàm deterministic (cùng input → cùng output). <strong>Empirical:</strong> với dataset lớn, cache có thể tốn hàng GB RAM → cần theo dõi bộ nhớ.</p>
+
+  <h3>WHAT-IF — Nếu thay đổi?</h3>
+  <ul>
+    <li><strong>Nếu thay <code>AUTOTUNE</code> bằng <code>num_parallel_calls=1</code>:</strong> cấu hình 2 trở thành sequential → thời gian bằng cấu hình 1.</li>
+    <li><strong>Nếu thay <code>AUTOTUNE</code> bằng số cứng rất lớn (1000):</strong> tạo 1000 luồng → overhead cực lớn, có thể chậm hơn sequential.</li>
+    <li><strong>Nếu đặt <code>.prefetch()</code> ở đầu pipeline (trước <code>batch</code>):</strong> prefetch từng phần tử thay vì batch → ít lợi ích hơn vì GPU cần batch, không cần phần tử lẻ.</li>
+    <li><strong>Nếu đặt <code>.cache()</code> trước <code>map</code>:</strong> cache lưu dữ liệu thô (chưa transform) → lần sau vẫn phải chạy <code>map</code> → không tiết kiệm thời gian.</li>
+    <li><strong>Nếu <code>cpu_transform</code> có yếu tố ngẫu nhiên (ví dụ <code>tf.random.normal</code>):</strong> cache sẽ trả về giá trị cũ (lần đầu tính) → sai. Chỉ cache khi hàm deterministic.</li>
+    <li><strong>Nếu dataset ảnh hàng triệu mẫu, cache vào RAM:</strong> có thể gây lỗi <code>MemoryError</code>. Giải pháp: cache vào ổ cứng bằng <code>.cache("/path/to/file")</code> (chậm hơn RAM nhưng không giới hạn bộ nhớ).</li>
+  </ul>
+
+  <div class="warn">
+    <div class="label">⚠ Sai lầm phổ biến</div>
+    <ul>
+      <li><strong>Đoán bottleneck rồi tối ưu:</strong> "Profile before tuning" — luôn đo trước. Có thể bottleneck không phải map, mà là I/O (đọc ổ cứng chậm).</li>
+      <li><strong>Áp dụng mọi kỹ thuật cùng lúc:</strong> nếu map đã nhanh (ví dụ <code>x * 2</code>), parallel map có thể làm chậm. Chỉ thêm kỹ thuật khi đo thấy bottleneck.</li>
+      <li><strong>Cache mọi thứ:</strong> cache tốn RAM. Chỉ cache khi dataset duyệt nhiều lần (nhiều epoch) và hàm đắt.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ═══ 07 · EXPERIMENTS ═══ -->
+<section class="card" id="s7">
+  <h2><span class="step-no">07 · Experiment</span> Thí nghiệm — dự đoán trước, chạy sau</h2>
+  <p class="purpose">Mục tiêu: mỗi thí nghiệm bắt đầu bằng "Trước khi chạy, bạn dự đoán gì?", rồi thay đổi một nút, quan sát, và so sánh với đáp án.</p>
+
+  <div class="exp">
+    <div class="exp-title">Thí nghiệm 1 — Thay đổi số phần tử dataset</div>
+    <div class="exp-goal">Mục tiêu: hiểu ảnh hưởng của kích thước dataset đến thời gian và speedup.</div>
+    <p><strong>Trước khi chạy:</strong> Nếu bạn giảm <code>--items</code> từ 100000 xuống 10000, bạn dự đoán thời gian sequential sẽ giảm bao nhiêu lần? Speedup $S_{\parallel}$ sẽ thay đổi thế nào?</p>
+    <p><strong>Thay đổi:</strong> sửa dòng <code>parser.add_argument("--items", type=int, default=100_000)</code> thành <code>default=10_000</code>.</p>
+    <p><strong>Quan sát:</strong> so sánh elapsed time của 3 cấu hình. Tính $S_{\parallel}$ mới.</p>
+    <details>
+      <summary>🔑 Đáp án</summary>
+      <p>Thời gian sequential giảm ~10× (vì số phần tử giảm 10×). Speedup $S_{\parallel}$ có thể <em>giảm</em> vì overhead luồng trở nên đáng kể hơn so với thời gian tính toán (dataset nhỏ → lợi ích song song ít hơn).</p>
+    </details>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">Thí nghiệm 2 — Thay đổi batch size</div>
+    <div class="exp-goal">Mục tiêu: hiểu ảnh hưởng của batch size đến throughput.</div>
+    <p><strong>Trước khi chạy:</strong> Nếu bạn tăng <code>batch_size</code> từ 256 lên 4 × 256, bạn dự đoán thời gian mỗi cấu hình sẽ thay đổi thế nào? Cấu hình nào hưởng lợi nhiều nhất?</p>
+    <p><strong>Thay đổi:</strong> sửa <code>.batch(256)</code> thành <code>.batch(4 * 256)</code> trong cả 3 cấu hình.</p>
+    <p><strong>Quan sát:</strong> so sánh elapsed time. Kiểm tra checksum vẫn giống nhau.</p>
+    <details>
+      <summary>🔑 Đáp án</summary>
+      <p>Batch size lớn hơn → ít vòng lặp hơn → overhead mỗi vòng lặp giảm. Cấu hình 3 (prefetch) hưởng lợi nhiều nhất vì prefetch theo batch, batch lớn → prefetch hiệu quả hơn. Checksum vẫn giống nhau (cùng dữ liệu, cùng hàm).</p>
+    </details>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">Thí nghiệm 3 — Thay đổi độ nặng của <code>cpu_transform</code></div>
+    <div class="exp-goal">Mục tiêu: hiểu mối quan hệ giữa độ nặng phép biến đổi và lợi ích song song.</div>
+    <p><strong>Trước khi chạy:</strong> Nếu bạn giảm <code>tf.range(128)</code> xuống <code>tf.range(8)</code> (chỉ 8 phép sin thay vì 128), bạn dự đoán speedup $S_{\parallel}$ sẽ thay đổi thế nào?</p>
+    <p><strong>Thay đổi:</strong> sửa <code>tf.range(128, dtype=tf.float32)</code> thành <code>tf.range(8, dtype=tf.float32)</code>.</p>
+    <p><strong>Quan sát:</strong> tính $S_{\parallel}$ mới. So sánh với $S_{\parallel}$ cũ.</p>
+    <details>
+      <summary>🔑 Đáp án</summary>
+      <p>$S_{\parallel}$ sẽ <em>giảm</em> vì phép biến đổi nhẹ hơn → overhead luồng trở nên đáng kể hơn. Khi map quá nhẹ, sequential có thể nhanh hơn parallel (đây là lý do ta cần "profile before tuning").</p>
+    </details>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">Thí nghiệm 4 — Đặt <code>.cache()</code> sai vị trí</div>
+    <div class="exp-goal">Mục tiêu: hiểu vì sao vị trí cache quan trọng.</div>
+    <p><strong>Trước khi chạy:</strong> Nếu bạn đặt <code>.cache()</code> <em>trước</em> <code>map</code> thay vì sau, bạn dự đoán $S_{\text{cache}}$ sẽ thay đổi thế nào?</p>
+    <p><strong>Thay đổi:</strong> sửa <code>base.map(...).cache().batch(256)</code> thành <code>base.cache().map(...).batch(256)</code>.</p>
+    <p><strong>Quan sát:</strong> so sánh first pass và second pass. Tính $S_{\text{cache}}$.</p>
+    <details>
+      <summary>🔑 Đáp án</summary>
+      <p>$S_{\text{cache}}$ sẽ xấp xỉ 1 (hoặc rất nhỏ) vì cache lưu dữ liệu thô (chưa transform). Lần sau vẫn phải chạy <code>map</code> → không tiết kiệm thời gian. Đây là lý do ta phải đặt cache <em>sau</em> <code>map</code>.</p>
+    </details>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">Thí nghiệm 5 — Thêm yếu tố ngẫu nhiên vào <code>cpu_transform</code></div>
+    <div class="exp-goal">Mục tiêu: hiểu điều kiện an toàn của cache.</div>
+    <p><strong>Trước khi chạy:</strong> Nếu bạn thêm <code>x + tf.random.normal([])</code> vào <code>cpu_transform</code>, bạn dự đoán checksum của first pass và second pass sẽ thế nào?</p>
+    <p><strong>Thay đổi:</strong> sửa <code>return tf.reduce_sum(tf.sin(x + tf.range(128, dtype=tf.float32)))</code> thành <code>return tf.reduce_sum(tf.sin(x + tf.range(128, dtype=tf.float32) + tf.random.normal([])))</code>.</p>
+    <p><strong>Quan sát:</strong> so sánh checksum first pass và second pass.</p>
+    <details>
+      <summary>🔑 Đáp án</summary>
+      <p>Checksum first pass và second pass sẽ <em>khác nhau</em> (nếu không cache) nhưng <em>giống nhau</em> (nếu cache) — vì cache lưu kết quả lần đầu (có ngẫu nhiên), lần sau trả về giá trị cũ. Đây là lý do cache chỉ an toàn khi hàm deterministic.</p>
+    </details>
+  </div>
+</section>
+
+<!-- ═══ 08 · REAL-WORLD ENGINEERING ═══ -->
+<section class="card" id="s8">
+  <h2><span class="step-no">08 · Engineering</span> Production pipeline — từ benchmark đến deploy</h2>
+  <p class="purpose">Mục tiêu: biết cách áp dụng ba kỹ thuật vào pipeline thực tế, chọn hyperparameter, tránh failure mode, và tự kiểm tra bằng quiz.</p>
+
+  <h3>Pipeline production điển hình</h3>
+  <pre class="code"><code class="language-python"># Pipeline production cho dataset ảnh lớn
+dataset = tf.data.Dataset.list_files("data/*.jpg")
+dataset = dataset.shuffle(buffer_size=10000)       # shuffle trước khi cache
+dataset = dataset.map(load_and_augment, num_parallel_calls=tf.data.AUTOTUNE)
+dataset = dataset.cache()                            # cache sau map, trước batch
+dataset = dataset.batch(32)
+dataset = dataset.prefetch(tf.data.AUTOTUNE)         # prefetch ở cuối
+
+model.fit(dataset, epochs=50)</code></pre>
+
+  <h3>Hyperparameter và giá trị mặc định hợp lý</h3>
+  <table>
+    <tr><th>Hyperparameter</th><th>Giá trị mặc định</th><th>Khi nào điều chỉnh?</th></tr>
+    <tr><td><code>num_parallel_calls</code></td><td><code>tf.data.AUTOTUNE</code></td><td>Giữ nguyên — TensorFlow tự chọn tối ưu</td></tr>
+    <tr><td><code>batch_size</code></td><td>32 (ảnh), 256 (số)</td><td>Điều chỉnh theo VRAM GPU và throughput</td></tr>
+    <tr><td><code>prefetch</code></td><td><code>tf.data.AUTOTUNE</code></td><td>Giữ nguyên — TensorFlow tự chọn số batch đệm</td></tr>
+    <tr><td><code>cache()</code></td><td>Không dùng</td><td>Dùng khi dataset duyệt nhiều epoch và hàm đắt; theo dõi RAM</td></tr>
+    <tr><td><code>shuffle(buffer_size)</code></td><td>10000</td><td>Điều chỉnh theo kích thước dataset và RAM</td></tr>
+  </table>
+
+  <h3>Failure mode phổ biến</h3>
+  <ul>
+    <li><strong>GPU utilization thấp (&lt; 50%):</strong> pipeline nghẽn. Dùng <code>tf.data.experimental.stats()</code> để profile, xem bottleneck ở map, I/O, hay chỗ khác.</li>
+    <li><strong>MemoryError khi cache:</strong> dataset quá lớn. Giải pháp: cache vào ổ cứng <code>.cache("/path/to/file")</code>, hoặc chỉ cache một phần (ví dụ cache sau khi resize, trước khi augment).</li>
+    <li><strong>Parallel map chậm hơn sequential:</strong> phép biến đổi quá nhẹ. Giảm <code>num_parallel_calls</code> hoặc bỏ parallel map.</li>
+    <li><strong>Prefetch không giúp ích:</strong> $T_{\text{input}} \ll T_{\text{model}}$ (CPU nhanh hơn GPU nhiều). Bottleneck là GPU, không phải pipeline.</li>
+    <li><strong>Cache trả về giá trị sai:</strong> hàm map có yếu tố ngẫu nhiên. Đảm bảo hàm deterministic trước khi cache.</li>
+  </ul>
+
+  <h3>Trade-off ở scale</h3>
+  <table>
+    <tr><th>Kỹ thuật</th><th>Lợi ích</th><th>Chi phí</th><th>Khi nào dùng?</th></tr>
+    <tr><td>Parallel map</td><td>Tận dụng CPU nhiều nhân</td><td>Overhead luồng</td><td>Map đắt CPU, nhiều phần tử</td></tr>
+    <tr><td>Prefetch</td><td>Chồng lấp I/O + tính toán</td><td>Tốn bộ nhớ đệm vài batch</td><td>Luôn nên thử khi có GPU / I/O chậm</td></tr>
+    <tr><td>Cache</td><td>Bỏ qua transform ở các lần duyệt sau</td><td>Tốn RAM lưu toàn bộ kết quả</td><td>Dataset duyệt nhiều epoch, hàm deterministic</td></tr>
+  </table>
+
+  <h3>Self-check quiz</h3>
+  <ol>
+    <li>Vì sao cả 3 cấu hình phải cho <strong>cùng checksum</strong>? Nếu cấu hình 2 lệch checksum so với cấu hình 1, lỗi nằm ở đâu?</li>
+    <li><code>num_parallel_calls=tf.data.AUTOTUNE</code>: nếu thay bằng <code>1</code> thì kết quả khác gì? Nếu thay bằng <code>1000</code> thì sao?</li>
+    <li>Vì sao phải đặt <code>.prefetch(tf.data.AUTOTUNE)</code> ở <strong>cuối</strong> pipeline (sau <code>batch</code>) thay vì đầu pipeline?</li>
+    <li>Nếu đặt <code>.cache()</code> <strong>trước</strong> <code>map</code> thay vì sau, cache sẽ lưu gì? Nó còn giúp gì không?</li>
+    <li>Nếu <code>cpu_transform</code> có chứa một phép ngẫu nhiên, cache còn an toàn không? Vì sao?</li>
+    <li>Với dataset ảnh hàng triệu mẫu, vì sao <code>.cache()</code> vào RAM có thể gây lỗi bộ nhớ? Cách thay thế là gì?</li>
+    <li>Trong biểu thức $T_{\text{prefetch}} = \max(T_{\text{input}}, T_{\text{model}})$, lợi ích của prefetch lớn nhất khi nào và gần bằng 0 khi nào?</li>
+    <li>Vì sao bài học nói "profile trước khi tối ưu" thay vì cứ thêm mọi kỹ thuật tối ưu vào pipeline?</li>
+  </ol>
+
+  <details>
+    <summary>🔑 Đáp án quiz</summary>
+    <ol>
+      <li>Cùng dữ liệu, cùng hàm → cùng checksum. Nếu lệch → hàm map có yếu tố ngẫu nhiên hoặc gõ sai code.</li>
+      <li><code>1</code> → sequential (bằng cấu hình 1). <code>1000</code> → overhead luồng cực lớn, có thể chậm hơn sequential.</li>
+      <li>Prefetch theo batch. Nếu đặt trước <code>batch</code>, prefetch từng phần tử → ít lợi ích vì GPU cần batch.</li>
+      <li>Cache lưu dữ liệu thô (chưa transform). Lần sau vẫn phải chạy <code>map</code> → không tiết kiệm thời gian.</li>
+      <li>Không an toàn. Cache lưu kết quả lần đầu (có ngẫu nhiên), lần sau trả về giá trị cũ → sai.</li>
+      <li>Dataset lớn → cache tốn hàng GB RAM → MemoryError. Giải pháp: cache vào ổ cứng <code>.cache("/path")</code>.</li>
+      <li>Lớn nhất khi $T_{\text{input}} \approx T_{\text{model}}$. Gần bằng 0 khi $T_{\text{input}} \ll T_{\text{model}}$ (GPU là bottleneck).</li>
+      <li>Vì đoán sai bottleneck → tối ưu nhầm chỗ. Đo trước (profile) để biết nên ưu tiên map, prefetch, hay cache.</li>
+    </ol>
+  </details>
+
+  <h3>Bài tiếp theo — Lesson 13.4: TFRecord</h3>
+  <p>Bài này đã dạy bạn tối ưu pipeline với dữ liệu số đơn giản. Bài tiếp theo sẽ dạy bạn định dạng <strong>TFRecord</strong> — cách lưu dữ liệu lớn (ảnh, văn bản) vào file nhị phân hiệu quả, kết hợp với ba kỹ thuật vừa học để xây dựng pipeline production thực sự.</p>
+
+  <div class="kmap">
+    <span class="knode">13.1 tf.data API</span>
+    <span class="karrow">→</span>
+    <span class="knode">13.2 CSV &amp; Input Pipeline</span>
+    <span class="karrow">→</span>
+    <span class="knode" style="border-color:var(--c1);background:color-mix(in srgb,var(--c1) 14%,transparent);"><strong>13.3 Performance Patterns ✓</strong></span>
+    <span class="karrow">→</span>
+    <span class="knode">13.4 TFRecord</span>
+  </div>
+</section>
+
+<footer class="footer">
+  Lesson 13.3 — tf.data Performance Patterns · Redesigned for beginners · 8-step Code-First template
+</footer>
+
+</div>
+
+<script>
+// Theme toggle
+(function(){
+  const btn = document.getElementById('themeBtn');
+  const root = document.documentElement;
+  const key = 'theme-pref-13-3';
+  let pref = 'auto';
+  try { pref = localStorage.getItem(key) || 'auto'; } catch(e){}
+  if (pref === 'dark') root.setAttribute('data-theme','dark');
+  else if (pref === 'light') root.setAttribute('data-theme','light');
+  btn.addEventListener('click', () => {
+    const cur = root.getAttribute('data-theme');
+    let next;
+    if (!cur || cur === 'light') next = 'dark';
+    else next = 'light';
+    root.setAttribute('data-theme', next);
+    try { localStorage.setItem(key, next); } catch(e){}
+  });
+})();
+</script>
+
+</body>
+</html>

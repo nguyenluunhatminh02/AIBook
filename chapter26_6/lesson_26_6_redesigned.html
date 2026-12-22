@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Load Testing LLM Services</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV" crossorigin="anonymous">
+<style>
+:root {
+  --bg: #ffffff;
+  --text: #1a1a1a;
+  --accent: #2f6fed;
+  --code-bg: #f4f4f8;
+  --blockquote-bg: #f0f4ff;
+  --border: #e2e8f0;
+  --card-bg: #fafbff;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1a1a1a;
+    --text: #e0e0e0;
+    --accent: #5b8ff9;
+    --code-bg: #2a2a2e;
+    --blockquote-bg: #252530;
+    --border: #404040;
+    --card-bg: #22222a;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #1a1a1a;
+  --text: #e0e0e0;
+  --accent: #5b8ff9;
+  --code-bg: #2a2a2e;
+  --blockquote-bg: #252530;
+  --border: #404040;
+  --card-bg: #22222a;
+}
+body {
+  font-family: Inter, system-ui, sans-serif;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 24px;
+  line-height: 1.7;
+  background: var(--bg);
+  color: var(--text);
+}
+h1 { border-bottom: 3px solid var(--accent); padding-bottom: 8px; }
+h2 { color: var(--accent); margin-top: 2em; }
+h3 { color: var(--accent); }
+pre.code {
+  background: var(--code-bg);
+  padding: 14px;
+  border-radius: 8px;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: .88em;
+}
+table { border-collapse: collapse; width: 100%; margin: 12px 0; }
+th, td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+th { background: var(--blockquote-bg); }
+blockquote {
+  border-left: 4px solid var(--accent);
+  padding: 8px 16px;
+  background: var(--blockquote-bg);
+  border-radius: 0 8px 8px 0;
+  margin: 12px 0;
+}
+.math-block {
+  margin: 14px 0;
+  padding: 12px 16px;
+  background: var(--blockquote-bg);
+  border-radius: 8px;
+  overflow-x: auto;
+}
+ul, ol { padding-left: 1.4em; }
+li { margin-bottom: 6px; }
+figcaption { color: #5d6675; font-size: .9em; text-align: center; margin-top: 8px; }
+.experiment-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+  margin: 16px 0;
+  background: var(--card-bg);
+}
+.experiment-card h4 { margin-top: 0; color: var(--accent); }
+.collapsible { cursor: pointer; user-select: none; }
+.collapsible-content { display: none; padding: 8px 0; }
+.collapsible-content.show { display: block; }
+details summary { cursor: pointer; color: var(--accent); }
+.troubleshoot-box {
+  background: #fff3cd;
+  border: 1px solid #ffc107;
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin: 12px 0;
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Bài 26.6 - Load Testing LLM Services: Kiểm Tra Khả Năng Chịu Tải</h1>
+</header>
+
+<!-- ============================================================ -->
+<!-- 01 PROBLEM FIRST (HOOK) -->
+<!-- ============================================================ -->
+<section id="s1">
+<h2>1. Vấn Đề Thực Tế — Khi Chatbot "Chết" Vì Quá Đông</h2>
+
+<p>Bạn vừa deploy một server LLM (vLLM chạy trên GPU A100 40GB) cho ứng dụng chatbot nội bộ công ty. Ngày đầu tiên, 50 nhân viên dùng mượt mà. Ngày thứ hai, 200 nhân viên cùng vào giờ cao điểm — và hệ thống "chết đứng". Không phải vì GPU hết bộ nhớ, mà vì <strong>thời gian phản hồi p99 tăng từ 2 giây lên 9 giây</strong>, request bị timeout, người dùng bực bội bỏ đi.</p>
+
+<p><strong>Một câu hỏi dẫn dắt:</strong> Làm sao bạn biết trước điểm gãy của hệ thống trước khi production sập?</p>
+
+<blockquote><strong>💡 Hiểu nhanh — nếu đây là lần đầu bạn đọc:</strong><br>
+<strong>Ví dụ đời thường:</strong> Tưởng tượng một quán phở có 1 đầu bếp (GPU). Nếu có 5 khách (concurrent = 5), đầu bếp nấu 5 tô cùng lúc mất 5 phút — mỗi tô 1 phút. Nhưng nếu có 100 khách cùng vào, đầu bếp phải nấu theo lô 10 tô/lần, khách thứ 91 phải chờ 9 lô = 9 phút mới có phở. <strong>Saturation point</strong> (điểm bão hòa) là số khách mà đầu bếp bắt đầu phải xếp lô — với LLM, con số này thường 50-100 concurrent trên 1 GPU.<br>
+<strong>Bài này học gì:</strong> Chạy load test ở 4 mức concurrency (10/50/100/200), đo throughput (request/giây), latency p50/p95/p99, error rate, và tìm ra <strong>optimal concurrency</strong> cho SLA p95 &lt; 2000ms.</blockquote>
+
+<h3>1.1. Bạn sẽ làm được gì sau bài này</h3>
+<ul>
+<li>Thiết kế load test script đo throughput và latency ở các mức concurrency khác nhau.</li>
+<li>Vẽ throughput curve, tìm saturation point để biết hệ thống chịu được bao nhiêu request đồng thời.</li>
+<li>Quyết định khi nào cần thêm GPU (scale horizontal) dựa trên data thật, không phải đoán.</li>
+</ul>
+
+<blockquote><strong>Thuật ngữ ↔ ngôn ngữ thường:</strong> concurrency = số request đang xử lý đồng thời · throughput (rps) = số request xử lý xong mỗi giây · latency p50/p95/p99 = thời gian phản hồi ở percentile 50%/95%/99% · saturation point = điểm mà throughput không tăng thêm dù tăng concurrency · SLA = cam kết chất lượng dịch vụ (ví dụ p95 &lt; 2000ms) · horizontal scaling = thêm nhiều instance thay vì nâng cấp 1 instance.</blockquote>
+
+<h3>1.2. Bản đồ tri thức (Knowledge Map)</h3>
+<table>
+<tr><th>Nút tri thức</th><th>Liên kết</th><th>Vai trò trong bài</th></tr>
+<tr><td><strong>Tiền đề — 26.2 Metrics &amp; SLOs</strong></td><td>Trước bài này</td><td>Cung cấp chuẩn đo: p50/p95/p99 latency, throughput, error rate, utilization — đầu vào cho mọi phân tích load test.</td></tr>
+<tr><td><strong>Tiền đề — 26.5 vLLM architecture</strong></td><td>Trước bài này</td><td>Giải thích cơ chế: PagedAttention, continuous batching, KV cache management — nguồn gốc của saturation point và tail latency.</td></tr>
+<tr><td><strong>Tiền đề — Python asyncio và HTTP clients</strong></td><td>Kỹ năng nền</td><td>Cho phép viết load test script với Semaphore điều khiển concurrency.</td></tr>
+<tr><td><strong>Trung tâm — Throughput curve &amp; saturation point</strong></td><td>Lý thuyết ↔ Thí nghiệm</td><td>Mô hình saturating exponential tps(C); điểm bão hòa C=70; knee point C=49.</td></tr>
+<tr><td><strong>Trung tâm — Little's Law &amp; tail latency</strong></td><td>Lý thuyết ↔ Thí nghiệm</td><td>Liên hệ W, C, tps; giải thích p99 degradation 4.6× (1950ms → 8966ms).</td></tr>
+<tr><td><strong>Kỹ thuật — Scaling decisions</strong></td><td>Thí nghiệm ↔ Kỹ thuật</td><td>Vertical vs horizontal scaling, auto-scaling trigger 70% GPU utilization, capacity planning cho 200 QPS.</td></tr>
+<tr><td><strong>Liên kết chéo — 26.3 Token Cost Engineering</strong></td><td>Sau bài này</td><td>Số liệu throughput/latency/error từ load test là đầu vào tính cost per request và chọn instance type.</td></tr>
+<tr><td><strong>Chuỗi chương 26</strong></td><td>26.1 → 26.6</td><td>Tracing (26.1) → Metrics &amp; SLOs (26.2) → Token Cost (26.3) → GGUF Quantization (26.4) → vLLM (26.5) → Load Testing (26.6, bài cuối).</td></tr>
+</table>
+</section>
+
+<!-- ============================================================ -->
+<!-- 02 RUNNABLE CODE -->
+<!-- ============================================================ -->
+<section id="s2">
+<h2>2. Chạy Code Trước — Load Test Script Đơn Giản</h2>
+<p>Đây là script Python hoàn chỉnh gửi concurrent request đến LLM server và đo latency. Bạn có thể chạy ngay trên máy mình — không cần cài đặt gì thêm ngoài <code>aiohttp</code> và <code>numpy</code>.</p>
+
+<blockquote><strong>▶ Run this first:</strong> Bỏ qua mọi lý thuyết — dán toàn bộ block dưới vào file <code>load_test.py</code> rồi chạy. Bạn sẽ thấy số liệu ngay.</blockquote>
+
+<pre class="code"><code class="language-python">import asyncio
+import aiohttp
+import time
+import numpy as np
+from typing import List
+
+async def send_request(session, url, payload):
+    """Gửi 1 request, trả về latency (ms)"""
+    t0 = time.perf_counter()
+    async with session.post(url, json=payload) as resp:
+        latency = (time.perf_counter() - t0) * 1000
+        return latency if resp.status == 200 else -1
+
+async def run_load_test(url, payload, concurrency, duration=30):
+    """Chạy load test với số concurrent request cố định"""
+    sem = asyncio.Semaphore(concurrency)
+    latencies: List[float] = []
+    errors = 0
+
+    async def worker(session):
+        nonlocal errors
+        while time.perf_counter() - t_start < duration:
+            async with sem:
+                lat = await send_request(session, url, payload)
+                if lat > 0:
+                    latencies.append(lat)
+                else:
+                    errors += 1
+
+    t_start = time.perf_counter()
+    async with aiohttp.ClientSession() as session:
+        tasks = [asyncio.create_task(worker(session))
+                 for _ in range(concurrency)]
+        await asyncio.gather(*tasks)
+
+    total_time = time.perf_counter() - t_start
+    throughput = len(latencies) / total_time
+    return {
+        "concurrency": concurrency,
+        "throughput_rps": round(throughput, 2),
+        "p50_ms": round(np.percentile(latencies, 50), 1),
+        "p95_ms": round(np.percentile(latencies, 95), 1),
+        "p99_ms": round(np.percentile(latencies, 99), 1),
+        "error_rate_pct": round(errors / (len(latencies)+errors) * 100, 3),
+    }</code></pre>
+
+<h3>2.1. Cài đặt môi trường</h3>
+<pre class="code"><code class="language-bash">$ python3 -m venv venv
+$ source venv/bin/activate
+$ pip install aiohttp numpy matplotlib
+$ pip list | grep -E "aiohttp|numpy"
+aiohttp     3.9.1
+numpy       1.26.2</code></pre>
+
+<h3>2.2. Chạy concurrency ramp</h3>
+<pre class="code"><code class="language-python">import asyncio
+
+async def main():
+    url = "http://localhost:8000/v1/completions"
+    payload = {
+        "model": "meta-llama/Llama-2-7b",
+        "prompt": "Explain quantum computing in 3 sentences.",
+        "max_tokens": 100,
+    }
+
+    for c in [10, 50, 100, 200]:
+        result = await run_load_test(url, payload, concurrency=c, duration=30)
+        print(f"C={c:3d} | TPS={result['throughput_rps']:5.1f} | "
+              f"p99={result['p99_ms']:6.0f}ms | err={result['error_rate_pct']:.2f}%")
+
+asyncio.run(main())</code></pre>
+</section>
+
+<!-- ============================================================ -->
+<!-- 03 EXPECTED OUTPUT -->
+<!-- ============================================================ -->
+<section id="s3">
+<h2>3. Kết Quả Kỳ Vọng</h2>
+<p>Khi chạy script với concurrency ramp (10 → 50 → 100 → 200), bạn sẽ thấy output tương tự như sau (số liệu từ mô hình precompute):</p>
+<pre class="code"><code class="language-bash">C= 10 | TPS=  7.1 | p99=  1950ms | err=0.00%
+C= 50 | TPS= 35.7 | p99=  1995ms | err=0.00%
+C=100 | TPS= 49.3 | p99=  4223ms | err=4.33%
+C=200 | TPS= 50.0 | p99=  8966ms | err=4.99%</code></pre>
+
+<p><em>Các số dưới đây là kết quả mô hình <code>generate_loadtest_data.py</code> (closed-loop model), <strong>không phải output thật của load_test.py</strong> chạy against một vLLM server — chạy script thật sẽ cho số tương tự nhưng không hoàn toàn trùng khớp. Run label: <strong>PRECOMPUTED FROM PYTHON</strong>.</em></p>
+
+<div class="troubleshoot-box">
+<strong>Nếu kết quả của bạn khác:</strong>
+<ul>
+<li><strong>TPS quá thấp ở C=10 (ví dụ chỉ 1-2 rps):</strong> Có thể server chưa khởi động xong, hoặc network chậm. Kiểm tra GPU utilization bằng <code>nvidia-smi</code> để đảm bảo model đã load.</li>
+<li><strong>Error rate cao bất thường:</strong> Check xem server có trả về HTTP 5xx hoặc timeout. Tăng timeout trong aiohttp nếu cần. Cũng có thể prompt quá dài làm VRAM overflow.</li>
+<li><strong>Latency không tăng theo concurrency:</strong> Có thể server đang chạy ở chế độ không batching, hoặc prompt quá ngắn nên inference time gần như cố định. Đảm bảo bạn đang test đúng endpoint.</li>
+</ul>
+</div>
+</section>
+
+<!-- ============================================================ -->
+<!-- 04 STEP-BY-STEP EXPLANATION -->
+<!-- ============================================================ -->
+<section id="s4">
+<h2>4. Giải Thích Từng Bước — Code Hoạt Động Như Thế Nào</h2>
+<p>Đi qua từng khối code để hiểu cơ chế. Mỗi thuật ngữ được giới thiệu đúng lúc bạn gặp nó trong code.</p>
+
+<h3>4.1. Semaphore — Điều Khiển Concurrency</h3>
+<pre class="code"><code class="language-python">sem = asyncio.Semaphore(concurrency)</code></pre>
+<p><strong>Semaphore</strong> giống như một cái cổng chỉ cho phép tối đa <code>concurrency</code> người đi qua cùng lúc. Khi một request hoàn thành, nó "giải phóng" một slot, request tiếp theo được vào. Đây là mô hình <em>closed-loop</em> — số request trong hệ thống luôn ≤ concurrency. Trong code, mỗi <code>worker</code> phải lấy <code>sem</code> trước khi gửi request và giữ nó trong suốt quá trình xử lý.</p>
+
+<h3>4.2. Đo Latency Chính Xác</h3>
+<pre class="code"><code class="language-python">t0 = time.perf_counter()
+latency = (time.perf_counter() - t0) * 1000</code></pre>
+<p><strong>time.perf_counter()</strong> có độ phân giải nano-giây, chính xác hơn <code>time.time()</code> (có thể bị nhảy do đồng bộ NTP). Nhân 1000 để đổi sang milliseconds. Đo từ lúc gửi request đến lúc nhận response, bao gồm cả network latency.</p>
+
+<h3>4.3. Tính Percentiles Với NumPy</h3>
+<pre class="code"><code class="language-python">p99_ms: round(np.percentile(latencies, 99), 1)</code></pre>
+<p><strong>np.percentile</strong> dùng thuật toán interpolation chính xác hơn sort + index thủ công, đặc biệt quan trọng cho phân bố không liên tục như latency. Percentile 99 nghĩa là 99% request có latency ≤ giá trị này.</p>
+
+<h3>4.4. Tính Throughput</h3>
+<pre class="code"><code class="language-python">throughput = len(latencies) / total_time</code></pre>
+<p>Throughput = số request thành công chia cho tổng thời gian chạy. Đây là <strong>rps</strong> (requests per second) — chỉ số quan trọng nhất của load test.</p>
+
+<h3>4.5. Tính Error Rate</h3>
+<pre class="code"><code class="language-python">error_rate_pct: round(errors / (len(latencies)+errors) * 100, 3)</code></pre>
+<p>Error rate = số request lỗi / tổng số request × 100. Ở đây error = request trả về status khác 200 (timeout, 5xx, vv.).</p>
+
+<blockquote><strong>Mini Glossary (giải thích ngay khi gặp):</strong><br>
+<strong>Concurrency:</strong> Số request đang xử lý đồng thời trong hệ thống.<br>
+<strong>Throughput (rps):</strong> Requests per second — số request xử lý xong mỗi giây.<br>
+<strong>Latency p50/p95/p99:</strong> Thời gian phản hồi ở percentile 50%/95%/99%. Ví dụ p99=2000ms nghĩa là 99% request nhanh hơn 2 giây.<br>
+<strong>Saturation Point:</strong> Điểm mà throughput đạt 95% max capacity. Vượt qua điểm này, tăng concurrency chỉ làm latency tăng mà throughput không tăng.<br>
+<strong>SLA:</strong> Service Level Agreement — cam kết chất lượng dịch vụ, ví dụ p95 &lt; 2000ms, error &lt; 0.1%.<br>
+<strong>KV cache:</strong> Bộ nhớ lưu key/value tensors của các token đã sinh — tăng tuyến tính theo số concurrent sequence.<br>
+<strong>Continuous batching:</strong> Kỹ thuật trong vLLM nhóm nhiều request vào cùng forward pass để tăng GPU utilization.<br>
+<strong>Horizontal scaling:</strong> Thêm nhiều instance thay vì nâng cấp 1 instance. Có diminishing returns vì overhead.</blockquote>
+</section>
+
+<!-- ============================================================ -->
+<!-- 05 MATHEMATICAL FOUNDATIONS -->
+<!-- ============================================================ -->
+<section id="s5">
+<h2>5. Nền Tảng Toán Học — Tại Sao Throughput Bão Hòa</h2>
+
+<h3>5.1. Intuition — Đường Cong Bão Hòa (ESSENTIAL)</h3>
+<p>Quay lại ví dụ quán phở: 1 đầu bếp (GPU) có thể nấu nhiều tô cùng lúc (continuous batching), nhưng chỉ đến một giới hạn nào đó. Khi đã nấu hết công suất, thêm khách chỉ phải chờ, không làm tăng số tô/giây.</p>
+<p>Với vLLM trên A100 40GB, max throughput ≈ 50 rps. Khi concurrency tăng, throughput tiến dần đến 50 nhưng không bao giờ vượt qua — giống như đường cong tiệm cận.</p>
+
+<h3>5.2. Công Thức Throughput Curve (ESSENTIAL)</h3>
+<div class="math-block">$$tps(C) = MU \times \left(1 - e^{-C / C_{sat}}\right)$$</div>
+<ul>
+<li><code>MU</code> = Max throughput tại saturation (50 rps cho vLLM A100)</li>
+<li><code>C_sat</code> = Time constant — concurrency mà throughput đạt 63% MU (≈ 23)</li>
+<li>Tại <code>C = 3 × C_sat ≈ 70</code>: throughput đạt 95% MU → đây là <strong>saturation point</strong></li>
+</ul>
+<p><strong>Ánh xạ vào code:</strong> Trong <code>generate_loadtest_data.py</code>, công thức này được dùng để tính throughput cho mỗi concurrency level. Knee point (70% MU) ở C=49 — đây là điểm throughput bắt đầu cong, nhưng vẫn còn headroom.</p>
+
+<h3>5.3. Little's Law — Liên Hệ Latency và Throughput (USEFUL)</h3>
+<p>Khi throughput bão hòa, request phải xếp hàng. <strong>Little's Law</strong> cho ta mối quan hệ giữa concurrency, throughput, và latency:</p>
+<div class="math-block">$$W = \frac{C}{tps} - Z$$</div>
+<ul>
+<li><code>W</code> = Average latency (giây) — thời gian một request ở trong hệ thống</li>
+<li><code>C</code> = Concurrency (số request đồng thời)</li>
+<li><code>tps</code> = Throughput (rps)</li>
+<li><code>Z</code> = Think time / network overhead (0.1s) — thời gian client không gửi request</li>
+</ul>
+<p>Tại C=10, tps=7.14 → W = 10/7.14 − 0.1 = <strong>1.3s</strong> (gần base latency).<br>
+Tại C=200, tps=50.0 → W = 200/50 − 0.1 = <strong>3.9s</strong> (queueing chiếm phần lớn).</p>
+
+<h3>5.4. Tail Latency — Tại Sao p99 Tăng Nhanh Hơn p50 (ADVANCED)</h3>
+<p>Ở low utilization (&lt;70%), latency phân bố chặt: p99 ≈ 1.5× p50 (1950/1300).<br>
+Ở high utilization (&gt;95%), queueing tạo heavy tail: p99 ≈ 1.9× p50 (8966/4679 ≈ 1.92×).<br>
+<strong>p99 degradation ratio = 4.6×</strong> (1950ms → 8966ms) — cao hơn nhiều so với p50 degradation. Đây là lý do SLA thường dùng p95/p99 thay vì average.</p>
+
+<h3>5.5. Error Rate — Saturation Cliff (USEFUL)</h3>
+<p>LLM server giữ error rate &lt; 0.1% khi utilization &lt; 80%. Khi utilization vượt 90%, error rate tăng vọt (timeout, OOM, KV cache eviction failure). Trong data của bài: C=50 → err=0%, C=200 → err=4.991%.</p>
+
+<h3>5.6. Horizontal Scaling — Diminishing Returns (USEFUL)</h3>
+<p>Thêm instance không cho throughput tuyến tính vì có overhead: load balancer routing, health check, KV cache không share được giữa instances. Mô hình thực tế:</p>
+<div class="math-block">$$tps(n) = MU \times n \times efficiency(n)$$</div>
+<ul>
+<li><code>n = 1</code>: efficiency = 100% → 50 rps</li>
+<li><code>n = 2</code>: efficiency = 95% → 95 rps (speedup 1.9×, không phải 2×)</li>
+<li><code>n = 4</code>: efficiency = 90% → 180 rps (speedup 3.6×, không phải 4×)</li>
+</ul>
+
+<blockquote><strong>Saturation point (điểm bão hòa):</strong> Concurrency mà throughput đạt 95% max capacity. Vượt qua điểm này, tăng concurrency chỉ làm latency tăng mà throughput không tăng đáng kể. Với vLLM single GPU A100, saturation point ≈ 70 concurrent requests.</blockquote>
+
+<h3>5.7. Bảng 1 — Concurrency Ramp</h3>
+<table>
+<tr><th>Concurrency</th><th>Throughput (rps)</th><th>p50 (ms)</th><th>p95 (ms)</th><th>p99 (ms)</th><th>Error (%)</th><th>Utilization (%)</th></tr>
+<tr><td>10</td><td>7.14</td><td>1300</td><td>1690</td><td>1950</td><td>0.000</td><td>14.3</td></tr>
+<tr><td>50</td><td>35.71</td><td>1306</td><td>1716</td><td>1995</td><td>0.000</td><td>71.4</td></tr>
+<tr><td>100</td><td>49.32</td><td>2250</td><td>3811</td><td>4223</td><td>4.330</td><td>98.6</td></tr>
+<tr><td>200</td><td>49.99</td><td>4679</td><td>8185</td><td>8966</td><td>4.991</td><td>100.0</td></tr>
+</table>
+<p><em>Bảng 1: Concurrency ramp — data từ <code>generate_loadtest_data.py</code> chạy Python 3 với mô hình closed-loop saturating throughput + Little's Law. Run label: <strong>PRECOMPUTED FROM PYTHON</strong>.</em></p>
+
+<h3>5.8. Bảng 2 — Latency Percentiles Chi Tiết</h3>
+<table>
+<tr><th>Concurrency</th><th>p50 (ms)</th><th>p95 (ms)</th><th>p99 (ms)</th><th>Error (%)</th><th>Utilization (%)</th></tr>
+<tr><td>10</td><td>1300.0</td><td>1690.0</td><td>1950.0</td><td>0.0</td><td>14.3</td></tr>
+<tr><td>25</td><td>1300.0</td><td>1690.0</td><td>1950.0</td><td>0.0</td><td>35.7</td></tr>
+<tr><td>50</td><td>1305.9</td><td>1716.0</td><td>1994.6</td><td>0.0</td><td>71.4</td></tr>
+<tr><td>75</td><td>1614.6</td><td>2544.8</td><td>2895.8</td><td>3.04</td><td>96.0</td></tr>
+<tr><td>100</td><td>2250.0</td><td>3810.9</td><td>4222.8</td><td>4.33</td><td>98.6</td></tr>
+<tr><td>150</td><td>3474.6</td><td>6058.3</td><td>6643.9</td><td>4.922</td><td>99.8</td></tr>
+<tr><td>200</td><td>4679.1</td><td>8185.0</td><td>8965.9</td><td>4.991</td><td>100.0</td></tr>
+</table>
+<p><em>p99 degradation ratio = 4.6 · low_concurrency_p99 = 1950.0ms · high_concurrency_p99 = 8965.9ms.</em></p>
+</section>
+
+<!-- ============================================================ -->
+<!-- 06 INTERNAL MECHANISM -->
+<!-- ============================================================ -->
+<section id="s6">
+<h2>6. Cơ Chế Bên Trong — Tại Sao LLM Khác Web API</h2>
+
+<h3>WHY — Tại Sao Cần Load Test Riêng Cho LLM?</h3>
+<p>LLM inference khác web API ở 3 điểm:</p>
+<ol>
+<li><strong>Base latency cao</strong> — mỗi forward pass tốn 1-3s (so với 50ms của HTTP API), vì phải chạy nhiều layer transformer.</li>
+<li><strong>KV cache tăng tuyến tính theo số concurrent sequence</strong> — mỗi sequence mới chiếm thêm VRAM. Với Llama-2-7B (FP16, MHA), mỗi sequence tốn ~512MB VRAM cho 1024 tokens, nên VRAM hết rất nhanh ở high concurrency.</li>
+<li><strong>Continuous batching</strong> — vLLM nhóm nhiều request vào cùng forward pass, nên throughput không tuyến tính với concurrency. Web API thường IO-bound (chờ database, network), LLM compute-bound (chờ GPU FLOPs).</li>
+</ol>
+
+<h3>WHAT — Saturation Point Là Gì?</h3>
+<p>Saturation point = concurrency mà throughput đạt 95% max capacity (MU). Trong mô hình <code>tps = MU × (1 − exp(−C/C_sat))</code> với MU=50, C_sat=23.3, giải phương trình <code>0.95 × 50 = 50 × (1 − exp(−C/23.3))</code> → <code>exp(−C/23.3) = 0.05</code> → C = −23.3 × ln(0.05) ≈ 70. Đây là điểm mà thêm concurrency chỉ làm latency tăng mà throughput không tăng đáng kể.</p>
+<div class="math-block">$$C = -23.3 \times \ln(0.05) \approx 70$$</div>
+
+<h3>HOW — Little's Law Cho Biết Điều Gì?</h3>
+<p>Little's Law nói: <strong>average time in system = concurrency / throughput − think time</strong>. Nó quan trọng vì cho ta biết: nếu giữ throughput cố định (saturation) mà tăng concurrency, latency phải tăng tuyến tính. Ví dụ: tps=50, C=50 → W=50/50−0.1=0.9s; C=200 → W=200/50−0.1=3.9s. Đây là lý do không thể "đông thời" tăng cả concurrency lẫn giữ latency thấp — phải chọn 1.</p>
+
+<h3>WHAT-IF — Nếu Đổi Sang Model Lớn Hơn?</h3>
+<p>Nếu đổi từ Llama-2-7B sang Llama-2-70B (10× parameter), saturation point sẽ <strong>giảm mạnh</strong> (từ C=70 xuống C=10-20) vì: (1) Weight chiếm VRAM nhiều hơn (70B FP16 ~140GB); (2) Forward pass chậm hơn (base latency tăng từ 1.3s lên ~5s); (3) Max throughput giảm. Lưu ý: <em>per-sequence KV cache của 70B không lớn hơn 7B</em> — 70B dùng GQA (8 KV head thay vì 32), nên ~320MB/sequence. Để giữ saturation point cao, cần tensor parallelism hoặc quantization (FP16 → INT8).</p>
+
+<h3>Bottleneck Detector — GPU Luôn Là Primary Bottleneck</h3>
+<table>
+<tr><th>Concurrency</th><th>GPU (%)</th><th>CPU (%)</th><th>Memory (%)</th><th>Network (%)</th><th>Bottleneck</th></tr>
+<tr><td>10</td><td>31.4</td><td>15.9</td><td>25.3</td><td>12.2</td><td>GPU</td></tr>
+<tr><td>50</td><td>77.1</td><td>47.3</td><td>66.4</td><td>40.7</td><td>GPU</td></tr>
+<tr><td>100</td><td>98.0</td><td>62.2</td><td>86.0</td><td>54.3</td><td>GPU</td></tr>
+<tr><td>150</td><td>98.0</td><td>62.9</td><td>86.9</td><td>54.9</td><td>GPU</td></tr>
+<tr><td>200</td><td>98.0</td><td>63.0</td><td>87.0</td><td>55.0</td><td>GPU</td></tr>
+</table>
+<p><em>GPU luôn là primary bottleneck vì forward pass tốn nhiều FLOPs. Memory (KV cache) trở thành bottleneck thứ hai ở high concurrency. Typical saturation range: 100-200. Warning threshold: 80%.</em></p>
+</section>
+
+<!-- ============================================================ -->
+<!-- 07 EXPERIMENTS -->
+<!-- ============================================================ -->
+<section id="s7">
+<h2>7. Thí Nghiệm — Khám Phá Throughput Curve</h2>
+<p><strong>PRECOMPUTED FROM PYTHON</strong> — Các lab dưới đều render từ JSON precompute bằng Python (mô hình closed-loop saturating throughput + Little's Law). Trình duyệt chỉ vẽ chart — không gọi API thật. Trước khi bấm, hãy <strong>dự đoán</strong> kết quả.</p>
+
+<div class="experiment-card">
+<h4>Thí nghiệm 1 — Tìm Saturation Point</h4>
+<p><strong>Trước khi chạy:</strong> Bạn nghĩ throughput sẽ đạt max ở concurrency nào? 50, 100, hay 200? Knee point ở đâu?</p>
+<p><strong>Knob:</strong> Chạy load test với C=10, 50, 100, 200. Vẽ đồ thị throughput theo concurrency.</p>
+<p><strong>Quan sát:</strong> Throughput tăng nhanh ở C&lt;50, chậm dần ở 50-100, gần như phẳng ở C&gt;100. Regime: C &lt; 49 → <em>linear growth</em>; 49 ≤ C &lt; 70 → <em>knee region</em>; C ≥ 70 → <em>saturated</em>.</p>
+<details><summary class="collapsible">🔍 Đáp án</summary><div class="collapsible-content">
+<p>Saturation point = C=70 (throughput đạt 95% MU). Knee point C=49. Max MU = 50 rps. Công thức: <code>tps = 50 × (1 − exp(−C/23.3))</code>. Tại C=50: tps=35.71 rps, utilization 71.4% — vẫn còn headroom.</p>
+</div></details>
+</div>
+
+<div class="experiment-card">
+<h4>Thí nghiệm 2 — Quan Sát Tail Latency</h4>
+<p><strong>Trước khi chạy:</strong> p99 sẽ tăng nhanh hơn p50 khi concurrency tăng. Bạn nghĩ tỉ lệ p99/p50 ở C=200 là bao nhiêu?</p>
+<p><strong>Knob:</strong> So sánh p50 và p99 ở C=10 và C=200.</p>
+<p><strong>Quan sát:</strong> Ở C=10: p99/p50 = 1950/1300 ≈ 1.5×. Ở C=200: p99/p50 = 8966/4679 ≈ 1.9×.</p>
+<details><summary class="collapsible">🔍 Đáp án</summary><div class="collapsible-content">
+<p>Tail latency tăng vì queueing theory. Ở high utilization (&gt;95%), request phải chờ trong queue. Phân bố thời gian chờ có heavy tail — đa số chờ ngắn, nhưng một số chờ rất dài. p50 chỉ bắt "typical" request, p99 bắt "unlucky" request. Đây là lý do SLA dùng p95/p99 thay vì average. p99 degradation ratio = 4.6× (1950ms → 8966ms).</p>
+</div></details>
+</div>
+
+<div class="experiment-card">
+<h4>Thí nghiệm 3 — Bottleneck Detector</h4>
+<p><strong>Trước khi chạy:</strong> Ở C=100, resource nào chạm ngưỡng trước — GPU, CPU, hay Memory?</p>
+<p><strong>Knob:</strong> Quan sát utilization GPU/CPU/Memory/Network ở C=10, 50, 100, 150, 200.</p>
+<p><strong>Quan sát:</strong> GPU chạm 98% ở C=100 và giữ nguyên ở C=150, C=200. Memory (KV cache) ở mức cao 86.0–87.0%.</p>
+<details><summary class="collapsible">🔍 Đáp án</summary><div class="collapsible-content">
+<p>GPU luôn là primary bottleneck vì forward pass tốn nhiều FLOPs. Memory (KV cache) là bottleneck thứ hai. Ở C=100: GPU 98.0%, Memory 86.0%. Warning threshold 80% — ở C=50 GPU đã 77.1% (gần ngưỡng).</p>
+</div></details>
+</div>
+
+<div class="experiment-card">
+<h4>Thí nghiệm 4 — Horizontal Scaling</h4>
+<p><strong>Trước khi chạy:</strong> Nếu thêm 1 instance nữa (tổng 2), throughput sẽ tăng gấp đôi?</p>
+<p><strong>Knob:</strong> Giả lập scaling với 1, 2, 4 instances.</p>
+<p><strong>Quan sát:</strong> 1 instance = 50 rps (100% efficiency), 2 instances = 95 rps (1.9× speedup, 95% efficiency), 4 instances = 180 rps (3.6× speedup, 90% efficiency).</p>
+<details><summary class="collapsible">🔍 Đáp án</summary><div class="collapsible-content">
+<p>Horizontal scaling có diminishing returns vì overhead: (1) Load balancer routing — mỗi request qua LB thêm 1-5ms latency; (2) Uneven request distribution — request phức tạp hơn tốn nhiều GPU time; (3) No KV cache sharing — mỗi instance build KV cache riêng. Efficiency giảm từ 100% → 95% → 90%. Recommended strategy: Horizontal scaling với auto-scaling trigger ở 70% GPU utilization.</p>
+</div></details>
+</div>
+
+<div class="experiment-card">
+<h4>Thí nghiệm 5 — SLA Optimal</h4>
+<p><strong>Trước khi chạy:</strong> Với SLA p95 &lt; 2000ms và error &lt; 0.1%, optimal concurrency là bao nhiêu?</p>
+<p><strong>Knob:</strong> Tìm max concurrency thỏa SLA từ bảng latency.</p>
+<p><strong>Quan sát:</strong> C=60 cho p95=1976ms, err=0.057%, throughput 42.86 rps. C=50 vẫn an toàn hơn (p95=1716ms, err=0%, util 71.4%).</p>
+<details><summary class="collapsible">🔍 Đáp án</summary><div class="collapsible-content">
+<p>Optimal concurrency = 60 (throughput 42.86 rps, p95=1976.0ms, error=0.057%). Đây là max SLA-safe point. C=50 là điểm vận hành an toàn theo rule 70% (util 71.4%). Nếu cần 200 QPS: 200 / 42.86 = 4.67 → 5 instances. KHÔNG dùng C=200 vì p95=8185ms (vượt SLA) và error=4.991% (vượt SLA).</p>
+</div></details>
+</div>
+
+<h3>7.1. Dữ Liệu JSON Precompute</h3>
+<p>Bốn lab render hoàn toàn từ một khối JSON duy nhất. Cấu trúc gồm 5 mảng chính:</p>
+<pre class="code"><code class="language-json">{
+  "concurrency_ramp": {
+    "data_points": [
+      {"concurrency": 10,  "throughput_rps": 7.14,  "latency_p50_ms": 1300.0, "latency_p95_ms": 1690.0, "latency_p99_ms": 1950.0, "error_rate_pct": 0.0,    "utilization_pct": 14.3},
+      {"concurrency": 50,  "throughput_rps": 35.71, "latency_p50_ms": 1305.9, "latency_p95_ms": 1716.0, "latency_p99_ms": 1994.6, "error_rate_pct": 0.0,    "utilization_pct": 71.4},
+      {"concurrency": 100, "throughput_rps": 49.32, "latency_p50_ms": 2250.0, "latency_p95_ms": 3810.9, "latency_p99_ms": 4222.8, "error_rate_pct": 4.33,   "utilization_pct": 98.6},
+      {"concurrency": 200, "throughput_rps": 49.99, "latency_p50_ms": 4679.1, "latency_p95_ms": 8185.0, "latency_p99_ms": 8965.9, "error_rate_pct": 4.991,  "utilization_pct": 100.0}
+    ],
+    "saturation_point": 70,
+    "knee_point": 49,
+    "max_throughput_rps": 50.0
+  },
+  "sla_optimal": {
+    "target_p95_ms": 2000.0, "target_error_pct": 0.1,
+    "optimal_concurrency": 60, "optimal_throughput_rps": 42.86,
+    "optimal_p95_ms": 1976.0, "optimal_error_pct": 0.057
+  },
+  "metadata": {
+    "service_rate_rps": 50.0, "c_sat": 23.3,
+    "base_latency_s": 1.3, "think_time_s": 0.1,
+    "model": "closed-loop saturating throughput + Little's Law latency",
+    "run_label": "PRECOMPUTED FROM PYTHON"
+  }
+}</code></pre>
+<p><em>Lưu ý khi đọc: các giá trị trên là kết quả mô hình closed-loop saturating throughput + Little's Law (service_rate 50.0 rps, c_sat 23.3, base latency 1.3s, think time 0.1s) — không phải đo đạc trực tiếp trên GPU vật lý. Khi tự chạy load test thật, số sẽ tương tự nhưng không hoàn toàn trùng khớp; sai số &lt;15% được coi là mô hình còn đúng.</em></p>
+</section>
+
+<!-- ============================================================ -->
+<!-- 08 REAL-WORLD ENGINEERING -->
+<!-- ============================================================ -->
+<section id="s8">
+<h2>8. Kỹ Thuật Production — Quyết Định Scaling</h2>
+
+<h3>8.1. Ba Chiến Lược Scaling</h3>
+<table>
+<tr><th>Chiến lược</th><th>Điều kiện &amp; chi tiết</th></tr>
+<tr><td><strong>1 · Vertical scaling</strong></td><td>Khi <strong>GPU là bottleneck</strong> (utilization &gt; 90% ở mọi concurrency), nâng GPU mạnh hơn (A100 → H100) hoặc thêm GPU vào 1 instance (tensor parallelism). Giữ latency thấp vì không có network overhead. Giới hạn: chi phí mũ (H100 đắt gấp 3× A100).</td></tr>
+<tr><td><strong>2 · Horizontal scaling</strong></td><td>Khi <strong>throughput không đủ</strong> cho target QPS nhưng latency vẫn OK, thêm instance phía sau load balancer. 2 instances cho 95 rps (1.9×), 4 instances cho 180 rps (3.6×). Hiệu suất giảm dần vì overhead — nhưng vẫn tốt hơn vertical về chi phí.</td></tr>
+<tr><td><strong>3 · Auto-scaling trigger</strong></td><td>Đặt trigger ở <strong>70% GPU utilization</strong> (trước saturation point). 70% util ≈ C=49, throughput 35.0 rps. Nếu chờ đến 90% mới scale, user đã trải nghiệm p99 = 4s. Scale sớm hơn rẻ hơn scale muộn (cost of bad UX &gt; cost of idle GPU).</td></tr>
+</table>
+
+<h3>8.2. SLA-Based Capacity Planning</h3>
+<ul>
+<li><strong>Bước 1:</strong> Xác định SLA — ví dụ p95 &lt; 2000ms, error &lt; 0.1%.</li>
+<li><strong>Bước 2:</strong> Chạy load test, tìm max concurrency thỏa SLA. Trong data: C=60 cho p95=1976ms, err=0.057% → throughput 42.86 rps.</li>
+<li><strong>Bước 3:</strong> Tính số instance cần cho target QPS. Nếu cần 200 QPS: 200 / 42.86 = 4.67 → cần <strong>5 instances</strong> (mỗi instance 43 rps ở SLA-safe concurrency). Tổng VRAM: 5 × 40GB = 200GB.</li>
+</ul>
+
+<h3>8.3. Monitoring Trong Production</h3>
+<p>Deploy Prometheus + Grafana để theo dõi real-time:</p>
+<ul>
+<li><code>vllm:num_requests_running</code> — concurrent requests</li>
+<li><code>vllm:gpu_cache_usage_perc</code> — KV cache utilization</li>
+<li><code>request_latency_seconds</code> histogram (p50/p95/p99)</li>
+<li><code>request_error_total</code> counter (5xx, timeout)</li>
+</ul>
+<p>Alert khi p95 &gt; 1500ms (warning) hoặc p99 &gt; 3000ms (critical).</p>
+
+<blockquote><strong>Rule of thumb: 70% utilization target.</strong> Đừng chạy LLM service ở &gt; 80% utilization trong production. Lý do: (1) tail latency tăng phi tuyến trên 80%, (2) error rate bắt đầu xuất hiện, (3) không có headroom cho traffic spike. Trong data của bài, <strong>C=50</strong> (35.7 rps, util 71.4%, p95 1716ms, err 0%) là điểm vận hành an toàn theo rule 70%. <strong>C=60</strong> (42.86 rps, util 85.7%) là max SLA-safe — vẫn thỏa p95 &lt; 2s và error &lt; 0.1%, nhưng đã vượt ngưỡng comfort 80% và chỉ còn 14.3% headroom.</blockquote>
+
+<h3>8.4. Self-Check Quiz (4 câu)</h3>
+<ol>
+<li><strong>Q1:</strong> Vì sao throughput của LLM service bão hòa ở ~50 rps dù tăng concurrency lên 200? Cơ chế nào trong vLLM gây ra hiện tượng này?<br>
+<em>Đáp án: Continuous batching nhóm nhiều request vào cùng forward pass. GPU có giới hạn FLOPs/s và VRAM. Khi vượt saturation point C=70, thêm request chỉ xếp hàng chờ — không tăng throughput. Đây là compute-bound workload, khác web API (IO-bound).</em></li>
+<li><strong>Q2:</strong> p99 degradation ratio = 4.6×. Vì sao tail latency tăng nhanh hơn head latency khi utilization tăng?<br>
+<em>Đáp án: Queueing theory. Ở high util, request chờ trong queue. Thời gian chờ phân bố exponential — heavy tail. p50 bắt "typical" request, p99 bắt "unlucky" request.</em></li>
+<li><strong>Q3:</strong> Horizontal scaling 2 instances cho 1.9× speedup (không phải 2×). Overhead nào gây ra hiệu suất giảm này?<br>
+<em>Đáp án: (1) Load balancer routing — mỗi request qua LB thêm 1-5ms; (2) Uneven request distribution — request phức tạp tốn nhiều GPU time; (3) No KV cache sharing — mỗi instance build cache riêng. 95% efficiency ở 2× là chấp nhận được.</em></li>
+<li><strong>Q4:</strong> Cần phục vụ 200 QPS với SLA p95&lt;2000ms. Bạn cần bao nhiêu instances? Tại sao không dùng C=200?<br>
+<em>Đáp án: 200 / 42.86 = 4.67 → 5 instances. Không dùng C=200 vì p95=8185ms (vượt SLA) và error=4.991% (vượt SLA). Chạy ở C=60 cho headroom 14.3% cho traffic spike.</em></li>
+</ol>
+
+<h3>8.5. Câu Hỏi Socratic — Tự Dẫn Dắt Suy Luận</h3>
+<p><strong>Why:</strong> Tại sao load test LLM service khác với load test web API thông thường?<br>
+<em>LLM có base latency cao (1-3s vs 50ms), KV cache tăng tuyến tính theo concurrent sequence, và continuous batching làm throughput không tuyến tính. Web API thường IO-bound, LLM compute-bound.</em></p>
+
+<p><strong>What if:</strong> Nếu đổi model từ Llama-2-7B sang Llama-2-70B (10× lớn hơn), saturation point sẽ thay đổi thế nào?<br>
+<em>Saturation point giảm mạnh — từ C=70 xuống C=10-20. Lý do: weight chiếm VRAM nhiều hơn (~140GB), forward pass chậm hơn, max throughput giảm. Per-sequence KV cache của 70B không lớn hơn 7B (dùng GQA, ~320MB vs ~512MB).</em></p>
+
+<p><strong>Trade-offs:</strong> Giữa vertical scaling và horizontal scaling, trade-off là gì?<br>
+<em>Vertical: giữ latency thấp, đơn giản, nhưng chi phí mũ (H100 đắt 3× A100). Horizontal: chi phí tuyến tính, dễ mở rộng, nhưng thêm latency (LB 1-5ms) và phức tạp vận hành. Chọn vertical khi cần latency thấp nhất (real-time chatbot); horizontal khi cần throughput cao (batch processing).</em></p>
+
+<p><strong>Failure:</strong> Nếu chạy load test với concurrency=500 trên single GPU A100, hệ thống có "chết" không?<br>
+<em>Không chết ngay, nhưng UX rất tệ: throughput vẫn ~50 rps, latency tăng vọt (W=500/50−0.1=9.9s, p99 có thể &gt;20s). KV cache overflow → evict → cache miss → recompute. Error rate spike (timeout, OOM, scheduler reject). Đây là saturation cliff.</em></p>
+
+<p><strong>Verification:</strong> Làm sao kiểm chứng throughput curve precompute khớp với load test thật?<br>
+<em>Ba bước: (1) Chạy load test thật trên vLLM A100, đo ở C=10/50/100/200; (2) So sánh với mô hình — sai số &lt;15% thì OK; (3) Sanity check — nếu throughput ở C=200 chỉ cao hơn C=100 &lt;5%, saturation point đúng. Mô hình underestimate tail latency ở high util (không bắt được KV cache eviction overhead).</em></p>
+
+<p><strong>Connection:</strong> Load test liên quan thế nào đến 26.2 Metrics &amp; SLOs và 26.5 vLLM architecture?<br>
+<em>26.2 dạy bạn đo gì (p50/p95/p99, throughput, error). 26.5 dạy bạn vì sao LLM đặc biệt (continuous batching, KV cache). 26.6 kết hợp: dùng metrics của 26.2 để đánh giá behavior giải thích bởi 26.5. Saturation point C=70 đến từ continuous batching (26.5). Đây là bài cuối chương 26.</em></p>
+
+<h3>8.6. Bài Tập Vận Dụng</h3>
+<ul>
+<li><strong>C. Numerical:</strong> (i) Dùng <code>tps = 50 × (1 − exp(−C/23.3))</code>, tính throughput ở C=30, C=70, C=150; (ii) Dùng Little's Law <code>W = C/tps − 0.1</code>, tính latency ở C=50 (tps=35.7) và C=200 (tps=50); đối chiếu với bảng.</li>
+<li><strong>D. Coding:</strong> Sửa <code>load_test.py</code> để đo thêm <code>p999_ms</code> và <code>max_ms</code>. Chạy ở C=100, so sánh p99 và p999 — vì sao gap lớn hơn gap p50/p99?</li>
+<li><strong>E. Debugging:</strong> Throughput ở C=50 chỉ 10 rps (thay vì 35.7). Nguyên nhân? (Gợi ý: check GPU utilization, model chưa load xong, prompt quá dài.)</li>
+<li><strong>F. Real-world:</strong> Sếp yêu cầu giảm cost 30% nhưng giữ SLA p95&lt;2000ms. Hiện dùng 5 instances A100 ($2/giờ). Đề xuất? (Gợi ý: higher concurrency per instance, smaller model, spot instances.)</li>
+<li><strong>G. Teach-back:</strong> Giải thích lại bài 26.6 cho bạn chưa biết load test: (1) vì sao throughput bão hòa ở 50 rps; (2) vì sao p99 degradation 4.6×; (3) vì sao scaling 2× cho 1.9× speedup.</li>
+</ul>
+
+<h3>8.7. Mini Project</h3>
+<blockquote><strong>Mini project:</strong> Tự viết script <code>capacity_planner.py</code> nhận input: target QPS, SLA p95 (ms), SLA error (%), và file JSON load test data. Output: (1) optimal concurrency (max C thỏa SLA), (2) throughput per instance ở optimal C, (3) số instance cần, (4) tổng VRAM cần (giả sử mỗi instance dùng 40GB GPU, 80% utilization). Chạy với target 200 QPS, p95&lt;2000ms, err&lt;0.1% — kết quả phải ra 5 instances, tổng VRAM 200GB.</blockquote>
+
+<h3>8.8. Tóm Tắt, Mức Thành Thạo, Từ Vựng</h3>
+<ul>
+<li><strong>Throughput bão hòa theo concurrency</strong> — <code>tps = MU × (1 − exp(−C/C_sat))</code>, saturation point C=70 cho vLLM A100 single GPU.</li>
+<li><strong>Latency tăng theo Little's Law</strong> — <code>W = C/tps − Z</code>, p99 degradation 4.6× vì queueing heavy tail.</li>
+<li><strong>GPU là primary bottleneck</strong> — utilization đạt 98% ở C=100, memory (KV cache) là bottleneck thứ hai.</li>
+<li><strong>Horizontal scaling có diminishing returns</strong> — 2× instances = 1.9× throughput (95% efficiency), 4× = 3.6× (90%).</li>
+<li><strong>Optimal concurrency = SLA-safe point</strong> — C=60 cho p95&lt;2000ms, err&lt;0.1%, throughput 42.86 rps. Cần 5 instances cho 200 QPS.</li>
+</ul>
+
+<h4>Mức độ thành thạo L0-L4</h4>
+<ul>
+<li><strong>L0 Unfamiliar</strong> — Chưa phân biệt được concurrency với throughput, chưa hiểu vì sao latency tăng.</li>
+<li><strong>L1 Recognition</strong> — Nhận diện được saturation point C=70 trên throughput curve, biết p99 tăng nhanh hơn p50.</li>
+<li><strong>L2 Understanding</strong> — Giải thích được vì sao throughput bão hòa (continuous batching + GPU limit), và vì sao p99 degradation 4.6×.</li>
+<li><strong>L3 Application</strong> — Tự chạy load test script, đọc throughput curve, tìm optimal concurrency cho SLA, tính số instance cần.</li>
+<li><strong>L4 Transfer</strong> — Design load test cho model/infrastructure mới, debug khi throughput không khớp mô hình, đề xuất scaling strategy.</li>
+</ul>
+
+<h4>Tự phản tư</h4>
+<ol>
+<li>Điều gì về load test LLM (saturation point, tail latency, scaling efficiency) bạn hiểu rõ nhất — nêu một con số của bài làm bằng chứng.</li>
+<li>Điều gì còn mơ hồ — ví dụ vì sao Little's Law áp dụng được cho LLM, hay vì sao scaling efficiency giảm dần?</li>
+<li>Sai lầm nào bạn vừa mắc (ví dụ nhầm concurrency với throughput, hay tin rằng scaling luôn tuyến tính) — lần sau bạn kiểm tra khác đi như thế nào?</li>
+</ol>
+
+<h4>Từ vựng (Glossary)</h4>
+<table>
+<tr><th>Thuật ngữ</th><th>Định nghĩa</th></tr>
+<tr><td>concurrency</td><td>Số request đang xử lý đồng thời trong hệ thống.</td></tr>
+<tr><td>throughput (rps)</td><td>Số request xử lý xong mỗi giây — requests per second.</td></tr>
+<tr><td>latency p50/p95/p99</td><td>Thời gian phản hồi ở percentile 50%/95%/99% — 50% request nhanh hơn giá trị này.</td></tr>
+<tr><td>saturation point</td><td>Concurrency mà throughput đạt 95% max capacity. Vượt qua điểm này, tăng concurrency chỉ làm latency tăng.</td></tr>
+<tr><td>Little's Law</td><td>W = C/tps − Z — mối quan hệ giữa latency, concurrency, throughput, và think time.</td></tr>
+<tr><td>continuous batching</td><td>Kỹ thuật trong vLLM nhóm nhiều request vào cùng forward pass để tăng GPU utilization.</td></tr>
+<tr><td>KV cache</td><td>Bộ nhớ lưu key/value tensors của các token đã sinh — tăng tuyến tính theo số concurrent sequence và chiều dài context.</td></tr>
+<tr><td>horizontal scaling</td><td>Thêm nhiều instance thay vì nâng cấp 1 instance. Có diminishing returns vì overhead.</td></tr>
+<tr><td>SLA</td><td>Service Level Agreement — cam kết chất lượng dịch vụ, ví dụ p95&lt;2000ms, error&lt;0.1%.</td></tr>
+<tr><td>auto-scaling trigger</td><td>Ngưỡng để tự động thêm/bớt instance — thường đặt ở 70% GPU utilization.</td></tr>
+</table>
+
+<h4>Mastery Checklist</h4>
+<ol>
+<li>Setup môi trường (venv + pip install aiohttp numpy)</li>
+<li>Chạy <code>load_test.py</code> ở C=10 — khớp TPS ≈ 7.1, p99 ≈ 1950ms</li>
+<li>Giải thích vì sao throughput không tuyến tính với concurrency</li>
+<li>Chạy ramp test C=10/50/100/200 — thấy saturation ở C=70</li>
+<li>Mở HTML, kéo slider throughput — quan sát knee point C=49</li>
+<li>Tự tính số instance cần cho target 200 QPS với SLA p95&lt;2000ms</li>
+</ol>
+
+<h3>8.9. Bài Tiếp Theo</h3>
+<p>Bài 27.1 sẽ dạy về <strong>Advanced Prompt Engineering</strong> — Chain-of-Thought, ReAct, Self-Consistency &amp; Security: đưa chatbot từ "đoán câu trả lời" sang "suу luận từng bước" và "không để user lật kèo hệ thống".</p>
+
+<blockquote><strong>Run label:</strong> PRECOMPUTED FROM PYTHON · Lesson 26.6 · Load Testing LLM Services · Chapter 26 LLM Serving · Data precompute bằng Python 3 (mô hình closed-loop saturating throughput + Little's Law).</blockquote>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

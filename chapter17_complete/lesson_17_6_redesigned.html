@@ -1,0 +1,675 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 17.6 — DDPM: Gỡ nhiễu từng bước để sinh ảnh</title>
+<meta name="description" content="Bài học 8 bước: Problem → Code → Output → Explain → Math → Mechanism → Experiment → Engineering. Tự tay xây DDPM từ scratch: cosine variance schedule, forward shortcut, U-Net time-conditioned, reverse sampling trên Fashion-MNIST.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='4' cy='12' r='1.5' fill='%230e6f66'/><circle cx='8' cy='8' r='1.5' fill='%230e6f66' opacity='.7'/><circle cx='12' cy='4' r='1.5' fill='%230e6f66' opacity='.4'/><path d='M3 13 Q8 8 13 3' stroke='%23a45806' stroke-width='1.4' fill='none' stroke-dasharray='2 1.5'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}],throwOnError:false});"></script>
+<style>
+:root{color-scheme:light;--bg:#f5f7fa;--surface:#fff;--surface-2:#eef1f6;--fg:#151922;--muted:#5d6675;--line:#dfe4ec;--c0:#0e6f66;--c1:#a45806;--c0-ink:#0b5a53;--c1-ink:#8a4a05;--danger:#a4262c;--danger-ink:#8a1f24;--success:#1f6a43;--shadow:0 1px 2px rgba(16,19,24,.05),0 10px 28px rgba(16,19,24,.07);--term-bg:#111a26;--term-fg:#e6edf5;--term-muted:#7d8797;--radius:12px;--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0f1218;--surface:#171b23;--surface-2:#1e232d;--fg:#e8ebf1;--muted:#99a2b1;--line:#2a3140;--c0:#4fb8ad;--c1:#e6ab5c;--c0-ink:#7cd4ca;--c1-ink:#e6ab5c;--danger:#f08a86;--danger-ink:#f08a86;--success:#79cc9c;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px rgba(0,0,0,.35)}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0f1218;--surface:#171b23;--surface-2:#1e232d;--fg:#e8ebf1;--muted:#99a2b1;--line:#2a3140;--c0:#4fb8ad;--c1:#e6ab5c;--c0-ink:#7cd4ca;--c1-ink:#e6ab5c;--danger:#f08a86;--danger-ink:#f08a86;--success:#79cc9c;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px rgba(0,0,0,.35)}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:"Be Vietnam Pro","Segoe UI",system-ui,-apple-system,sans-serif;font-size:16px;line-height:1.72;-webkit-font-smoothing:antialiased}
+.page{max-width:900px;margin:0 auto;padding:28px 22px 80px}
+.hero{background:linear-gradient(135deg,var(--c0-ink),var(--c0) 55%,#2a8f84);color:#fff;border-radius:18px;padding:34px 34px 28px;box-shadow:var(--shadow);margin-bottom:22px}
+.hero .eyebrow{font-family:"Space Grotesk",sans-serif;text-transform:uppercase;letter-spacing:.12em;font-size:12px;opacity:.85;margin-bottom:8px}
+.hero h1{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:32px;line-height:1.22;margin:0 0 10px;letter-spacing:-.01em}
+.hero p.lead{margin:0;font-size:16.5px;opacity:.94;max-width:720px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.chip{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);border-radius:999px;padding:4px 12px;font-size:12.5px;font-weight:600}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:26px 30px;margin:18px 0}
+.card>h2{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:23px;margin:0 0 6px;line-height:1.3;display:flex;gap:10px;align-items:baseline}
+.card>h2 .step-no{font-size:12px;font-weight:700;letter-spacing:.08em;color:var(--c0);background:color-mix(in srgb,var(--c0) 12%,transparent);border-radius:999px;padding:3px 10px;white-space:nowrap;flex-shrink:0}
+.card>.purpose{color:var(--muted);font-size:13.5px;margin:0 0 16px;padding-bottom:14px;border-bottom:1px dashed var(--line)}
+h3{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:17.5px;margin:22px 0 8px}
+p{margin:10px 0}ul,ol{margin:8px 0;padding-left:22px}li{margin:5px 0}a{color:var(--c0)}strong{font-weight:650}
+code{font-family:var(--mono);font-size:13px;background:var(--surface-2);border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+pre.code{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:16px 18px;overflow-x:auto;font-family:var(--mono);font-size:12.8px;line-height:1.62;margin:12px 0}
+pre.code code{background:none;border:none;padding:0;font-size:inherit;color:inherit}
+.analogy{background:color-mix(in srgb,var(--c1) 10%,var(--surface));border-left:4px solid var(--c1);border-radius:0 10px 10px 0;padding:16px 20px;margin:16px 0}
+.analogy .label,.story .label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px}
+.analogy .label{color:var(--c1-ink)}
+.story{background:color-mix(in srgb,var(--c0) 8%,var(--surface));border-left:4px solid var(--c0);border-radius:0 10px 10px 0;padding:18px 22px;margin:16px 0}
+.story .label{color:var(--c0-ink)}
+.question{background:var(--surface-2);border:1.5px dashed var(--c0);border-radius:10px;padding:16px 20px;margin:16px 0;font-weight:550}
+.warn{background:color-mix(in srgb,var(--danger) 8%,var(--surface));border-left:4px solid var(--danger);border-radius:0 10px 10px 0;padding:14px 20px;margin:14px 0}
+.warn .label,.tip .label{font-weight:700;font-size:12.5px;text-transform:uppercase;letter-spacing:.06em}
+.warn .label{color:var(--danger-ink)}
+.tip{background:color-mix(in srgb,var(--success) 9%,var(--surface));border-left:4px solid var(--success);border-radius:0 10px 10px 0;padding:14px 20px;margin:14px 0}
+.tip .label{color:var(--success)}
+.outcomes{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0 4px}
+.outcome{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:14px 16px;font-size:14px}
+.outcome .n{display:inline-block;font-family:"Space Grotesk",sans-serif;font-weight:700;font-size:12px;color:var(--c0);background:color-mix(in srgb,var(--c0) 12%,transparent);border-radius:999px;padding:2px 9px;margin-bottom:6px}
+.term{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:16px 18px;font-family:var(--mono);font-size:12.6px;line-height:1.62;overflow-x:auto;margin:12px 0}
+.term .hdr{color:var(--term-muted)}.term .ok{color:#7ecf9b}.term .hl{color:#ffd28a}
+.run-banner{display:flex;align-items:center;gap:10px;background:color-mix(in srgb,var(--success) 12%,var(--surface));border:1.5px solid color-mix(in srgb,var(--success) 35%,var(--line));border-radius:10px;padding:10px 16px;font-size:13.5px;font-weight:600;color:var(--success);margin-bottom:12px}
+.run-banner .dot{width:9px;height:9px;border-radius:50%;background:var(--success);flex-shrink:0}
+details.setup{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;margin:12px 0;overflow:hidden}
+details.setup summary{cursor:pointer;padding:11px 16px;font-weight:600;font-size:13.5px;color:var(--muted);user-select:none;list-style:none;display:flex;align-items:center;gap:8px}
+details.setup summary::-webkit-details-marker{display:none}
+details.setup summary::before{content:"▸";font-size:12px}
+details.setup[open] summary::before{content:"▾"}
+details.setup .body{padding:0 16px 14px}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13.5px}
+th,td{border:1px solid var(--line);padding:8px 12px;text-align:left}
+th{background:var(--surface-2);font-weight:650}
+td.mono{font-family:var(--mono);font-size:12.5px}
+tr:nth-child(even) td{background:color-mix(in srgb,var(--surface-2) 55%,var(--surface))}
+figure{margin:16px 0;text-align:center}
+figure img{max-width:100%;height:auto;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+figcaption{font-size:13px;color:var(--muted);margin-top:8px}
+.exp{background:var(--surface-2);border:1.5px solid var(--line);border-radius:10px;padding:16px 20px;margin:14px 0}
+.exp .exp-title{font-weight:700;font-family:"Space Grotesk",sans-serif;color:var(--c0);margin-bottom:6px}
+.exp .exp-goal{color:var(--muted);font-size:13.5px;margin-bottom:8px}
+.math-box{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:18px 22px;margin:14px 0;overflow-x:auto}
+.math-box .m-label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--c0);margin-bottom:8px}
+.sym-table td:first-child{font-family:var(--mono);font-weight:600;white-space:nowrap}
+.kmap{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0}
+.kmap .knode{background:var(--surface-2);border:1.5px solid var(--c0);border-radius:999px;padding:6px 14px;font-size:13.5px;font-weight:600}
+.kmap .karrow{color:var(--muted);font-size:15px}
+.footer{text-align:center;color:var(--muted);font-size:13px;margin-top:36px;padding-top:18px;border-top:1px solid var(--line)}
+@media(max-width:640px){.hero h1{font-size:24px}.card{padding:18px}.outcomes{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="page">
+
+<header class="hero">
+<div class="eyebrow">Chương 17 · Mô hình sinh · Bài 17.6</div>
+<h1>DDPM: Gỡ nhiễu từng bước để sinh ảnh</h1>
+<p class="lead">Từ một bức ảnh rõ nét, ta thêm nhiễu Gaussian theo một lịch trình cho đến khi chỉ còn lại tiếng ồn thuần. Rồi ta học cách đảo ngược quy trình đó — gỡ nhiễu từng bước một — để sinh ra ảnh mới từ pure noise.</p>
+<div class="chips">
+<span class="chip">NumPy + TensorFlow</span>
+<span class="chip">Cosine schedule · T=200</span>
+<span class="chip">U-Net time-conditioned</span>
+<span class="chip">Fashion-MNIST</span>
+<span class="chip">4 công thức cốt lõi</span>
+</div>
+</header>
+
+<!-- ============== SECTION 01: PROBLEM FIRST ============== -->
+<section class="card" id="s1">
+<h2><span class="step-no">BƯỚC 01</span> Vấn đề trước, công thức sau</h2>
+<p class="purpose">Một tình huống quen thuộc, một phép ẩn dụ dễ nhớ, và câu hỏi dẫn đường cho cả bài.</p>
+
+<div class="story">
+<div class="label">Câu chuyện</div>
+<p>Bạn đang xây ứng dụng thử đồ ảo. Sếp nói: "GAN bài 17.5 chạy nhanh nhưng hay <em>mode collapse</em>; VAE bài 17.4 ổn định nhưng ảnh mờ." Bạn cần mô hình <strong>ổn định</strong>, <strong>sắc nét</strong>, chấp nhận chậm hơn một chút — đó là <strong>Diffusion</strong>, họ hàng mới nổi của generative models.</p>
+</div>
+
+<div class="analogy">
+<div class="label">Ẩn dụ: Cửa sổ kính mờ</div>
+<p>Hãy nhìn một bức tranh qua <strong>cửa sổ kính</strong>. Mỗi giây một lớp sương mỏng được phun lên. Sau 200 giây kính mờ hoàn toàn — chỉ còn tiếng ồn trắng. Nếu bạn <strong>quay phim</strong> quá trình phun sương (forward), bạn học cách <strong>lau kính ngược</strong> từng giây (reverse): model đoán "ở mức mờ thứ 47, sương gồm hạt nào?" rồi lau một phần. Lặp 200 lần kính trong veo — và có thể bắt đầu từ cửa kính <em>chưa từng có tranh</em> (pure noise) để lộ ra tranh mới. Lịch trình phun sương phải tính kỹ: phun nhanh ở đầu thì chi tiết "chết" sớm — <strong>cosine schedule</strong> là lịch trình tối ưu.</p>
+</div>
+
+<p><strong>Bạn sẽ làm được gì sau bài này?</strong></p>
+<div class="outcomes">
+<div class="outcome"><span class="n">1</span>Code được <code>cosine_variance_schedule()</code> — lịch trình phun sương tối ưu cho ảnh.</div>
+<div class="outcome"><span class="n">2</span>Viết được closed-form <code>q_sample()</code> — nhảy thẳng tới mức nhiễu bất kỳ, không mô phỏng từng bước.</div>
+<div class="outcome"><span class="n">3</span>Xây U-Net time-conditioned + reverse sampling — sinh ảnh Fashion-MNIST từ pure noise.</div>
+</div>
+
+<div class="question">
+Câu hỏi dẫn đường: <em>Nếu ta thêm nhiễu Gaussian theo lịch trình cố định, tại sao chain các Gaussian vẫn là Gaussian? Và vì sao ta chỉ cần 1 lần sample nhiễu khi train, thay vì mô phỏng 200 bước?</em>
+</div>
+</section>
+
+<!-- ============== SECTION 02: RUNNABLE CODE ============== -->
+<section class="card" id="s2">
+<h2><span class="step-no">BƯỚC 02</span> Code chạy được ngay</h2>
+<p class="purpose">Toàn bộ pipeline DDPM — phần schedule chạy bằng NumPy thuần, không cần TensorFlow. Copy và chạy.</p>
+
+<div class="run-banner"><span class="dot"></span> Run this first — copy toàn bộ khối code dưới đây vào một file <code>.py</code> hoặc notebook và chạy.</div>
+
+<pre class="code"><code class="language-python">import numpy as np
+
+# ============================================================
+# PHẦN 1: Cosine variance schedule (chạy được ngay, không cần TF)
+# ============================================================
+def cosine_variance_schedule(T=200, s=0.008, max_beta=0.999):
+    """Return alpha, alpha_bar, beta arrays indexed 0..T (Eq. 17-7)."""
+    t = np.arange(T + 1, dtype=np.float64)
+    f = np.cos(((t / T + s) / (1 + s)) * np.pi / 2) ** 2
+    ratios = f[1:] / f[:-1]
+    alpha = np.ones(T + 1, dtype=np.float32)
+    alpha[1:] = np.clip(ratios, 1 - max_beta, 1).astype(np.float32)
+    beta = (1 - alpha).astype(np.float32)
+    alpha_bar = np.cumprod(alpha).astype(np.float32)
+    return alpha, alpha_bar, beta
+
+# Chạy thử với T=200
+T = 200
+alpha, alpha_bar, beta = cosine_variance_schedule(T)
+print("shapes:", alpha.shape, alpha_bar.shape, beta.shape)
+print("beta[1] =", beta[1])
+print("beta[T] =", beta[T])
+print("alpha_bar[T//2] =", alpha_bar[T // 2])
+print("alpha_bar[-1] =", alpha_bar[-1])
+
+# Kiểm chứng: alpha_bar phải giảm monotone
+assert np.all(np.diff(alpha_bar) <= 0), "alpha_bar không giảm monotone!"
+assert alpha_bar[-1] < 1e-5, f"alpha_bar[-1] = {alpha_bar[-1]} quá lớn, cần < 1e-5"
+print("\n✓ Schedule hợp lệ: alpha_bar[-1] = {:.3e} < 1e-5".format(alpha_bar[-1]))
+
+# ============================================================
+# PHẦN 2: Forward shortcut q(x_t | x_0) — chỉ cần NumPy để minh họa
+# ============================================================
+def q_sample_numpy(x0, t, noise, alpha_bar):
+    """Sample x_t trực tiếp từ x_0 theo Eq. 17-6 (phiên bản NumPy)."""
+    ab = alpha_bar[t].reshape(-1, 1, 1, 1)  # (batch, 1, 1, 1)
+    return np.sqrt(ab) * x0 + np.sqrt(1.0 - ab) * noise
+
+# Minh họa: 1 ảnh giả lập 4x4, 3 mức nhiễu
+np.random.seed(42)
+x0 = np.random.rand(3, 4, 4, 1)  # 3 "ảnh" 4x4
+for t_val in [1, 100, 200]:
+    noise = np.random.randn(3, 4, 4, 1)
+    t_idx = np.array([t_val, t_val, t_val])
+    xt = q_sample_numpy(x0, t_idx, noise, alpha_bar)
+    # Tín hiệu còn lại = sqrt(alpha_bar[t])
+    signal_ratio = np.sqrt(alpha_bar[t_val])
+    noise_ratio = np.sqrt(1 - alpha_bar[t_val])
+    print(f"t={t_val:3d}: signal_weight={signal_ratio:.4f}, noise_weight={noise_ratio:.4f}")
+
+print("\n✓ Forward shortcut hoạt động: t càng lớn, signal càng nhỏ, noise càng lớn")</code></pre>
+
+<div class="tip">
+<div class="label">Ghi chú</div>
+<p>Phần code trên chạy bằng <strong>NumPy thuần</strong>, không cần TensorFlow. Phần U-Net và reverse sampling (cần TF) sẽ được giới thiệu ở Bước 04. Nếu bạn muốn chạy full pipeline với TF, xem notebook <code>typing_lesson_17_6.ipynb</code> hoặc script <code>lessons/lesson_17_6_ddpm.py</code>.</p>
+</div>
+</section>
+
+<!-- ============== SECTION 03: EXPECTED OUTPUT ============== -->
+<section class="card" id="s3">
+<h2><span class="step-no">BƯỚC 03</span> Output mong đợi</h2>
+<p class="purpose">Những gì bạn sẽ thấy khi chạy code ở Bước 02. Nếu khác, đọc phần troubleshooting bên dưới.</p>
+
+<div class="term">
+<span class="hdr">$ python lesson_17_6_starter.py</span><br>
+shapes: (201,) (201,) (201,)<br>
+beta[1] = 0.00025498867<br>
+beta[T] = 0.999<br>
+alpha_bar[T//2] = 0.49384367<br>
+alpha_bar[-1] = 6.0718e-08<br><br>
+<span class="ok">✓ Schedule hợp lệ: alpha_bar[-1] = 6.072e-08 &lt; 1e-5</span><br><br>
+t=  1: signal_weight=0.9999, noise_weight=0.0160<br>
+t=100: signal_weight=0.7027, noise_weight=0.7114<br>
+t=200: signal_weight=0.0002, noise_weight=1.0000<br><br>
+<span class="ok">✓ Forward shortcut hoạt động: t càng lớn, signal càng nhỏ, noise càng lớn</span>
+</div>
+
+<div class="warn">
+<div class="label">Nếu output của bạn khác</div>
+<ul>
+<li><strong>Shape khác <code>(201,)</code></strong> — kiểm tra lại <code>np.arange(T + 1)</code>. Mảng phải có <code>T+1</code> phần tử (index 0..T), không phải <code>T</code>.</li>
+<li><strong><code>alpha_bar[-1]</code> lớn hơn <code>1e-5</code></strong> — có thể bạn quên <code>np.clip(ratios, 1 - max_beta, 1)</code>. Nếu không clip, một số <code>alpha</code> có thể &gt; 1, làm <code>alpha_bar</code> không giảm đủ nhanh.</li>
+<li><strong><code>signal_weight</code> ở t=200 không gần 0</strong> — kiểm tra bạn đang dùng <code>alpha_bar[t]</code> (tức <code>ᾱ_t</code>) chứ không phải <code>alpha[t]</code> (tức <code>α_t</code>). <code>ᾱ_t</code> là tích lũy, giảm về ~0; <code>α_t</code> là từng bước, luôn gần 1.</li>
+<li><strong>Lỗi <code>reshape</code> trong <code>q_sample_numpy</code></strong> — đảm bảo <code>t_idx</code> là mảng numpy (không phải scalar), và <code>x0</code> có shape <code>(batch, H, W, C)</code>.</li>
+</ul>
+</div>
+</section>
+
+<!-- ============== SECTION 04: STEP-BY-STEP EXPLANATION ============== -->
+<section class="card" id="s4">
+<h2><span class="step-no">BƯỚC 04</span> Giải thích từng dòng</h2>
+<p class="purpose">Đi qua code block-by-block, giới thiệu thuật ngữ just-in-time, kèm mini-glossary.</p>
+
+<h3>Block 1: Cosine variance schedule</h3>
+<pre class="code"><code class="language-python">def cosine_variance_schedule(T=200, s=0.008, max_beta=0.999):
+    t = np.arange(T + 1, dtype=np.float64)
+    f = np.cos(((t / T + s) / (1 + s)) * np.pi / 2) ** 2
+    ratios = f[1:] / f[:-1]
+    alpha = np.ones(T + 1, dtype=np.float32)
+    alpha[1:] = np.clip(ratios, 1 - max_beta, 1).astype(np.float32)
+    beta = (1 - alpha).astype(np.float32)
+    alpha_bar = np.cumprod(alpha).astype(np.float32)
+    return alpha, alpha_bar, beta</code></pre>
+<p><strong>Giải thích:</strong></p>
+<ul>
+<li><code>T=200</code>: số bước diffusion. Teaching dùng 200 (nhanh), book-scale dùng 4000 (chất lượng cao).</li>
+<li><code>s=0.008</code>: tham số làm mượt ở hai đầu, đảm bảo mọi <code>β &gt; 0</code> (không có bước nào "đóng băng").</li>
+<li><code>np.arange(T + 1, dtype=np.float64)</code>: mảng <code>[0, 1, ..., T]</code> — index 0 là trạng thái sạch (<code>ᾱ₀ = 1</code>). Dùng <code>float64</code> để tính cos chính xác, sau đó ép <code>float32</code>.</li>
+<li><code>f = np.cos(...)**2</code>: tính <code>f(t) = cos²(((t/T + s)/(1+s)) · π/2)</code>. Tại <code>t=0</code> thì <code>f ≈ 1</code>, tại <code>t=T</code> thì <code>f ≈ 0</code>. Đây là tử số của <code>ᾱ_t</code>.</li>
+<li><code>ratios = f[1:] / f[:-1]</code>: <code>α_t = f(t)/f(t−1)</code> — tỷ số liền kề.</li>
+<li><code>np.clip(ratios, 1 - max_beta, 1)</code>: cắt <code>α_t</code> về <code>[0.001, 1]</code> để <code>β_t ≤ 0.999</code>. Với T=200, chỉ <strong>1</strong> giá trị bị clip (tại <code>t=200</code>).</li>
+<li><code>np.cumprod(alpha)</code>: tích lũy tích — <code>ᾱ_t = ∏ α_s</code>, tức "độ rõ còn lại" của ảnh gốc tại bước <code>t</code>. Giảm monotone từ 1 về ~0.</li>
+</ul>
+
+<div class="tip">
+<div class="label">Mini-glossary</div>
+<ul>
+<li><strong>Forward process</strong>: quy trình thêm nhiễu Gaussian theo lịch trình. Không học gì cả — chỉ theo schedule.</li>
+<li><strong>Reverse process</strong>: quy trình gỡ nhiễu từng bước. Model học dự đoán nhiễu để trừ đi.</li>
+<li><strong>Variance schedule</strong>: lịch trình <code>β_t</code> — lượng nhiễu thêm tại mỗi bước. Cosine tốt hơn linear cho ảnh.</li>
+<li><strong>ᾱ_t (alpha_bar)</strong>: tích lũy <code>α_s</code> từ 1 đến <code>t</code>. Đo "độ rõ còn lại" của ảnh gốc.</li>
+</ul>
+</div>
+
+<h3>Block 2: Forward shortcut q(x_t | x_0)</h3>
+<pre class="code"><code class="language-python">def q_sample_numpy(x0, t, noise, alpha_bar):
+    ab = alpha_bar[t].reshape(-1, 1, 1, 1)
+    return np.sqrt(ab) * x0 + np.sqrt(1.0 - ab) * noise</code></pre>
+<p><strong>Giải thích:</strong></p>
+<ul>
+<li><code>alpha_bar[t]</code>: lấy <code>ᾱ_t</code> cho từng timestep trong batch <code>t</code>.</li>
+<li><code>.reshape(-1, 1, 1, 1)</code>: reshape về <code>(batch, 1, 1, 1)</code> để broadcast với ảnh <code>x0</code> shape <code>(batch, H, W, C)</code>.</li>
+<li><code>np.sqrt(ab) * x0 + np.sqrt(1.0 - ab) * noise</code>: chính là Eq. 17-6 — <code>x_t = √ᾱ_t · x₀ + √(1−ᾱ_t) · ε</code>. Trung bình <code>√ᾱ·x₀</code>, nhiễu có độ lệch chuẩn <code>√(1−ᾱ)</code>.</li>
+</ul>
+
+<div class="tip">
+<div class="label">Tại sao gọi là "shortcut"?</div>
+<p>Forward process gốc là chain Markov: <code>x₁ → x₂ → ... → x_t</code>, mỗi bước thêm một ít nhiễu. Nhưng vì chain các Gaussian vẫn là Gaussian, ta có closed-form: nhảy thẳng từ <code>x₀</code> tới <code>x_t</code> mà không cần mô phỏng <code>t</code> bước. Đây là lý do train chỉ cần <strong>1 lần sample nhiễu</strong> mỗi mẫu, tiết kiệm compute rất nhiều.</p>
+</div>
+
+<h3>Block 3: U-Net time-conditioned (giới thiệu, không chạy ở đây)</h3>
+<pre class="code"><code class="language-python"># Chỉ giới thiệu — cần TensorFlow để chạy
+def build_noise_predictor(T=200, base_channels=32, time_dim=64):
+    # Input: ảnh nhiễu (28, 28, 1) + timestep (scalar)
+    image_in = L.Input(shape=(28, 28, 1), name="X_noisy")
+    time_in = L.Input(shape=(), dtype="int32", name="time")
+
+    # Time embedding: sinusoidal → Dense → project vào từng stage
+    time_emb = sinusoidal_time_embedding(time_in, time_dim)
+    time_emb = L.Dense(time_dim, activation="swish")(time_emb)
+    time_emb = L.Dense(time_dim, activation="swish")(time_emb)
+
+    # Encoder: inject time vào 3 stage (28→14→7)
+    h1 = L.Conv2D(32, 3, padding="same")(image_in)
+    t1 = L.Dense(32)(time_emb); t1 = L.Reshape((1, 1, 32))(t1)
+    h1 = L.Add()([h1, t1])  # ← time conditioning #1
+
+    d1 = L.Conv2D(64, 3, strides=2, padding="same")(h1)  # 14x14
+    t2 = L.Dense(64)(time_emb); t2 = L.Reshape((1, 1, 64))(t2)
+    d1 = L.Add()([d1, t2])  # ← time conditioning #2
+
+    d2 = L.Conv2D(128, 3, strides=2, padding="same")(d1)  # 7x7
+    t3 = L.Dense(128)(time_emb); t3 = L.Reshape((1, 1, 128))(t3)
+    mid = L.Add()([d2, t3])  # ← time conditioning #3
+
+    # Decoder: transposed conv + skip connections
+    u1 = L.Conv2DTranspose(64, 4, strides=2, padding="same")(mid)
+    u1 = L.Concatenate()([u1, d1])  # skip connection
+    u0 = L.Conv2DTranspose(32, 4, strides=2, padding="same")(u1)
+    u0 = L.Concatenate()([u0, h1])  # skip connection
+
+    noise_out = L.Conv2D(1, 3, padding="same", name="predicted_noise")(u0)
+    return tf.keras.Model({"X_noisy": image_in, "time": time_in}, noise_out)</code></pre>
+<p><strong>Giải thích:</strong></p>
+<ul>
+<li><strong>Input kép</strong>: ảnh nhiễu <code>x_t</code> + timestep <code>t</code>. Model cần biết "đang gỡ nhiễu ở mức nào".</li>
+<li><strong>Sinusoidal time embedding</strong>: biến timestep (số nguyên) thành vector <code>dim=64</code> theo phong cách Transformer — model "biết" <code>t</code> mà không cần bảng embedding lớn.</li>
+<li><strong>Time conditioning</strong>: inject time embedding vào 3 stage của U-Net bằng <code>Add</code>. Không có <code>t</code>, model không phân biệt được cùng <code>x_t</code> ở mức nhiễu khác nhau.</li>
+<li><strong>Skip connections</strong>: nối feature map cùng độ phân giải giữa encoder và decoder — giữ chi tiết không gian.</li>
+<li><strong>Output</strong>: nhiễu <code>ε_θ(x_t, t)</code> được dự đoán, cùng shape <code>(28, 28, 1)</code> với input.</li>
+</ul>
+
+<h3>Block 4: Reverse sampling</h3>
+<pre class="code"><code class="language-python"># Chỉ giới thiệu — cần TensorFlow để chạy
+def generate(model, T, alpha, alpha_bar, beta, batch_size=16, seed=42):
+    tf.random.set_seed(seed)
+    x = tf.random.normal([batch_size, 28, 28, 1])  # pure noise
+
+    for t in range(T, 0, -1):  # T → 1
+        t_batch = tf.fill([batch_size], t)
+        predicted_noise = model({"X_noisy": x, "time": t_batch}, training=False)
+
+        a = tf.cast(alpha[t], tf.float32)
+        b = tf.cast(beta[t], tf.float32)
+        ab = tf.cast(alpha_bar[t], tf.float32)
+
+        # z = 0 khi t = 1 (bước cuối phải về x₀ sạch)
+        z = tf.random.normal(tf.shape(x)) if t > 1 else tf.zeros_like(x)
+
+        # Reverse step: chuẩn hóa + trừ nhiễu dự đoán + thêm nhiễu mới
+        x = (1.0 / tf.sqrt(a)) * (x - (b / tf.sqrt(1.0 - ab)) * predicted_noise) + tf.sqrt(b) * z
+
+    # Đổi thang [-1, 1] → [0, 1] rồi clip
+    return tf.clip_by_value((x + 1.0) / 2.0, 0.0, 1.0)</code></pre>
+<p><strong>Giải thích:</strong></p>
+<ul>
+<li><strong>Khởi tạo</strong>: <code>x</code> là pure noise <code>N(0, I)</code> — chưa có thông tin ảnh nào.</li>
+<li><strong>Vòng lặp</strong>: từ <code>T</code> về <code>1</code>, mỗi bước 1 lần gọi model.</li>
+<li><strong>Reverse step</strong>: (1) chuẩn hóa <code>1/√α_t</code>, (2) trừ phần nhiễu đã dự đoán <code>(β_t/√(1−ᾱ_t))·ε_θ</code>, (3) thêm nhiễu mới <code>√β_t·z</code>.</li>
+<li><strong>z = 0 khi t = 1</strong>: bước cuối phải về <code>x₀</code> sạch, thêm noise nữa sẽ làm bẩn kết quả.</li>
+<li><strong>Clip</strong>: đổi thang <code>[-1, 1]</code> về <code>[0, 1]</code> rồi cắt giá trị về đúng khoảng.</li>
+</ul>
+</section>
+
+<!-- ============== SECTION 05: MATHEMATICAL FOUNDATIONS ============== -->
+<section class="card" id="s5">
+<h2><span class="step-no">BƯỚC 05</span> Nền tảng toán học</h2>
+<p class="purpose">Bốn công thức giải thích toàn bộ hành vi của DDPM, quay lại ẩn dụ cửa sổ kính mờ ở Bước 01.</p>
+
+<h3>Công thức 1: Cosine variance schedule <span style="font-size:12px;color:var(--c0);font-weight:700;">ESSENTIAL</span></h3>
+<div class="math-box">
+<div class="m-label">Cosine Schedule (Eq. 17-7)</div>
+$$f(t)=\cos^2\!\left(\frac{t/T+s}{1+s}\cdot\frac{\pi}{2}\right),\qquad \alpha_t=\mathrm{clip}\!\left(\frac{f(t)}{f(t-1)},\,1-\beta_{\max},\,1\right)$$
+$$\beta_t=1-\alpha_t,\qquad \bar\alpha_t=\prod_{s=1}^{t}\alpha_s$$
+</div>
+<p><strong>Ý nghĩa (quay lại ẩn dụ cửa sổ):</strong></p>
+<ul>
+<li><code>f(t)</code> đo "độ trong của kính" tại thời điểm <code>t</code>. Tại <code>t=0</code>, kính trong veo (<code>f ≈ 1</code>); tại <code>t=T</code>, kính mờ hoàn toàn (<code>f ≈ 0</code>).</li>
+<li><code>α_t = f(t)/f(t−1)</code>: tỷ lệ "độ trong" giữa hai bước liền kề. Nếu <code>α_t = 0.99</code>, kính mất 1% độ trong ở bước này.</li>
+<li><code>β_t = 1 − α_t</code>: lượng sương mù phun thêm. Cosine schedule giữ <code>β</code> nhỏ ở đầu (chi tiết tranh sống lâu), tăng nhanh ở giữa, rồi giảm lại ở cuối.</li>
+<li><code>ᾱ_t = ∏ α_s</code>: độ trong tích lũy. Tại <code>t=100</code> (T=200), <code>ᾱ ≈ 0.494</code> — kính còn khoảng 50% độ trong.</li>
+</ul>
+<table>
+<thead><tr><th>Ký hiệu</th><th>Ý nghĩa</th><th>Ánh xạ code</th></tr></thead>
+<tbody>
+<tr><td class="mono">$f(t)$</td><td>Độ trong tại bước t</td><td><code>f = np.cos(...)**2</code></td></tr>
+<tr><td class="mono">$\alpha_t$</td><td>Tỷ lệ độ trong liền kề</td><td><code>alpha[1:] = np.clip(ratios, ...)</code></td></tr>
+<tr><td class="mono">$\beta_t$</td><td>Lượng nhiễu thêm</td><td><code>beta = 1 - alpha</code></td></tr>
+<tr><td class="mono">$\bar\alpha_t$</td><td>Độ trong tích lũy</td><td><code>alpha_bar = np.cumprod(alpha)</code></td></tr>
+</tbody>
+</table>
+
+<h3>Công thức 2: Forward shortcut <span style="font-size:12px;color:var(--c0);font-weight:700;">ESSENTIAL</span></h3>
+<div class="math-box">
+<div class="m-label">Closed-form q(x_t | x_0) — Eq. 17-6</div>
+$$q(x_t\mid x_0)=\mathcal{N}\!\left(x_t;\ \sqrt{\bar\alpha_t}\,x_0,\ (1-\bar\alpha_t)\mathbf{I}\right)\quad\Longleftrightarrow\quad x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\varepsilon$$
+</div>
+<p><strong>Ý nghĩa (quay lại ẩn dụ):</strong></p>
+<ul>
+<li>Chain các Gaussian vẫn là Gaussian — nên ta có closed-form, không cần mô phỏng từng bước.</li>
+<li><code>√ᾱ_t · x₀</code>: phần tín hiệu còn lại. Tại <code>t=100</code>, <code>√ᾱ ≈ 0.703</code> — tranh còn khoảng 70% độ rõ.</li>
+<li><code>√(1−ᾱ_t) · ε</code>: phần nhiễu thêm. Tại <code>t=100</code>, <code>√(1−ᾱ) ≈ 0.711</code> — sương mù chiếm khoảng 71%.</li>
+<li>Tại <code>t=200</code>, <code>√ᾱ ≈ 0.0002</code> — tranh gần như biến mất, chỉ còn pure noise.</li>
+</ul>
+<p><strong>Tại sao quan trọng?</strong> Train chỉ cần <strong>1 lần sample nhiễu</strong> mỗi mẫu, không cần mô phỏng 200 bước. Tiết kiệm compute rất nhiều.</p>
+
+<h3>Công thức 3: Noise prediction loss <span style="font-size:12px;color:var(--c0);font-weight:700;">ESSENTIAL</span></h3>
+<div class="math-box">
+<div class="m-label">Training Objective</div>
+$$L=\mathbb{E}_{t,x_0,\varepsilon}\left[\left\|\varepsilon-\varepsilon_\theta\!\left(x_t,\ t\right)\right\|^2\right]\quad\xrightarrow{\text{Huber}}\quad \mathrm{Huber}\!\left(\varepsilon,\ \varepsilon_\theta(x_t,t)\right)$$
+</div>
+<p><strong>Ý nghĩa:</strong></p>
+<ul>
+<li>Model học <strong>dự đoán nhiễu</strong> <code>ε</code>, không học dự đoán ảnh. Đây là regression thuần — ổn định hơn GAN (adversarial) và VAE (ELBO).</li>
+<li><code>ε_θ(x_t, t)</code>: nhiễu dự đoán bởi U-Net, nhận input <code>(x_t, t)</code>.</li>
+<li><strong>Huber loss</strong>: bình phương sai nhỏ, tuyến tính sai lớn — ổn định hơn MSE, tránh gradient explosion.</li>
+</ul>
+
+<h3>Bảng trắc nghiệm: Key timesteps (T=200, số liệu NumPy tự chạy)</h3>
+<p>Schedule theo tỉ lệ <code>t/T</code> — dưới đây là các mốc kiểm chứng được tính lại bằng chính <code>cosine_variance_schedule()</code>, khớp <code>tests/self_test.py</code>:</p>
+<table>
+<thead><tr><th>t</th><th>α_t</th><th>β_t</th><th>ᾱ_t</th><th>√ᾱ_t</th><th>Ghi chú (T=200)</th></tr></thead>
+<tbody>
+<tr><td>0</td><td>1</td><td>0</td><td>1</td><td>1</td><td>x₀ sạch hoàn toàn</td></tr>
+<tr><td>1</td><td>0.999745</td><td>0.000254989</td><td>0.999745</td><td>0.9999</td><td>β₁ rất nhỏ — gần như chưa nhiễu</td></tr>
+<tr><td>10</td><td>0.99865</td><td>0.00135022</td><td>0.992007</td><td>0.996</td><td>mới mất ~0.8% tín hiệu</td></tr>
+<tr><td>50</td><td>0.993467</td><td>0.00653321</td><td>0.847012</td><td>0.9203</td><td>chi tiết chính còn rõ</td></tr>
+<tr><td>100</td><td>0.984465</td><td>0.0155346</td><td>0.493844</td><td>0.7027</td><td>t = T/2 — cân bằng tín hiệu/nhiễu</td></tr>
+<tr><td>150</td><td>0.963156</td><td>0.0368441</td><td>0.144272</td><td>0.3798</td><td>nhiễu lấn át</td></tr>
+<tr><td>188</td><td>0.852502</td><td>0.147498</td><td>0.00871812</td><td>0.09337</td><td>gần pure noise</td></tr>
+<tr><td>199</td><td>0.250015</td><td>0.749985</td><td>6.0718e-05</td><td>0.007792</td><td>còn sót ~0.006% tín hiệu</td></tr>
+<tr><td>200</td><td>0.001</td><td>0.999</td><td>6.0718e-08</td><td>0.0002464</td><td>β bị clip tại max_beta; ᾱ_T &lt; 1e-5 ✓</td></tr>
+</tbody>
+</table>
+
+<h3>So sánh T=200 vs T=4000 tại cùng tỉ lệ t/T</h3>
+<table>
+<thead><tr><th>t/T</th><th>t (T=200)</th><th>ᾱ_t</th><th>t (T=4000)</th><th>ᾱ_t</th><th>Ghi chú</th></tr></thead>
+<tbody>
+<tr><td>0.0</td><td>0</td><td>1</td><td>0</td><td>1</td><td>ᾱ₀ = 1</td></tr>
+<tr><td>0.1</td><td>20</td><td>0.972093</td><td>400</td><td>0.972093</td><td>cùng tỉ lệ → cùng ᾱ</td></tr>
+<tr><td>0.25</td><td>50</td><td>0.847012</td><td>1000</td><td>0.847011</td><td>chênh lệch chỉ do float32</td></tr>
+<tr><td>0.5</td><td>100</td><td>0.493844</td><td>2000</td><td>0.493843</td><td>tín hiệu ≈ nhiễu (SNR ≈ 1)</td></tr>
+<tr><td>0.75</td><td>150</td><td>0.144272</td><td>3000</td><td>0.144272</td><td>identical</td></tr>
+<tr><td>0.9</td><td>180</td><td>0.0240917</td><td>3600</td><td>0.0240917</td><td>identical</td></tr>
+<tr><td>1.0</td><td>200</td><td>6.0718e-08</td><td>4000</td><td>1.51798e-10</td><td>T lớn → ᾱ_T nhỏ hơn nữa</td></tr>
+</tbody>
+</table>
+<p class="small">Schedule theo <strong>tỉ lệ</strong> t/T nên ᾱ gần như giống hệt nhau ở mọi t/T — T chỉ chia "độ phân giải" của chuỗi. T=4000 có ᾱ_T = 1.52e-10 (nhỏ hơn), và 20× số model call mỗi sample.</p>
+
+<h3>Công thức 4: Reverse step <span style="font-size:12px;color:var(--c1);font-weight:700;">USEFUL</span></h3>
+<div class="math-box">
+<div class="m-label">Ancestral Sampling</div>
+$$x_{t-1}=\frac{1}{\sqrt{\alpha_t}}\left(x_t-\frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\,\varepsilon_\theta(x_t,t)\right)+\sqrt{\beta_t}\,z,\qquad z\sim\mathcal{N}(0,\mathbf{I})\ \text{if}\ t&gt;1,\ \text{else}\ z=0$$
+</div>
+<p><strong>Ý nghĩa (quay lại ẩn dụ):</strong></p>
+<ul>
+<li><code>1/√α_t</code>: chuẩn hóa — hiệu chỉnh độ trong sau khi trừ nhiễu.</li>
+<li><code>(β_t/√(1−ᾱ_t)) · ε_θ</code>: trừ phần nhiễu đã dự đoán. Hệ số <code>β_t/√(1−ᾱ_t)</code> điều chỉnh lượng trừ tùy mức nhiễu.</li>
+<li><code>√β_t · z</code>: thêm một ít nhiễu mới — giữ tính stochastic, tránh overfit vào một trajectory cố định.</li>
+<li><strong>z = 0 khi t = 1</strong>: bước cuối phải về <code>x₀</code> sạch. Thêm noise nữa sẽ làm bẩn kết quả.</li>
+</ul>
+
+<div class="tip">
+<div class="label">Tóm tắt 4 công thức</div>
+<ul>
+<li><strong>Cosine schedule</strong>: lịch trình phun sương tối ưu — giữ chi tiết sống lâu ở đầu, cắt mạnh ở giữa.</li>
+<li><strong>Forward shortcut</strong>: nhảy thẳng từ <code>x₀</code> tới <code>x_t</code> — train nhanh, không cần mô phỏng từng bước.</li>
+<li><strong>Noise prediction</strong>: học dự đoán nhiễu, không học ảnh — regression thuần, ổn định.</li>
+<li><strong>Reverse step</strong>: gỡ nhiễu từng bước, thêm nhiễu mới để giữ stochastic, <code>z=0</code> ở bước cuối.</li>
+</ul>
+</div>
+</section>
+
+<!-- ============== SECTION 06: INTERNAL MECHANISM ============== -->
+<section class="card" id="s6">
+<h2><span class="step-no">BƯỚC 06</span> Cơ chế bên trong</h2>
+<p class="purpose">WHY / WHAT / HOW / WHAT-IF — kết nối intuition với code, tách biệt proven vs empirical.</p>
+
+<h3>WHY: Tại sao DDPM ổn định hơn GAN?</h3>
+<p><strong>GAN</strong>: generator và discriminator đối kháng — equilibrium khó, mode collapse. Loss oscillate, gradient không ổn định.</p>
+<p><strong>DDPM</strong>: regression thuần — dự đoán <code>ε</code> với Huber loss. Không equilibrium, gradient ổn định, loss giảm smooth. <em>Tự kiểm chứng:</em> train GAN 17.5 vs DDPM 17.6 cùng epochs — GAN loss oscillate, DDPM loss giảm monoton.</p>
+
+<h3>WHAT: Bản chất của reverse process là gì?</h3>
+<p>Mô hình hóa <code>p_θ(x_{t−1}|x_t)</code> Gaussian với mean phụ thuộc <code>ε_θ(x_t,t)</code>. Sampling = ancestral: từ <code>N(0,I)</code> lặp <code>T</code> bước. Mỗi bước "subtract noise đã predict + add một ít noise mới".</p>
+<p><strong>Reverse không deterministic</strong> — <code>z</code> khác nhau → sample khác (giống VAE sampling). Riêng <code>t=1</code> thì <code>z=0</code> để về <code>x₀</code> sạch.</p>
+
+<h3>HOW: Làm sao verify schedule đúng mà không cần train?</h3>
+<ol>
+<li>Chạy <code>tests/self_test.py</code> — shapes <code>(T+1,)</code>, <code>ᾱ</code> monotone ↓, <code>ᾱ_T &lt; 1e-5</code>.</li>
+<li>Đối chiếu figure <code>outputs/17_6_ddpm_cosine_schedule.png</code>.</li>
+<li>Tính <code>t/T=0.5</code> → <code>ᾱ ≈ 0.494</code> cả <code>T=200</code> và <code>T=4000</code>.</li>
+</ol>
+<p>Không cần TensorFlow — chỉ NumPy.</p>
+
+<h3>WHAT-IF: Nếu bỏ time embedding thì sao?</h3>
+<p>Model thấy <code>x_t</code> nhưng không biết mức nhiễu. Cùng <code>x_t</code> (ví dụ 50% signal) với step khác nhau không phân biệt được → đoán mù mức nhiễu → loss cao, sampling sai.</p>
+<p><strong>Trong code</strong>: 3 chỗ time embedding được <code>Add</code> vào U-Net (t1, t2, t3). Bỏ cả 3 → model không hội tụ.</p>
+
+<div class="warn">
+<div class="label">Bẫy thường gặp</div>
+<ol>
+<li><strong>Quên time conditioning</strong> → model không biết mức nhiễu, sampling vỡ.</li>
+<li><strong>Linear schedule</strong> khi ảnh → details mất sớm, dùng cosine.</li>
+<li><strong>T lớn nhưng không distill</strong> → 4000 forward passes/sample, chậm.</li>
+<li><strong>Sai reverse formula</strong> (quên <code>1/√α_t</code> hoặc <code>β_t/√(1−ᾱ_t)</code>) → samples mờ/noise.</li>
+<li><strong>Data [0,1] nhưng reverse clip sai</strong> → lệch brightness.</li>
+</ol>
+</div>
+
+<h3>Knowledge Map — DDPM trong bản đồ chương 17</h3>
+<div class="kmap">
+<span class="knode">17.4 VAE — probabilistic latent</span>
+<span class="karrow">→</span>
+<span class="knode">17.6 DDPM — iterative denoising</span>
+<span class="karrow">→</span>
+<span class="knode">ch19 deployment</span>
+</div>
+<ul>
+<li><strong>17.1–17.3 AE / Denoising AE:</strong> reconstruction 1-step, không sampling chain.</li>
+<li><strong>17.4 VAE:</strong> sample 1-pass qua latent z — blur do Gaussian assumption / ELBO.</li>
+<li><strong>17.5 GAN:</strong> generator 1-pass, adversarial loss — unstable, mode collapse.</li>
+<li><strong>17.6 DDPM (bài này):</strong> bridge — dùng U-Net-like conv (giống 17.2), noise injection (giống 17.3), nhưng objective = <em>predict noise</em> để reverse, không reconstruct/adversarial.</li>
+<li><strong>17.7 exercises:</strong> tổng hợp; <strong>ch19 deployment:</strong> distill T → few-step (DDIM/consistency), export ONNX/TFLite, batch sampling trên GPU.</li>
+</ul>
+<p class="small">Cùng là likelihood-based generative với VAE, nhưng VAE compress vào latent rồi decode 1-pass; DDPM giữ không gian dữ liệu và gỡ nhiễu T bước — chất lượng cao hơn nhưng chậm hơn.</p>
+
+<h3>So sánh với anh em cùng chương</h3>
+<table>
+<thead><tr><th>Bài</th><th>Sampling</th><th>Objective</th><th>Đặc điểm</th></tr></thead>
+<tbody>
+<tr><td>17.3 Denoising AE</td><td>1-step reconstruct</td><td>reconstruct <code>x̂₀</code> từ <code>x̃</code></td><td>không sampling chain</td></tr>
+<tr><td>17.4 VAE</td><td>1-pass qua latent z</td><td>ELBO (recon + KL)</td><td>blur do Gaussian assumption</td></tr>
+<tr><td>17.5 GAN</td><td>1-pass generator</td><td>adversarial min-max</td><td>unstable, mode collapse</td></tr>
+<tr><td><strong>17.6 DDPM</strong></td><td>T-step reverse chain</td><td>regression noise (Huber)</td><td>ổn định, chất lượng cao, chậm O(T)</td></tr>
+<tr><td>DDIM (ngoài scope)</td><td>few-step cùng weights</td><td>—</td><td>distill để deploy nhanh</td></tr>
+</tbody>
+</table>
+</section>
+
+<!-- ============== SECTION 07: EXPERIMENTS ============== -->
+<section class="card" id="s7">
+<h2><span class="step-no">BƯỚC 07</span> Thí nghiệm</h2>
+<p class="purpose">Predict-first: đoán trước khi chạy, rồi kiểm tra. Mỗi thí nghiệm có một knob để vặn.</p>
+
+<div class="exp">
+<div class="exp-title">Thí nghiệm 1: Cosine vs Linear schedule</div>
+<div class="exp-goal">Mục tiêu: hiểu tại sao cosine tốt hơn linear cho ảnh.</div>
+<p><strong>Predict first:</strong> Trước khi chạy, bạn đoán gì? Nếu dùng linear schedule (<code>β_t</code> tăng đều từ <code>1e-4</code> đến <code>0.02</code>), <code>ᾱ_t</code> sẽ giảm nhanh hơn hay chậm hơn cosine ở đầu?</p>
+<p><strong>Knob:</strong> Thay đổi hàm schedule. Thử linear: <code>beta = np.linspace(1e-4, 0.02, T)</code>.</p>
+<p><strong>Observation:</strong> Linear làm <code>ᾱ</code> giảm nhanh ở đầu — chi tiết tranh "chết" sớm. Cosine giữ <code>ᾱ</code> cao ở đầu/cuối, cắt mạnh ở giữa — structure (edges, texture) sống lâu hơn.</p>
+<details>
+<summary>Answer key</summary>
+<p>Linear: <code>β_t</code> tăng đều → nhiễu vào quá nhanh ở đầu. Cosine: <code>ᾱ_t = f(t)/f(0)</code> với <code>f = cos²</code> — giữ tín hiệu lâu ở early timesteps, cắt mạnh ở mid. Ảnh cần structure sống lâu hơn; linear làm details "chết" sớm → samples kém.</p>
+</details>
+</div>
+
+<div class="exp">
+<div class="exp-title">Thí nghiệm 2: T=200 vs T=4000</div>
+<div class="exp-goal">Mục tiêu: hiểu trade-off quality/latency.</div>
+<p><strong>Predict first:</strong> Nếu tăng <code>T</code> từ 200 lên 4000, <code>ᾱ_T</code> sẽ nhỏ hơn hay lớn hơn? Sampling sẽ nhanh hơn hay chậm hơn?</p>
+<p><strong>Knob:</strong> Thay đổi <code>T</code> trong <code>cosine_variance_schedule(T=?)</code>.</p>
+<p><strong>Observation:</strong> <code>T=4000</code> có <code>ᾱ_T = 1.52e-10</code> (nhỏ hơn <code>T=200</code>'s <code>6.07e-08</code>), nhưng sampling chậm 20× (4000 model calls vs 200).</p>
+<details>
+<summary>Answer key</summary>
+<p>Schedule theo tỉ lệ <code>t/T</code> nên <code>ᾱ</code> gần như giống hệt nhau ở mọi <code>t/T</code>. <code>T</code> chỉ chia "độ phân giải" của chuỗi. <code>T=4000</code> có <code>ᾱ_T</code> nhỏ hơn nữa, và 20× số model call mỗi sample. Trade-off: quality ↑, latency linear ↑.</p>
+</details>
+</div>
+
+<div class="exp">
+<div class="exp-title">Thí nghiệm 3: Bỏ time embedding</div>
+<div class="exp-goal">Mục tiêu: kiểm tra time conditioning có bắt buộc không.</div>
+<p><strong>Predict first:</strong> Nếu bỏ 3 chỗ <code>Add</code> time embedding trong U-Net, model có học được không?</p>
+<p><strong>Knob:</strong> Comment out 3 dòng <code>h1 = L.Add()([h1, t1])</code>, <code>d1 = L.Add()([d1, t2])</code>, <code>mid = L.Add()([d2, t3])</code>.</p>
+<p><strong>Observation:</strong> Loss không giảm, sampling ra noise. Model thấy <code>x_t</code> nhưng không biết mức nhiễu → đoán mù.</p>
+<details>
+<summary>Answer key</summary>
+<p>Model thấy <code>x_t</code> nhưng không biết mức nhiễu. Cùng <code>x_t</code> (ví dụ 50% signal) với step khác nhau không phân biệt được → đoán mù mức nhiễu → loss cao, sampling sai. Time embedding bắt buộc.</p>
+</details>
+</div>
+
+<div class="exp">
+<div class="exp-title">Thí nghiệm 4: z = 0 ở t = 1</div>
+<div class="exp-goal">Mục tiêu: hiểu tại sao bước cuối không thêm noise.</div>
+<p><strong>Predict first:</strong> Nếu ở <code>t=1</code> ta vẫn thêm <code>z ~ N(0,I)</code>, ảnh sinh ra sẽ sắc nét hơn hay mờ hơn?</p>
+<p><strong>Knob:</strong> Thay đổi dòng <code>z = tf.random.normal(...) if t > 1 else tf.zeros_like(x)</code> thành <code>z = tf.random.normal(tf.shape(x))</code> (luôn thêm noise).</p>
+<p><strong>Observation:</strong> Ảnh mờ hơn, brightness lệch. Bước cuối thêm noise làm bẩn <code>x₀</code> sạch.</p>
+<details>
+<summary>Answer key</summary>
+<p>Bước cuối phải về <code>x₀</code> sạch. Thêm noise nữa sẽ làm bẩn kết quả. <code>z=0</code> ở <code>t=1</code> là bắt buộc.</p>
+</details>
+</div>
+</section>
+
+<!-- ============== SECTION 08: ENGINEERING ============== -->
+<section class="card" id="s8">
+<h2><span class="step-no">BƯỚC 08</span> Engineering thực tế</h2>
+<p class="purpose">Production pipeline, hyperparameters, failure modes, và self-check quiz.</p>
+
+<h3>Production pipeline fit</h3>
+<p>DDPM thường được dùng trong các pipeline sau:</p>
+<ul>
+<li><strong>Text-to-image</strong>: Stable Diffusion, DALL-E 2 — sinh ảnh từ mô tả text. Dùng classifier-free guidance để điều khiển.</li>
+<li><strong>Image inpainting</strong>: điền vùng khuyết của ảnh. Mask vùng cần điền, chạy reverse từ noise.</li>
+<li><strong>Super-resolution</strong>: upscale ảnh thấp phân giải. Condition trên ảnh LR, sinh ảnh HR.</li>
+<li><strong>Video generation</strong>: sinh video ngắn. Extend DDPM sang 3D (time + space).</li>
+</ul>
+
+<h3>Key hyperparameters &amp; sensible defaults</h3>
+<table>
+<thead><tr><th>Hyperparameter</th><th>Default</th><th>Ghi chú</th></tr></thead>
+<tbody>
+<tr><td><code>T</code> (timesteps)</td><td>200 (teaching)</td><td>1000-4000 cho production. T↑ → quality↑, latency linear↑.</td></tr>
+<tr><td><code>schedule</code></td><td>cosine</td><td><code>s=0.008, max_beta=0.999</code>. Linear chỉ dùng làm baseline.</td></tr>
+<tr><td><code>model_capacity</code></td><td>32→64→128</td><td>U-Net channels. Capacity nhỏ → ảnh blur.</td></tr>
+<tr><td><code>optimizer</code></td><td>Nadam lr=1e-3</td><td>Adam + Nesterov momentum. Loss Huber spike = lr quá cao.</td></tr>
+<tr><td><code>loss</code></td><td>Huber</td><td>Ổn định hơn MSE. Dùng MSE cũng OK nhưng dễ spike.</td></tr>
+<tr><td><code>batch_size</code></td><td>32</td><td>64-128 cho GPU. Memory-bound với U-Net lớn.</td></tr>
+<tr><td><code>epochs</code></td><td>5 (teaching)</td><td>100-1000 cho production. Dùng early stopping.</td></tr>
+<tr><td><code>data_scale</code></td><td>[-1, 1]</td><td>Bắt buộc. Reverse clip [0,1] cuối thì train phải scale [-1,1].</td></tr>
+</tbody>
+</table>
+
+<h3>Common failure modes</h3>
+<ul>
+<li><strong>Ảnh mờ (blurry)</strong>: (1) có time embedding không? (2) data đã scale [-1,1] rồi clip [0,1] cuối chưa? (3) reverse formula đủ <code>1/√α_t</code> và <code>β_t/√(1−ᾱ_t)</code> chưa? (4) <code>z=0</code> ở <code>t=1</code> chưa? (5) U-Net capacity quá nhỏ / epochs chưa đủ? (6) <code>T</code> quá thấp → nhiễu không gỡ hết?</li>
+<li><strong>Loss không giảm</strong>: kiểm tra learning rate (giảm xuống <code>1e-4</code>), batch size (tăng lên 64), hoặc thêm gradient clipping.</li>
+<li><strong>Mode collapse</strong>: DDPM ít bị hơn GAN, nhưng nếu xảy ra, tăng <code>T</code> hoặc thêm classifier-free guidance.</li>
+<li><strong>NaN loss</strong>: learning rate quá cao, hoặc data chưa scale đúng. Kiểm tra <code>x0 ∈ [-1, 1]</code>.</li>
+</ul>
+
+<h3>Trade-offs at scale</h3>
+<ul>
+<li><strong>Quality vs latency</strong>: <code>T</code> lớn mượt chậm. Production typical <code>T=1000</code> rồi distill 10-50 steps (DDIM, consistency models).</li>
+<li><strong>Model size vs speed</strong>: U-Net lớn → chất lượng cao nhưng chậm. Distill sang model nhỏ hơn (knowledge distillation).</li>
+<li><strong>Cosine vs linear</strong>: cosine ổn định hơn linear ở đầu/cuối. Linear chỉ nên dùng làm baseline so sánh.</li>
+</ul>
+
+<h3>Self-check quiz</h3>
+<ol>
+<li><strong>Question:</strong> Cosine schedule khác linear schedule ở điểm nào? Vì sao tốt hơn cho ảnh? <strong>Answer:</strong> Linear: <code>β_t</code> tăng đều — nhiễu vào quá nhanh ở đầu. Cosine: <code>ᾱ_t = f(t)/f(0)</code> với <code>f = cos²</code> — giữ tín hiệu lâu ở early timesteps, cắt mạnh ở mid. Ảnh cần structure sống lâu hơn.</li>
+<li><strong>Question:</strong> Vì sao <code>q(x_t|x_0)</code> cho phép sample trực tiếp <code>x_t</code> mà không lặp <code>t</code> bước? <strong>Answer:</strong> Chain các Gaussian vẫn là Gaussian — closed-form: <code>x_t = √ᾱ_t·x₀ + √(1−ᾱ_t)·ε</code>. Train chỉ cần 1 random noise per sample.</li>
+<li><strong>Question:</strong> Noise predictor nhận input gì? Time embedding đóng vai trò gì? <strong>Answer:</strong> Input: <code>(x_t, t)</code>. Sinusoidal embedding → Dense → project vào 3 stage của U-Net. Không có <code>t</code>, model không phân biệt được cùng <code>x_t</code> ở mức nhiễu khác nhau.</li>
+<li><strong>Question:</strong> Reverse step dùng công thức gì? Vì sao <code>z=0</code> khi <code>t=1</code>? <strong>Answer:</strong> <code>x_{t−1} = (1/√α_t)(x_t − (β_t/√(1−ᾱ_t))·ε_θ) + √β_t·z</code>. <code>z=0</code> ở bước cuối để về <code>x₀</code> sạch, thêm noise nữa sẽ làm bẩn kết quả.</li>
+<li><strong>Question:</strong> DDPM thắng GAN ở điểm nào? Thua ở điểm nào? <strong>Answer:</strong> Thắng: ổn định (regression thuần, không equilibrium), chất lượng cao (không mode collapse). Thua: chậm (<code>O(T)</code> model calls/sample, GAN 1-pass).</li>
+<li><strong>Question:</strong> Khi nào cần distill (DDIM, consistency models)? <strong>Answer:</strong> Khi deploy production cần latency thấp. Distill <code>T=1000</code> xuống 10-50 steps, giữ quality gần tương đương.</li>
+</ol>
+
+<div class="tip">
+<div class="label">Bài tiếp theo</div>
+<p>Bài 17.7 sẽ tổng hợp kiến thức chương 17 qua exercises. Chuẩn bị: đọc lại 4 công thức cốt lõi ở Bước 05, và suy nghĩ về câu hỏi: "Làm sao giảm <code>T</code> từ 1000 xuống 50 mà vẫn giữ chất lượng?"</p>
+</div>
+
+<h3>Mastery Assessment (L0–L4)</h3>
+<table>
+<thead><tr><th>Cấp</th><th>Tiêu chí</th></tr></thead>
+<tbody>
+<tr><td>L0 — Nhận biết</td><td>gọi đúng tên: cosine schedule, forward <code>q(x_t|x_0)</code>, time-conditioned <code>ε_θ</code>, reverse sampling</td></tr>
+<tr><td>L1 — Hiểu thuật ngữ</td><td>giải thích <code>ᾱ_t</code>, <code>β_t</code>, SNR, "độ rõ còn lại", vì sao reverse cần T model calls</td></tr>
+<tr><td>L2 — Vẽ &amp; giải thích</td><td>vẽ được forward + reverse process, giải thích <code>ᾱ_t = ∏(1−β_s)</code></td></tr>
+<tr><td>L3 — Code được</td><td>tự code <code>cosine_schedule()</code> và <code>reverse_step()</code>, sinh ảnh từ pure noise</td></tr>
+<tr><td>L4 — Ra quyết định</td><td>chọn <code>T=200</code> vs <code>T=4000</code> cho quality/speed; giải thích DDPM thắng GAN về quality, thua về speed — và khi nào distill/DDIM cần</td></tr>
+</tbody>
+</table>
+
+<h3>Checklist hoàn thành bài</h3>
+<ul>
+<li>Đã gõ lại từng dòng bằng tay, không copy-paste (18 ô typing notebook).</li>
+<li>Chạy đủ 18 ô, không lỗi, output khớp Kết quả mong đợi.</li>
+<li>Bước 4 in đúng <code>(201,) (201,) (201,)</code> và <code>ᾱ_T ≈ 6.0718e-08 &lt; 1e-5</code>.</li>
+<li>Giải thích được <code>ᾱ_t = np.cumprod(alpha)</code> ("độ rõ còn lại") và vì sao <code>β</code> bị clip tại <code>max_beta=0.999</code>.</li>
+<li>Viết lại được closed form Eq. 17-6 <code>x_t = √ᾱ·x0 + √(1−ᾱ)·ε</code> và giải thích vì sao train chỉ cần 1 lần sample noise.</li>
+<li>Chỉ ra được 3 chỗ time embedding được <code>Add</code> vào U-Net (t1, t2, t3) và hậu quả nếu bỏ time conditioning.</li>
+<li>Viết lại được reverse step <code>x = (1/√α)(x − (β/√(1−ᾱ))·ε_θ) + √β·z</code> và giải thích vì sao <code>z = 0</code> khi <code>t = 1</code>.</li>
+<li>Chạy được <code>tests/self_test.py</code> → <code>last_alpha_bar = 6.071800129348048e-08</code>.</li>
+</ul>
+
+<h3>Tóm tắt mang về</h3>
+<div class="outcomes">
+<div class="outcome"><span class="n">F1</span><strong>Cosine schedule</strong> — Eq. 17-7, <code>s=0.008, max_beta=0.999</code>; <code>ᾱ_T ≈ 6e-8</code> (T=200).</div>
+<div class="outcome"><span class="n">F2</span><strong>q(x_t|x_0) shortcut</strong> — <code>x_t = √ᾱ·x0 + √(1−ᾱ)·ε</code>; train 1-step sample.</div>
+<div class="outcome"><span class="n">F3</span><strong>Time-conditioned U-Net</strong> — sinusoidal embedding <code>Add</code> vào từng stage; Huber loss predict <code>ε</code>.</div>
+<div class="outcome"><span class="n">F4</span><strong>Reverse sampling</strong> — ancestral T steps, <code>z=0</code> ở <code>t=1</code>; T=200 teaching / 4000 book-scale.</div>
+</div>
+</section>
+
+<footer class="footer">
+Lesson 17.6 · DDPM: Denoising Diffusion Probabilistic Model · Chapter 17: Generative Models<br>
+Redesigned theo template 8 bước: Problem → Code → Output → Explain → Math → Mechanism → Experiment → Engineering
+</footer>
+
+</div>
+</body>
+</html>

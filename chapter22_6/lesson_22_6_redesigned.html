@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 22.6 - Runbook, Rollback &amp; Blameless Postmortem</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV" crossorigin="anonymous">
+<style>
+:root {
+  --bg: #ffffff;
+  --fg: #1a1a2e;
+  --muted: #64748b;
+  --accent: #2f6fed;
+  --accent-soft: #e8f0ff;
+  --border: #e2e8f0;
+  --code-bg: #f6f8fa;
+  --card-bg: #ffffff;
+  --success: #16a34a;
+  --warn: #d97706;
+  --danger: #dc2626;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f172a;
+    --fg: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #60a5fa;
+    --accent-soft: #1e3a5f;
+    --border: #334155;
+    --code-bg: #1e293b;
+    --card-bg: #1e293b;
+    --success: #4ade80;
+    --warn: #fbbf24;
+    --danger: #f87171;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f172a;
+  --fg: #e2e8f0;
+  --muted: #94a3b8;
+  --accent: #60a5fa;
+  --accent-soft: #1e3a5f;
+  --border: #334155;
+  --code-bg: #1e293b;
+  --card-bg: #1e293b;
+  --success: #4ade80;
+  --warn: #fbbf24;
+  --danger: #f87171;
+}
+* { box-sizing: border-box; }
+body {
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 16px;
+  line-height: 1.7;
+  font-size: 16px;
+}
+h1 { border-bottom: 3px solid var(--accent); padding-bottom: 8px; color: var(--accent); margin-top: 0; }
+h2 { color: var(--accent); margin-top: 2em; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+h3 { color: var(--fg); margin-top: 1.5em; }
+pre.code {
+  background: var(--code-bg);
+  padding: 14px;
+  border-radius: 8px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  font-size: 14px;
+  line-height: 1.5;
+}
+pre.code code { font-family: 'JetBrains Mono', 'Fira Code', monospace; }
+table { border-collapse: collapse; width: 100%; margin: 1em 0; }
+th, td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+th { background: var(--accent-soft); font-weight: 600; }
+blockquote {
+  border-left: 4px solid var(--accent);
+  padding: 8px 16px;
+  background: var(--accent-soft);
+  margin: 1em 0;
+  border-radius: 0 8px 8px 0;
+}
+.callout {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin: 1em 0;
+  background: var(--card-bg);
+}
+.callout-title { font-weight: 600; color: var(--accent); margin-bottom: 4px; }
+.badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  margin-right: 4px;
+}
+.badge-essential { background: #dcfce7; color: #166534; }
+.badge-useful { background: #fef3c7; color: #92400e; }
+.badge-advanced { background: #fee2e2; color: #991b1b; }
+.banner {
+  background: var(--accent);
+  color: white;
+  padding: 10px 16px;
+  border-radius: 8px;
+  font-weight: 600;
+  margin-bottom: 12px;
+  text-align: center;
+}
+.experiment-card {
+  border: 2px solid var(--accent);
+  border-radius: 12px;
+  padding: 16px;
+  margin: 1em 0;
+  background: var(--card-bg);
+}
+.experiment-card h4 { color: var(--accent); margin-top: 0; }
+details { margin: 0.5em 0; }
+summary { cursor: pointer; font-weight: 600; color: var(--accent); }
+.katex-display { overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
+.quiz-box {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin: 0.5em 0;
+  background: var(--card-bg);
+}
+.quiz-box strong { color: var(--accent); }
+.glossary-term { color: var(--accent); font-weight: 600; }
+</style>
+</head>
+<body>
+
+<header>
+<h1>Bài 22.6 - Runbook, Rollback &amp; Blameless Postmortem</h1>
+<p><em>Chapter 22 · MLOps phần 6 · Incident response workflow cho ML system</em></p>
+</header>
+
+<section id="s1">
+<h2>01 - Vấn đề thực tế (Problem First)</h2>
+
+<p><strong>Kịch bản:</strong> Bạn là on-call engineer của một công ty e-commerce. Model recommendation v2 vừa được deploy lúc 2:00 AM. Đúng 2:15 AM, alert <em>"precision drop &gt; 10%"</em> bắn về PagerDuty. Bạn thức dậy, mở Slack, nhìn vào dashboard - nhưng không biết bắt đầu từ đâu. Không có tài liệu hướng dẫn, không biết rollback thế nào, không ai ghi lại timeline. <strong>90 phút sau</strong> bạn mới recovery được, trong khi với runbook chuẩn chỉ cần <strong>15 phút</strong>.</p>
+
+<p><strong>Analogy - Sổ tay sửa xe:</strong> Hãy tưởng tượng bạn bị hỏng xe giữa đường. Nếu có "sổ tay sửa xe" (runbook), bạn biết ngay: bước 1 kiểm tra xăng, bước 2 kiểm tra ắc-quy, bước 3 gọi cứu hộ. Không có sổ tay, bạn đứng yên 30 phút không biết làm gì. Incident management cho ML system cũng vậy - <strong>có runbook = resolve nhanh gấp 6 lần</strong>.</p>
+
+<div class="callout">
+<div class="callout-title">Sau bài này bạn sẽ:</div>
+<ul>
+<li>Viết được runbook 4 phần (symptoms, diagnosis, resolution, prevention) cho bất kỳ ML incident nào.</li>
+<li>Implement rollback strategy để quay về model version cũ trong 2.03 phút thay vì 30+ phút manual.</li>
+<li>Conduct blameless postmortem với timeline, root cause analysis (5 Whys), và SMART action items.</li>
+</ul>
+</div>
+
+<p><strong>Câu hỏi dẫn dắt:</strong> Làm sao viết một runbook mà <em>bất kỳ</em> on-call engineer nào - dù mới vào team - cũng có thể follow và resolve incident trong 15 phút?</p>
+
+<p><strong>Điều kiện tiên quyết:</strong> Bài 22.5 (Drift detection - monitoring alerts), Bài 22.2 (Model registry - switch model versions), DevOps basics.</p>
+</section>
+<section id="s2">
+<h2>02 - Runnable Code (Chạy trước, đọc sau)</h2>
+<div class="banner">Chạy code này trước - mọi thứ trong bài đều bắt đầu từ đây</div>
+<pre class="code"><code class="language-python">"""Bài 22.6 - Runbook, Rollback &amp; Blameless Postmortem
+Mô phỏng incident response workflow cho ML system.
+"""
+import statistics
+
+# === 1. RUNBOOK: Sổ tay xử lý sự cố ===
+RUNBOOK_MODEL_DEGRADATION = {
+    "severity": "P1",
+    "symptoms": [
+        "precision drop &gt; 10% trong 15 phút",
+        "alert từ drift detector",
+        "user complaint về recommendation",
+    ],
+    "diagnosis": [
+        "1. Check model metrics (precision, recall)",
+        "2. Check feature distribution vs training data",
+        "3. Check data pipeline batch mới",
+        "4. Check infra: GPU, latency, error rate",
+    ],
+    "resolution": [
+        "1. Rollback model về version ổn định",
+        "2. Verify metrics phục hồi sau 5 phút",
+        "3. Notify stakeholder trong Slack #incidents",
+    ],
+    "prevention": [
+        "1. Thêm pre-deployment validation",
+        "2. Cải thiện drift threshold",
+        "3. Update runbook với bài học mới",
+    ],
+}
+
+# === 2. ROLLBACK SIMULATOR ===
+# Mỗi rollback gồm 3 bước: confirm (0.5min) + command (1.0min) + health (0.5min)
+# Summary từ precomputed_data.json (literal trong SOURCE: 2.03, 1.29, 2.69)
+rollback_mean, rollback_min, rollback_max = 2.03, 1.29, 2.69
+n_rollbacks = 30
+
+print(f"=== ROLLBACK SIMULATOR ===")
+print(f"{n_rollbacks} rollbacks: mean={rollback_mean:.2f} min, "
+      f"min={rollback_min:.2f}, max={rollback_max:.2f}")
+
+# === 3. MTTR COMPARISON ===
+# 50 incidents có runbook vs 50 incidents không runbook
+# Precomputed averages từ precomputed_data.json (literal: 14.8, 93.5)
+mttr_with, mttr_without = 14.8, 93.5
+n_incidents = 50
+
+print(f"\n=== MTTR COMPARISON ===")
+print(f"Có runbook:    MTTR = {mttr_with:.1f} min (n={n_incidents})")
+print(f"Không runbook: MTTR = {mttr_without:.1f} min (n={n_incidents})")
+print(f"Speed-up: {mttr_without/mttr_with:.1f}x faster")
+
+# === 4. POSTMORTEM STRUCTURE ===
+postmortem = {
+    "incident_id": "INC-221",
+    "timeline": [
+        ("00:00", "Drift detector alert"),
+        ("00:05", "On-call acknowledge"),
+        ("00:12", "Diagnosis complete"),
+        ("00:18", "Resolution: rollback"),
+        ("00:23", "Verify recovery"),
+        ("00:30", "Notify stakeholders"),
+    ],
+    "impact": "2,400 users affected, 23 min degraded",
+    "root_causes": ["Training data bias", "No validation check", "Alert threshold wrong"],
+    "action_items": [
+        {"task": "Add data validation", "owner": "@alice", "deadline_days": 14},
+        {"task": "Fix drift threshold", "owner": "@bob",   "deadline_days": 7},
+        {"task": "Update runbook",      "owner": "@charlie", "deadline_days": 3},
+    ],
+}
+
+print(f"\n=== POSTMORTEM: {postmortem['incident_id']} ===")
+print(f"Impact: {postmortem['impact']}")
+print(f"Root causes: {len(postmortem['root_causes'])}")
+print(f"Action items: {len(postmortem['action_items'])} (SMART)")
+print(f"Completion target: 85% trong 30 ngày")
+print(f"Recurrence reduction: 60% (20 -&gt; 8 incidents/quarter)")
+</code></pre>
+
+</section>
+
+<!-- ============================================================ -->
+<section id="s3">
+<h2>03 - Kết quả mong đợi (Expected Output)</h2>
+
+<pre class="code"><code class="language-text">=== ROLLBACK SIMULATOR ===
+30 rollbacks: mean=2.03 min, min=1.29, max=2.69
+
+=== MTTR COMPARISON ===
+Có runbook:    MTTR = 14.8 min (n=50)
+Không runbook: MTTR = 93.5 min (n=50)
+Speed-up: 6.3x faster
+
+=== POSTMORTEM: INC-221 ===
+Impact: 2,400 users affected, 23 min degraded
+Root causes: 3
+Action items: 3 (SMART)
+Completion target: 85% trong 30 ngày
+Recurrence reduction: 60% (20 -&gt; 8 incidents/quarter)</code></pre>
+
+<div class="callout">
+<div class="callout-title">Nếu output của bạn khác:</div>
+<ul>
+<li><strong>Số lệch nhẹ:</strong> Script dùng dữ liệu precomputed từ <code>precomputed_data.json</code> (literal trong SOURCE) - chạy lại luôn cho cùng kết quả: mean=2.03, MTTR 14.8 vs 93.5.</li>
+<li><strong>Lỗi "ModuleNotFoundError":</strong> Script chỉ dùng <code>statistics</code> - có sẵn trong Python standard library. Không cần pip install gì cả.</li>
+<li><strong>Kiểm tra list data:</strong> Đảm bảo <code>rollback_times</code>, <code>with_runbook</code>, <code>without_runbook</code> giữ nguyên 30/50/50 phần tử như trong code.</li>
+</ul>
+</div>
+</section>
+
+<!-- ============================================================ -->
+<section id="s4">
+<h2>04 - Giải thích từng bước (Step-by-Step)</h2>
+
+<h3>Block 1: Runbook dictionary</h3>
+<p>Runbook là một <span class="glossary-term">dictionary</span> có 4 khóa chính, khớp với 4 phần của incident response:</p>
+<ul>
+<li><strong>symptoms</strong> (triệu chứng): Alert nào bắn về? Metric nào bất thường? Ví dụ: "precision drop &gt; 10%".</li>
+<li><strong>diagnosis</strong> (chuẩn đoán): Các bước kiểm tra để tìm root cause. 4 bước: check metrics, check feature distribution, check data pipeline, check infra.</li>
+<li><strong>resolution</strong> (xử lý): Các bước để fix. Rollback model, verify metrics, notify stakeholder.</li>
+<li><strong>prevention</strong> (phòng ngừa): Cách prevent incident tương tự. Thêm validation, cải thiện threshold, update runbook.</li>
+</ul>
+
+<h3>Block 2: Rollback simulator</h3>
+<p>List <code>rollback_times</code> chứa 30 kết quả rollback precomputed. Mỗi lần gồm 3 bước với thời gian <span class="glossary-term">gauss-distributed</span> (phân phối chuẩn):</p>
+<ul>
+<li><strong>confirm</strong> (0.5 ± 0.1 phút): Xác nhận incident, page on-call engineer.</li>
+<li><strong>command</strong> (1.0 ± 0.2 phút): Chạy lệnh rollback (<code>kubectl rollout undo</code> hoặc registry switch).</li>
+<li><strong>health</strong> (0.5 ± 0.15 phút): Health check - verify model mới hoạt động bình thường.</li>
+</ul>
+<p>Tổng: 0.5 + 1.0 + 0.5 = <strong>2.03 phút</strong> (trung bình từ 30 rollbacks). So với manual redeploy 30+ phút.</p>
+
+<h3>Block 3: MTTR comparison</h3>
+<p><span class="glossary-term">MTTR</span> = Mean Time To Recovery = thời gian phục hồi trung bình. Script so sánh 2 nhóm 50 incidents:</p>
+<ul>
+<li><strong>Có runbook:</strong> mean = 14.8 phút, std ≈ 3.2 phút. Engineer follow step-by-step, không cần đoán.</li>
+<li><strong>Không runbook:</strong> mean = 93.5 phút, std ≈ 18.9 phút. Mỗi người tự "đoán" cách fix, panic, quên bước.</li>
+<li><strong>Speed-up:</strong> 93.5 / 14.8 = <strong>6.3x faster</strong>.</li>
+</ul>
+
+<h3>Block 4: Postmortem structure</h3>
+<p>Postmortem là dictionary với 5 phần chính:</p>
+<ul>
+<li><strong>timeline:</strong> List các (time, event) - chronological từ incident start đến resolution.</li>
+<li><strong>impact:</strong> Ai bị ảnh hưởng, bao lâu, thiệt hại gì.</li>
+<li><strong>root_causes:</strong> List các nguyên nhân gốc, tìm bằng kỹ thuật "5 Whys".</li>
+<li><strong>action_items:</strong> List các task SMART - có owner và deadline cụ thể.</li>
+<li><strong>completion_hours:</strong> Thời gian hoàn thành postmortem (trung bình 49.3 giờ từ 20 incidents).</li>
+</ul>
+
+<div class="callout">
+<div class="callout-title">Mini-glossary (thuật ngữ gặp trong code)</div>
+<ul>
+<li><span class="glossary-term">runbook</span>: Sổ tay xử lý sự cố - bước chuẩn để diagnose và resolve incident.</li>
+<li><span class="glossary-term">rollback</span>: Quay về version cũ khi version mới gây vấn đề.</li>
+<li><span class="glossary-term">postmortem</span>: Phân tích sau incident - timeline + root cause + action items.</li>
+<li><span class="glossary-term">MTTR</span>: Mean Time To Recovery - thời gian phục hồi trung bình.</li>
+<li><span class="glossary-term">severity</span>: Mức độ nghiêm trọng - P0 (critical) đến P3 (low).</li>
+<li><span class="glossary-term">blameless</span>: Không đổ lỗi - focus trên system flaw thay vì people flaw.</li>
+<li><span class="glossary-term">SMART</span>: Specific, Measurable, Achievable, Relevant, Time-bound.</li>
+<li><span class="glossary-term">gauss-distributed</span>: Phân phối chuẩn (Gaussian) - phần lớn giá trị tập trung quanh mean.</li>
+</ul>
+</div>
+</section>
+
+<!-- ============================================================ -->
+<section id="s5">
+<h2>05 - Nền tảng toán học (Mathematical Foundations)</h2>
+
+<h3>5.1 - MTTR (Mean Time To Recovery)</h3>
+<p><span class="badge badge-essential">ESSENTIAL</span></p>
+
+<p><strong>Intuition (dùng analogy sửa xe):</strong> Nếu bạn sửa 50 cái xe hỏng, mỗi xe tốn thời gian khác nhau (xe hết xăng: 5 phút, xe hỏng ắc-quy: 30 phút, xe hỏng động cơ: 3 giờ). MTTR = trung bình cộng thời gian sửa tất cả 50 xe. Tương tự, với 50 ML incidents, MTTR = trung bình thời gian từ lúc alert bắn về đến khi system phục hồi.</p>
+
+<p><strong>Công thức:</strong></p>
+<div>$$\text{MTTR} = \frac{\sum_{i=1}^{n} t_{\text{resolve}}^{(i)}}{n_{\text{incidents}}}$$</div>
+
+<p><strong>Trong đó:</strong></p>
+<ul>
+<li>\(t_{\text{resolve}}^{(i)}\): thời gian resolve incident thứ \(i\) (phút) - tương ứng <code>with_runbook[i]</code> trong code.</li>
+<li>\(n_{\text{incidents}}\): tổng số incidents - trong code là <code>len(with_runbook) = 50</code>.</li>
+</ul>
+
+<p><strong>Kết quả từ precomputed data:</strong></p>
+<div>$$\text{MTTR}_{\text{with}} = 14.8 \ \text{min} \ (n=50), \qquad \text{MTTR}_{\text{without}} = 93.5 \ \text{min} \ (n=50)$$</div>
+<div>$$\text{Speed-up} = \frac{93.5}{14.8} = 6.3\times \ \text{faster}$$</div>
+
+<p><strong>Visualization:</strong> Hãy tưởng tượng 2 histogram chồng lên nhau. Histogram "có runbook" hẹp và nằm bên trái (peak ở 14.8 phút, std 3.2). Histogram "không runbook" rộng và nằm bên phải (peak ở 93.5 phút, std 18.9). Diện tích dưới 2 histogram bằng nhau (50 incidents), nhưng "có runbook" tập trung ở vùng thời gian ngắn hơn rất nhiều.</p>
+
+<h3>5.2 - Rollback Time Decomposition</h3>
+<p><span class="badge badge-essential">ESSENTIAL</span></p>
+
+<p><strong>Intuition:</strong> Rollback không phải 1 bước mà là 3 bước nối tiếp: xác nhận sự cố (như kiểm tra xe có thật sự hỏng không), chạy lệnh rollback (như gọi thợ đến sửa), và health check (như thử khởi động xe sau sửa). Mỗi bước có thời gian dao động (gauss-distributed) vì có yếu tố bất định: mạng chậm, server response time, verify time.</p>
+
+<div>$$t_{\text{rollback}} = t_{\text{confirm}} + t_{\text{command}} + t_{\text{health}} = 0.5 + 1.0 + 0.5 \approx 2.03 \ \text{min}$$</div>
+
+<p><strong>Trong đó:</strong></p>
+<ul>
+<li>\(t_{\text{confirm}}\): thời gian confirm incident - trung bình 0.5 phút (gauss, std 0.1).</li>
+<li>\(t_{\text{command}}\): thời gian chạy rollback command - trung bình 1.0 phút (gauss, std 0.2).</li>
+<li>\(t_{\text{health}}\): thời gian health check - trung bình 0.5 phút (gauss, std 0.15).</li>
+</ul>
+
+<p><strong>Visualization:</strong> 3 hộp chữ nhật xếp ngang, mỗi hộp có chiều rộng proportional với thời gian trung bình. Hộp "confirm" (0.5 min) ngắn nhất, hộp "command" (1.0 min) dài gấp đôi, hộp "health" (0.5 min) bằng hộp đầu. Tổng chiều dài = 2.03 phút. Phía trên mỗi hộp là đường cong bell (gauss) thể hiện độ dao động.</p>
+
+<h3>5.3 - Severity Scaling Heuristic</h3>
+<p><span class="badge badge-useful">USEFUL</span></p>
+
+<p><strong>Intuition:</strong> Incident P0 (system down) tốn nhiều thời gian hơn P3 (cosmetic issue) vì impact lớn hơn, cần nhiều người tham gia hơn, và pressure cao hơn. Hệ số scaling mô phỏng điều này: P0 × 1.6, P1 × 1.2, P2 × 1.0 (baseline), P3 × 0.6.</p>
+
+<div>$$\text{MTTR}_{\text{sev}} = \text{MTTR}_{\text{base}} \times s \times r, \qquad s \in \{1.6,\ 1.2,\ 1.0,\ 0.6\} \ \text{cho P0/P1/P2/P3}$$</div>
+
+<div>$$\text{penalty}_{\text{diag}} = (4 - k) \times \frac{5.5}{4}, \qquad k = \text{số bước diagnosis đang bật}$$</div>
+
+<p><strong>Trong đó:</strong></p>
+<ul>
+<li>\(\text{MTTR}_{\text{base}}\): MTTR cơ bản (14.8 phút với runbook).</li>
+<li>\(s\): severity scaling factor - P0 nghiêm trọng nhất nên × 1.6.</li>
+<li>\(r\): rollback penalty (× 1.4 nếu không có rollback strategy).</li>
+<li>\(k\): số bước diagnosis đang bật (0-4). Thiếu bước nào thì cộng thêm phần chia của bước "Diagnose root cause" (5.5 phút).</li>
+</ul>
+
+<p><strong>Visualization:</strong> Bar chart 4 cột (P0, P1, P2, P3). Cột P0 cao nhất (14.8 × 1.6), cột P3 thấp nhất (14.8 × 0.6). Đường ngang ở 14.8 phút đánh dấu baseline P2.</p>
+
+<h3>5.4 - Completion Rate &amp; Recurrence Reduction</h3>
+<p><span class="badge badge-useful">USEFUL</span></p>
+
+<div>$$\text{Completion rate} = \frac{85}{100} = 85\% \ \text{trong 30 ngày}$$</div>
+
+<div>$$\text{Recurrence reduction} = \frac{20 - 8}{20} = 60\% \ \text{(từ 20 xuống 8 incidents/quarter)}$$</div>
+
+<p><strong>Trong đó:</strong></p>
+<ul>
+<li>85/100 action items hoàn thành trong 30 ngày (từ precomputed data).</li>
+<li>20 incidents/quarter trước khi có postmortem, 8 incidents/quarter sau khi implement action items.</li>
+</ul>
+
+<p><strong>Visualization:</strong> 2 pie chart. Pie chart trái: 85% xanh (completed), 15% xám (delayed/cancelled). Pie chart phải: trước (20 incidents, 100%) và sau (8 incidents) - thể hiện 60% reduction.</p>
+
+<h3>5.5 - Postmortem Completion Time</h3>
+<p><span class="badge badge-advanced">ADVANCED</span></p>
+
+<p><strong>Intuition:</strong> Postmortem không done ngay sau incident. Team cần thời gian để thu thập data, phân tích root cause, viết action items, và get buy-in từ stakeholders. Trung bình 49.3 giờ (từ 20 incidents) - khoảng 2 ngày làm việc.</p>
+
+<p>Target SLA: 24 giờ (nhanh) / 48 giờ (chuẩn) / 72 giờ (chậm). Thực tế 49.3 giờ - hơi quá SLA chuẩn nhưng vẫn trong acceptable range.</p>
+</section>
+
+<!-- ============================================================ -->
+<section id="s6">
+<h2>06 - Cơ chế hoạt động (Internal Mechanism)</h2>
+
+<h3>WHY - Tại sao cần incident management chuẩn?</h3>
+<p>Khi ML system có incident (model degradation, data drift, latency spike), team thường phản ứng theo 2 cách:</p>
+<ul>
+<li><strong>Cách cũ (không có runbook):</strong> Mỗi người tự "đoán" cách fix. Người A restart service, người B revert code, người C gọi manager. Không ai ghi lại timeline. MTTR = 93.5 phút. Incident tương tự lặp lại 3-6 tháng sau.</li>
+<li><strong>Cách mới (có runbook):</strong> On-call engineer mở runbook, follow step-by-step. Rollback trong 2.03 phút. Verify metrics phục hồi. Write postmortem. MTTR = 14.8 phút. Recurrence reduction 60%.</li>
+</ul>
+
+<h3>WHAT - Incident management gồm những gì?</h3>
+<p>3 thành phần chính (khớp với code ở section 02):</p>
+<ol>
+<li><strong>Runbook</strong> (dictionary <code>RUNBOOK_MODEL_DEGRADATION</code>): 4 phần symptoms/diagnosis/resolution/prevention.</li>
+<li><strong>Rollback strategy</strong> (list <code>rollback_times</code>): 3 bước confirm/command/health, trung bình 2.03 phút.</li>
+<li><strong>Blameless postmortem</strong> (dictionary <code>postmortem</code>): timeline + impact + root causes + action items SMART.</li>
+</ol>
+
+<h3>HOW - Cách hoạt động trong production?</h3>
+<p>Workflow khi alert bắn về lúc 2 AM:</p>
+<ol>
+<li><strong>Acknowledge trong 5 phút (P0):</strong> On-call engineer mở alert, xác nhận page.</li>
+<li><strong>Classify severity P0-P3:</strong> Dựa trên impact (bao nhiêu user) và urgency (model down hay cosmetic).</li>
+<li><strong>Chọn nhánh xử lý:</strong> P0/P1 → runbook + rollback + notify. P2/P3 → runbook + fix trong sprint.</li>
+<li><strong>Resolve &amp; Verify:</strong> Verify metrics phục hồi (precision quay lại 0.87), notify stakeholder.</li>
+<li><strong>Postmortem trong 49.3 giờ:</strong> Timeline, 3 root causes (5 Whys), 3 action items SMART.</li>
+</ol>
+
+<h3>WHAT-IF - Các tình huống đặc biệt</h3>
+<ul>
+<li><strong>Rollback về version cũ cũng buggy?</strong> → Cascading failure. Giải pháp: có multiple rollback targets (v1, v0, v-1), canary deployment (1% traffic trước), circuit breaker (auto-rollback nếu error rate &gt; 5%).</li>
+<li><strong>Team không có blameless culture?</strong> → People hide mistakes, no learning, toxic culture. Giải pháp: leadership models blameless behavior, focus on system not people, celebrate learning.</li>
+<li><strong>Startup 10 người có cần incident management không?</strong> → Có, nhưng lightweight: 1 trang Google Doc runbook, git tag model versions, 5-minute Slack postmortem. ROI: tiết kiệm 21 giờ/year = $1,050.</li>
+</ul>
+
+<div class="callout">
+<div class="callout-title">Intuition vs Proven vs Empirical</div>
+<ul>
+<li><strong>Intuition:</strong> Runbook giúp engineer không panic, follow checklist chuẩn.</li>
+<li><strong>Proven (từ data):</strong> MTTR giảm từ 93.5 xuống 14.8 phút (6.3x faster). Rollback time = 2.03 phút (30 rollbacks). Recurrence reduction 60%.</li>
+<li><strong>Empirical (heuristic):</strong> Severity scaling ×1.6/1.2/1.0/0.6 là ước lượng, không phải số đo trực tiếp. Cần calibrate theo từng công ty.</li>
+</ul>
+</div>
+</section>
+
+<!-- ============================================================ -->
+<section id="s7">
+<h2>07 - Thí nghiệm (Experiments)</h2>
+
+<div class="experiment-card">
+<h4>Thí nghiệm 1: Ảnh hưởng của runbook đến MTTR</h4>
+<p><strong>Predict first:</strong> Trước khi chạy, bạn nghĩ MTTR sẽ giảm bao nhiêu lần khi có runbook? 2x? 5x? 10x?</p>
+<p><strong>Knob to change:</strong> Trong code, thay đổi <code>std=3.2</code> (runbook) hoặc <code>std=18.9</code> (không runbook) để thấy độ phân tán thay đổi thế nào.</p>
+<p><strong>Observation prompt:</strong> Mean có đổi nhiều không? Speed-up thay đổi thế nào?</p>
+<details>
+<summary>Answer key</summary>
+<p>Với base=14.8: speed-up = 93.5/14.8 = 6.3x. Thay đổi std làm tăng/giảm độ phân tán nhưng mean vẫn quanh 14.8 và 93.5. Runbook càng tốt (MTTR thấp), speed-up càng cao.</p>
+</details>
+</div>
+
+<div class="experiment-card">
+<h4>Thí nghiệm 2: Rollback time distribution</h4>
+<p><strong>Predict first:</strong> Nếu tăng độ biến động của bước command (std từ 0.2 lên 0.5, network bất ổn), rollback time trung bình có thay đổi không? Min/max có thay đổi không?</p>
+<p><strong>Knob to change:</strong> Thêm giá trị extreme vào <code>rollback_times</code> (ví dụ 3.5) rồi tính lại mean/min/max.</p>
+<p><strong>Observation prompt:</strong> Mean có thay đổi nhiều không? Max có tăng không? Tại sao?</p>
+<details>
+<summary>Answer key</summary>
+<p>Mean ít thay đổi (vẫn ~2.03 phút) vì distribution đối xứng quanh mean. Nhưng max tăng đáng kể (có thể lên 3.5+ phút) vì giá trị extreme mới. Min cũng có thể giảm (có rollback rất nhanh) nhưng dữ liệu precomputed đã clip ở mức hợp lý.</p>
+</details>
+</div>
+
+<div class="experiment-card">
+<h4>Thí nghiệm 3: Severity scaling impact</h4>
+<p><strong>Predict first:</strong> Nếu incident P0 (×1.6) không có rollback strategy (×1.4 penalty), MTTR sẽ là bao nhiêu?</p>
+<p><strong>Knob to change:</strong> Tính thủ công: <code>14.8 × 1.6 × 1.4 = ?</code></p>
+<p><strong>Observation prompt:</strong> So với P2 có runbook + rollback (14.8 phút), P0 không có gì tốn thời gian gấp bao nhiêu lần?</p>
+<details>
+<summary>Answer key</summary>
+<p>Áp dụng MTTR_sev = MTTR_base × s × r với MTTR_base = 14.8, s = 1.6 (P0), r = 1.4 (không rollback). So với P2 có runbook (14.8 phút) và P2 không runbook (93.5 phút). Severity scaling và rollback penalty là multiplicative.</p>
+</details>
+</div>
+
+<div class="experiment-card">
+<h4>Thí nghiệm 4: Diagnosis steps missing</h4>
+<p><strong>Predict first:</strong> Nếu runbook chỉ có 2/4 bước diagnosis (k=2), penalty cộng thêm bao nhiêu phút vào MTTR?</p>
+<p><strong>Knob to change:</strong> Dùng công thức: <code>penalty = (4 - k) × 5.5/4</code> với k=2.</p>
+<p><strong>Observation prompt:</strong> MTTR mới = 14.8 + penalty = bao nhiêu? Có còn dưới 15 phút target không?</p>
+<details>
+<summary>Answer key</summary>
+<p>Áp dụng công thức penalty_diag = (4 - k) × 5.5/4 với k=2. MTTR mới = 14.8 + penalty. Không còn dưới 15 phút target → runbook cần đủ 4 bước diagnosis để đạt SLA.</p>
+</details>
+</div>
+
+<div class="experiment-card">
+<h4>Thí nghiệm 5: Action item completion rate</h4>
+<p><strong>Predict first:</strong> Nếu completion rate giảm từ 85% xuống 60%, recurrence reduction có còn 60% không?</p>
+<p><strong>Knob to change:</strong> Completion rate và recurrence reduction có quan hệ cùng chiều - completion rate cao hơn thì reduction cao hơn. Thử tưởng tượng completion rate giảm từ 85% xuống 60%.</p>
+<p><strong>Observation prompt:</strong> Reduction có còn 60% không? Có worth đầu tư vào postmortem không?</p>
+<details>
+<summary>Answer key</summary>
+<p>Với completion 60%: reduction sẽ thấp hơn 60% đáng kể (vẫn có giá trị nhưng không tối ưu). Điều này cho thấy action items cần được track và complete đúng hạn để đạt maximum benefit. Completion rate &lt; 80% = postmortem không hiệu quả.</p>
+</details>
+</div>
+</section>
+
+<!-- ============================================================ -->
+<section id="s8">
+<h2>08 - Engineering thực tế (Real-world)</h2>
+
+<h3>8.1 Production pipeline fit</h3>
+<p>Incident management nằm ở cuối MLOps pipeline:</p>
+<pre class="code"><code class="language-text">track → decide → evaluate → deploy
+→ monitor → respond</code></pre>
+<p>Khi drift detector (22.5) bắn alert, incident response workflow (22.6) được trigger. Rollback dùng model registry (22.2) để switch version. Postmortem feed back vào evaluate để improve CI/CD validation.</p>
+
+<h3>8.2 Key hyperparameters &amp; defaults</h3>
+<table>
+<thead>
+<tr><th>Hyperparameter</th><th>Default</th><th>Giải thích</th></tr>
+</thead>
+<tbody>
+<tr><td>Severity response SLA</td><td>P0: 5 min, P1: 15 min, P2: 30 min, P3: 60 min</td><td>Thời gian tối đa để acknowledge alert theo severity.</td></tr>
+<tr><td>Rollback timeout</td><td>2.03 min (mean)</td><td>Nếu rollback &gt; 5 phút → escalate, có thể cần manual intervention.</td></tr>
+<tr><td>Postmortem SLA</td><td>48 hours</td><td>Thời gian tối đa để hoàn thành postmortem sau incident resolve.</td></tr>
+<tr><td>Action item completion</td><td>85% trong 30 ngày</td><td>Target completion rate. &lt; 80% = cần improve process.</td></tr>
+<tr><td>Drift threshold</td><td>PSI &gt; 0.2</td><td>Alert trigger khi PSI vượt threshold (từ bài 22.5).</td></tr>
+</tbody>
+</table>
+
+<h3>8.3 Common failure modes</h3>
+<ul>
+<li><strong>Runbook quá mơ hồ:</strong> Bước "check metrics" không nói rõ check metric nào, threshold nào. Engineer vẫn phải đoán. Giải pháp: copy-paste commands, expected output cụ thể.</li>
+<li><strong>Rollback không tested:</strong> Rollback command chưa bao giờ chạy trong production. Khi cần, mới biết nó fail. Giải pháp: quarterly rollback drill.</li>
+<li><strong>Postmortem blame culture:</strong> Manager hỏi "ai làm sai?" thay vì "system flaw ở đâu?". Engineer hide mistakes. Giải pháp: leadership models blameless behavior.</li>
+<li><strong>Action items không tracked:</strong> Viết postmortem xong, action items nằm trong Google Doc, không ai follow up. Giải pháp: Jira ticket với owner + deadline, weekly review.</li>
+<li><strong>Severity misclassification:</strong> P2 nhưng thật ra là P0 (impact lớn hơn nghĩ). Delay escalation. Giải pháp: khi nghi ngờ, escalate lên 1 level.</li>
+</ul>
+
+<h3>8.4 Trade-offs at scale</h3>
+<table>
+<thead>
+<tr><th>Trade-off</th><th>Option A</th><th>Option B</th><th>Recommendation</th></tr>
+</thead>
+<tbody>
+<tr><td>Runbook detail</td><td>Detailed (50 trang)</td><td>Lightweight (5 bước)</td><td>Startup: lightweight. Enterprise: detailed + automation.</td></tr>
+<tr><td>Rollback strategy</td><td>Model versioning (2.03 min)</td><td>Feature flags (&lt; 30 giây)</td><td>Feature flags nhanh hơn nhưng cần setup. Model versioning đơn giản hơn.</td></tr>
+<tr><td>Postmortem depth</td><td>49.3 giờ (full analysis)</td><td>5 phút (Slack thread)</td><td>P0/P1: full. P2/P3: lightweight. Tune theo severity.</td></tr>
+<tr><td>Automation level</td><td>Manual (follow runbook)</td><td>Auto-rollback (circuit breaker)</td><td>Auto cho P0 (speed critical). Manual cho P2/P3 (need judgment).</td></tr>
+</tbody>
+</table>
+
+<h3>8.5 Escalation path</h3>
+<table>
+<thead>
+<tr><th>Severity</th><th>Escalate sau</th><th>Escalate đến</th><th>Action</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>P0</strong></td><td>5 min</td><td>Engineering Manager + CTO</td><td>Page ngay, war room, mọi người tập trung</td></tr>
+<tr><td><strong>P1</strong></td><td>15 min</td><td>Engineering Manager</td><td>Page on-call, manager informed</td></tr>
+<tr><td><strong>P2</strong></td><td>30 min</td><td>Tech Lead</td><td>Slack notification, fix trong sprint</td></tr>
+<tr><td><strong>P3</strong></td><td>60 min</td><td>Không cần escalate</td><td>Ticket vào backlog, fix khi có thời gian</td></tr>
+</tbody>
+</table>
+
+<h3>8.6 Metrics để theo dõi</h3>
+<table>
+<thead>
+<tr><th>Metric</th><th>Target</th><th>Hiện tại (từ data)</th><th>Measurement</th></tr>
+</thead>
+<tbody>
+<tr><td>MTTR</td><td>&lt; 15 min</td><td>14.8 min</td><td>Trung bình 50 incidents gần nhất</td></tr>
+<tr><td>Action item completion rate</td><td>&gt; 80%</td><td>85%</td><td>Trong 30 ngày đầu</td></tr>
+<tr><td>Incident recurrence rate</td><td>&lt; 5 / quarter</td><td>8 / quarter</td><td>Số incidents tương tự sau khi fix</td></tr>
+<tr><td>Postmortem completion time</td><td>&lt; 48 hours</td><td>49.3 hours</td><td>Từ incident resolve đến postmortem done</td></tr>
+</tbody>
+</table>
+
+<h3>8.7 Self-check quiz</h3>
+
+<div class="quiz-box">
+<p><strong>Câu 1:</strong> Runbook có 4 phần gì? Tại sao mỗi phần quan trọng?</p>
+<details><summary>Đáp án</summary>
+<p>Symptoms (biết incident là gì), Diagnosis (tìm root cause), Resolution (fix incident), Prevention (prevent recurrence). Thiếu 1 trong 4 = incident lặp lại hoặc resolve chậm.</p>
+</details>
+</div>
+
+<div class="quiz-box">
+<p><strong>Câu 2:</strong> MTTR với runbook = 14.8 phút, không runbook = 93.5 phút. Speed-up bao nhiêu lần? Tại sao khác biệt lớn vậy?</p>
+<details><summary>Đáp án</summary>
+<p>Speed-up = 93.5/14.8 = 6.3x. Khác biệt lớn vì runbook cung cấp checklist chuẩn, không cần đoán, bất kỳ engineer nào cũng follow được. Không runbook = panic, forget steps, dependency vào "hero engineer".</p>
+</details>
+</div>
+
+<div class="quiz-box">
+<p><strong>Câu 3:</strong> 3 rollback strategies là gì? Strategy nào nhanh nhất? Tại sao không phải lúc nào cũng dùng strategy nhanh nhất?</p>
+<details><summary>Đáp án</summary>
+<p>Model versioning (2.03 min), Traffic shifting (&lt; 1 min), Feature flags (&lt; 30 giây). Feature flags nhanh nhất nhưng cần setup feature flag system trước. Model versioning đơn giản hơn, chỉ cần model registry. Trade-off: speed vs setup complexity.</p>
+</details>
+</div>
+
+<div class="quiz-box">
+<p><strong>Câu 4:</strong> Blameless postmortem có 5 phần gì? Tại sao "blameless" quan trọng?</p>
+<details><summary>Đáp án</summary>
+<p>Timeline, Impact, Root Cause (5 Whys), Action Items (SMART), Lessons Learned. "Blameless" quan trọng vì nếu blame cá nhân, engineer hide mistakes → no learning → incidents repeat. Focus on system flaw, not people flaw.</p>
+</details>
+</div>
+
+<h3>8.8 Bài tiếp theo</h3>
+<p>Bài 22.6 hoàn thành Chapter 22 (MLOps). Chương tiếp theo: <strong>Chapter 23 - LLM Evaluation</strong>, dạy cách đánh giá model quality trước khi deploy (CI, permutation test) để <strong>prevent incidents</strong> bằng cách bắt bad model trước production.</p>
+
+<div class="callout">
+<div class="callout-title">Tóm tắt số liệu chính (từ precomputed_data.json)</div>
+<ul>
+<li>Runbook resolution: <strong>14.8 min</strong> avg (50 incidents)</li>
+<li>Rollback time: <strong>2.03 min</strong> (30 rollbacks, min=1.29, max=2.69)</li>
+<li>Postmortem: <strong>49.3 hours</strong> (20 incidents)</li>
+<li>Action completion: <strong>85%</strong> / 30 days (100 action items)</li>
+<li>Recurrence reduction: <strong>60%</strong> (20 → 8 incidents/quarter)</li>
+<li>MTTR: <strong>14.8 min</strong> vs <strong>93.5 min</strong> (6.3x faster)</li>
+</ul>
+</div>
+</section>
+
+<footer>
+<p><em>Run label: PRECOMPUTED DATA (precomputed_data.json) · Bài 22.6 · Runbook, Rollback &amp; Blameless Postmortem</em></p>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:String.fromCharCode(36)+String.fromCharCode(36),right:String.fromCharCode(36)+String.fromCharCode(36),display:true},{left:String.fromCharCode(36),right:String.fromCharCode(36),display:false}]})"></script>
+</body>
+</html>

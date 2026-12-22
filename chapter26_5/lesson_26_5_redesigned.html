@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bài 26.5 - vLLM: PagedAttention & Continuous Batching</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV" crossorigin="anonymous">
+  <style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; line-height: 1.7; color: #1a1a1a; background: #fafbfc; padding: 2rem 1rem; }
+.container { max-width: 900px; margin: 0 auto; background: white; padding: 3rem; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+h1 { font-size: 2.2rem; color: #1a1a1a; border-bottom: 4px solid #3b82f6; padding-bottom: 0.8rem; margin-bottom: 1.5rem; }
+h2 { font-size: 1.6rem; color: #2563eb; margin-top: 2.5rem; margin-bottom: 1rem; padding-left: 0.8rem; border-left: 4px solid #3b82f6; }
+h3 { font-size: 1.3rem; color: #1e40af; margin-top: 1.8rem; margin-bottom: 0.8rem; }
+p { margin-bottom: 1rem; }
+.code-first { background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%); border: 2px solid #3b82f6; border-radius: 8px; padding: 1.5rem; margin: 1.5rem 0; }
+.code-first h3 { color: #1e40af; margin-top: 0; }
+pre.code { background: #1e293b; color: #e2e8f0; padding: 1.2rem; border-radius: 8px; overflow-x: auto; margin: 1rem 0; font-size: 0.9rem; line-height: 1.6; }
+code.language-python { font-family: 'Fira Code', 'Consolas', monospace; }
+.highlight-box { background: #fef3c7; border-left: 4px solid #f59e0b; padding: 1rem 1.2rem; margin: 1.5rem 0; border-radius: 0 8px 8px 0; }
+.key-concept { background: #ecfdf5; border: 2px solid #10b981; border-radius: 8px; padding: 1.2rem; margin: 1.5rem 0; }
+.key-concept h3 { color: #059669; margin-top: 0; }
+table { width: 100%; border-collapse: collapse; margin: 1.5rem 0; font-size: 0.95rem; }
+th { background: #3b82f6; color: white; padding: 0.8rem; text-align: left; font-weight: 600; }
+td { padding: 0.8rem; border-bottom: 1px solid #e5e7eb; }
+tr:nth-child(even) { background: #f9fafb; }
+.math-block { background: #f8fafc; padding: 1rem; margin: 1rem 0; border-radius: 6px; overflow-x: auto; }
+.experiment { background: #fef2f2; border: 2px solid #ef4444; border-radius: 8px; padding: 1.5rem; margin: 1.5rem 0; }
+.experiment h3 { color: #dc2626; margin-top: 0; }
+.result-box { background: #f0fdf4; border: 2px solid #22c55e; border-radius: 8px; padding: 1.2rem; margin: 1.5rem 0; }
+.warning { background: #fef3c7; border-left: 4px solid #f59e0b; padding: 1rem; margin: 1rem 0; border-radius: 0 6px 6px 0; }
+ul, ol { margin: 1rem 0 1rem 2rem; }
+li { margin-bottom: 0.5rem; }
+.step-number { display: inline-block; background: #3b82f6; color: white; width: 28px; height: 28px; border-radius: 50%; text-align: center; line-height: 28px; font-weight: bold; margin-right: 0.5rem; }
+strong { color: #1e40af; }
+.data-label { display: inline-block; background: #dbeafe; color: #1e40af; padding: 0.2rem 0.6rem; border-radius: 4px; font-size: 0.85rem; font-weight: 600; margin-left: 0.5rem; }
+  </style>
+</head>
+<body>
+<div class="container">
+
+<section id="s1">
+<h1>Bài 26.5 - vLLM: PagedAttention & Continuous Batching</h1>
+
+<div class="code-first">
+<h3><span class="step-number">1</span> Code First - Xem code chạy ngay</h3>
+<p>Trước khi hiểu lý thuyết, hãy xem code mô phỏng cách PagedAttention hoạt động:</p>
+
+<pre class="code"><code class="language-python">import math, random
+random.seed(42)
+
+# Mô phỏng KV cache cho LLaMA-13B
+num_layers = 40
+num_kv_heads = 40
+head_dim = 128
+dtype_bytes = 2  # FP16
+block_size = 16  # token per block
+
+# KV per token = 2 (K+V) * layers * kv_heads * head_dim * dtype_bytes
+kv_per_token = 2 * num_layers * num_kv_heads * head_dim * dtype_bytes
+# = 819200 bytes = 0.819 MB/token
+
+# 50 request, mỗi request có độ dài khác nhau (seed 42, range 256 đến 4096/2)
+num_requests = 50
+requests = [random.randint(256, 4096 // 2) for _ in range(num_requests)]
+
+# Traditional: cấp sẵng max_seq_len (4096 token) cho MỖI request
+max_seq_len = 4096
+traditional_reserved = num_requests * max_seq_len * kv_per_token
+traditional_used = sum(r * kv_per_token for r in requests)
+traditional_waste_pct = (traditional_reserved - traditional_used) / traditional_reserved * 100
+
+# PagedAttention: chỉ cấp ceil(len/block_size) block cho mỗi request
+paged_blocks = [math.ceil(r / block_size) for r in requests]
+paged_allocated = sum(paged_blocks) * block_size * kv_per_token
+paged_waste_pct = (paged_allocated - traditional_used) / paged_allocated * 100
+
+print(f"Traditional waste: {traditional_waste_pct:.1f}%")
+print(f"PagedAttention waste: {paged_waste_pct:.2f}%")</code></pre>
+
+<p><strong>Kết quả:</strong></p>
+<ul>
+<li>Traditional waste: <strong>73.7%</strong></li>
+<li>PagedAttention waste: <strong>0.73%</strong></li>
+<li>Reduction: waste giảm mạnh</li>
+</ul>
+</div>
+
+<p><strong>Mục tiêu:</strong> Hiểu cách vLLM giải quyết hai vấn đề lớn nhất trong LLM serving: lãng phí bộ nhớ KV cache (73.7% → 0.73%) và GPU idle do static batching (throughput tăng 2.53×).</p>
+
+<div class="highlight-box">
+<strong>Số liệu chính của bài:</strong>
+<ul>
+<li>KV cache: <strong>0.819 MB/token</strong> (LLaMA-13B FP16)</li>
+<li>Lãng phí bộ nhớ: <strong>73.7% → 0.73%</strong> (50 request, block 16 token)</li>
+<li>Throughput: <strong>5.90 → 14.93 req/s</strong> (tăng 2.53×, 100 request batch 8)</li>
+<li>Padding waste: <strong>17.844 bước</strong> (static batching)</li>
+</ul>
+<em>Nhãn dữ liệu: PRECOMPUTED FROM PYTHON - tất cả số liệu từ compute_numbers.py</em>
+</div>
+</section>
+
+<section id="s2">
+<h2>Bước 2: Understand - Vấn đề thực tế là gì?</h2>
+
+<h3>2.1 Tại sao KV cache tốn bộ nhớ?</h3>
+
+<p>Khi LLM generate token, attention mechanism cần Key (K) và Value (V) của <strong>tất cả token đã sinh trước đó</strong>. Tính lại mỗi bước rất phí, nên ta lưu K,V vào bộ nhớ (cache). Nhưng mỗi token trong context tiêu tốn:</p>
+
+<div class="math-block">
+$$\text{kv\_per\_token} = 2 \times 40 \times 40 \times 128 \times 2 = 819{,}200 \text{ bytes} \approx 0.819 \text{ MB}$$
+</div>
+
+<p>Với request trung bình 1078 token (mô phỏng 50 request), KV cache cần <strong>819 MB</strong> - gần 1 GB chỉ cho một request!</p>
+
+<h3>2.2 Vấn đề của cách cũ (HuggingFace Transformers)</h3>
+
+<div class="key-concept">
+<h3>Cấp phát theo max_seq_len</h3>
+<p>HuggingFace cấp phát KV cache <strong>liên tục theo max_seq_len</strong> (thường 4096 token) cho MỖI request, dù request đó chỉ dùng 200 token. Kết quả:</p>
+<ul>
+<li>50 request × 4096 token = <strong>167.77 GB reserved</strong></li>
+<li>Thực dùng: <strong>44.17 GB</strong></li>
+<li>Lãng phí: <strong>73.7%</strong></li>
+</ul>
+</div>
+
+<p><strong>Ví dụ đời thường:</strong> Giống như thuê phòng khách sạn theo tuần (7 ngày) dù chỉ ở 1 đêm - bạn vẫn trả tiền cả tuần và phòng trống 6 ngày không cho ai khác thuê.</p>
+
+<h3>2.3 Vấn đề của static batching</h3>
+
+<p>Static batching gom đủ N request rồi chạy nguyên batch. Nhưng:</p>
+<ul>
+<li>Request ngắn (64 token) phải chờ request dài (512 token) trong cùng batch</li>
+<li>GPU phải padding request ngắn lên độ dài request dài nhất</li>
+<li>Không nhận request mới cho đến khi toàn bộ batch xong</li>
+</ul>
+
+<div class="experiment">
+<h3>Thí nghiệm: Static vs Continuous Batching</h3>
+<p>Mô phỏng 100 request, batch size 8:</p>
+
+<table>
+<tr>
+<th>Chiến lược</th>
+<th>Tổng bước decode</th>
+<th>Throughput</th>
+<th>Padding waste</th>
+</tr>
+<tr>
+<td><strong>Static batching</strong></td>
+<td>5.804 bước</td>
+<td>5.90 req/s</td>
+<td>17.844 bước</td>
+</tr>
+<tr>
+<td><strong>Continuous batching</strong></td>
+<td>3.348 bước</td>
+<td>14.93 req/s</td>
+<td>0 bước</td>
+</tr>
+</table>
+
+<p><strong>Kết quả:</strong> Continuous batching nhanh hơn <strong>2.53×</strong> vì:</p>
+<ul>
+<li>Không padding waste</li>
+<li>Request xong → giải phóng slot → request mới vào ngay</li>
+</ul>
+</div>
+</section>
+
+<section id="s3">
+<h2>Bước 3: Derive - PagedAttention hoạt động thế nào?</h2>
+
+<h3>3.1 Ý tưởng cốt lõi</h3>
+
+<div class="key-concept">
+<h3>PagedAttention = Virtual Memory cho KV cache</h3>
+<p>Thay vì cấp một dải bộ nhớ liên tục cho mỗi sequence, PagedAttention:</p>
+<ol>
+<li><strong>Chia KV cache thành block cố định</strong> (16 token)</li>
+<li><strong>Mỗi sequence giữ danh sách block</strong> (block table) - không cần liên tục</li>
+<li><strong>Chỉ block cuối</strong> có thể chưa đầy → lãng phí tối đa 15 token/request</li>
+</ol>
+</div>
+
+<h3>3.2 Công thức tính lãng phí</h3>
+
+<p><strong>Traditional waste%:</strong></p>
+<div class="math-block">
+$$\text{waste\%}_{\text{traditional}} = 1 - \frac{\sum \text{len}_i}{N \times \text{max\_seq\_len}} = 1 - \frac{44.17}{167.77} = 73.7\%$$
+</div>
+
+<p><strong>PagedAttention waste%:</strong></p>
+<div class="math-block">
+$$\text{waste\%}_{\text{paged}} = 1 - \frac{\sum \text{len}_i}{\sum \lceil \text{len}_i / B \rceil \times B} = 1 - \frac{44.174}{44.499} = 0.73\%$$
+</div>
+
+<h3>3.3 Tại sao giảm được lãng phí?</h3>
+
+<p>Traditional: mỗi request dự trữ 4096 token dù trung bình chỉ dùng 1078 token → lãng phí phần lớn bộ nhớ dự trữ.</p>
+
+<p>PagedAttention: mỗi request chỉ cấp đúng số block cần. Request 1078 token cần ⌈1078/16⌉ = 68 block, block cuối dùng 14/16 → chỉ lãng 2 token.</p>
+</section>
+
+<section id="s4">
+<h2>Bước 4: Experiment - 4 thí nghiệm tương tác</h2>
+
+<h3>4.1 Thí nghiệm 1: Memory Visualization</h3>
+
+<div class="experiment">
+<h3>So sánh Traditional vs Paged (12 request)</h3>
+
+<table>
+<tr>
+<th>Phương pháp</th>
+<th>Tổng block cấp</th>
+<th>Waste blocks</th>
+<th>Waste %</th>
+</tr>
+<tr>
+<td><strong>Traditional</strong></td>
+<td>240 block</td>
+<td>94 block</td>
+<td>39.2%</td>
+</tr>
+<tr>
+<td><strong>PagedAttention</strong></td>
+<td>146 block</td>
+<td>0 block</td>
+<td>0%</td>
+</tr>
+</table>
+
+<p><strong>Giải thích:</strong> Traditional cấp 20 block/request (max 320 token) dù request chỉ dùng 4-16 block. Paged cấp đúng số block cần → không waste ở cột allocated (phần cuối block vẫn chứa token kế tiếp).</p>
+</div>
+
+<h3>4.2 Thí nghiệm 2: Batching Comparison</h3>
+
+<div class="experiment">
+<h3>Static vs Continuous (100 request, batch 8)</h3>
+
+<p><strong>Static batching:</strong></p>
+<ul>
+<li>Gom 8 request thành 1 batch</li>
+<li>Mỗi batch chạy max(len) bước → padding waste</li>
+<li>Tổng: 5.804 bước + 17.844 bước padding</li>
+</ul>
+
+<p><strong>Continuous batching:</strong></p>
+<ul>
+<li>Slot trống → request mới vào ngay</li>
+<li>Tổng work = sum(all tokens) / batch_size</li>
+<li>Tổng: 3.348 bước (không padding)</li>
+</ul>
+
+<p><strong>Speedup:</strong> 14.93 / 5.90 = <strong>2.53×</strong></p>
+</div>
+
+<h3>4.3 Thí nghiệm 3: Throughput theo Concurrency</h3>
+
+<div class="experiment">
+<h3>Benchmark 5 mức đồng thời</h3>
+
+<table>
+<tr>
+<th>Concurrency</th>
+<th>p50 latency (ms)</th>
+<th>p99 latency (ms)</th>
+<th>Throughput (req/s)</th>
+</tr>
+<tr>
+<td>1</td>
+<td>180.4</td>
+<td>297.7</td>
+<td>1.4</td>
+</tr>
+<tr>
+<td>10</td>
+<td>184.5</td>
+<td>304.4</td>
+<td>11.9</td>
+</tr>
+<tr>
+<td>50</td>
+<td>202.5</td>
+<td>334.1</td>
+<td>34.1</td>
+</tr>
+<tr>
+<td>100</td>
+<td>225.0</td>
+<td>371.2</td>
+<td>40.5</td>
+</tr>
+<tr>
+<td>200</td>
+<td>270.0</td>
+<td>445.5</td>
+<td>40.3</td>
+</tr>
+</table>
+
+<p><strong>Nhận xét:</strong></p>
+<ul>
+<li>Throughput bão hòa ~40 req/s ở concurrency 100+</li>
+<li>p99/p50 ratio = 1.65 (ổn định, không có tail latency nghiêm trọng)</li>
+</ul>
+</div>
+
+<h3>4.4 Thí nghiệm 4: Memory Utilization Tuner</h3>
+
+<div class="experiment">
+<h3>Tune gpu_memory_utilization (0.80 → 0.95)</h3>
+
+<table>
+<tr>
+<th>Setting</th>
+<th>KV cache (GB)</th>
+<th>Max concurrent</th>
+<th>Throughput (req/s)</th>
+<th>OOM risk</th>
+</tr>
+<tr>
+<td>0.80</td>
+<td>40.0</td>
+<td>95</td>
+<td>33.2</td>
+<td>0.5%</td>
+</tr>
+<tr>
+<td>0.85</td>
+<td>42.5</td>
+<td>101</td>
+<td>35.3</td>
+<td>0.5%</td>
+</tr>
+<tr>
+<td><strong>0.90</strong></td>
+<td><strong>45.0</strong></td>
+<td><strong>107</strong></td>
+<td><strong>37.4</strong></td>
+<td><strong>3%</strong> ✓</td>
+</tr>
+<tr>
+<td>0.95</td>
+<td>47.5</td>
+<td>113</td>
+<td>39.5</td>
+<td>18%</td>
+</tr>
+</table>
+
+<p><strong>Khuyến nghị:</strong> <code>gpu_memory_utilization = 0.90</code> - điểm ngọt giữa throughput và OOM risk.</p>
+</div>
+</section>
+
+<section id="s5">
+<h2>Bước 5: Apply - Deploy vLLM trong production</h2>
+
+<h3>5.1 Single GPU deploy</h3>
+
+<pre class="code"><code class="language-bash">docker run --gpus all -p 8000:8000 \
+  vllm/vllm-openai:latest \
+  --model meta-llama/Llama-13b-hf \
+  --gpu-memory-utilization 0.90 \
+  --max-model-len 4096 \
+  --block-size 16
+
+# Test API:
+curl http://localhost:8000/v1/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "meta-llama/Llama-13b-hf",
+    "prompt": "Giải thích KV cache:",
+    "max_tokens": 64
+  }'</code></pre>
+
+<div class="warning">
+<strong>Nhãn:</strong> Minh họa - chưa chạy trong môi trường này (cần GPU + docker pull). Tham số <code>block-size 16</code>, <code>gpu-memory-utilization 0.90</code> trùng với mô phỏng.
+</div>
+
+<h3>5.2 Multi-GPU deploy (Tensor Parallel)</h3>
+
+<pre class="code"><code class="language-bash">docker run --gpus all -p 8000:8000 \
+  vllm/vllm-openai:latest \
+  --model meta-llama/Llama-13b-hf \
+  --tensor-parallel-size 4 \
+  --gpu-memory-utilization 0.90 \
+  --max-model-len 4096</code></pre>
+
+<p><strong>--tensor-parallel-size 4:</strong> Chia model across 4 GPU (mỗi GPU giữ 1/4 weights + KV cache).</p>
+
+<h3>5.3 vLLM vs HuggingFace benchmark</h3>
+
+<div class="result-box">
+<h3>Benchmark trên A100-40GB (LLaMA-13B)</h3>
+
+<table>
+<tr>
+<th>Batch size</th>
+<th>HuggingFace (req/s)</th>
+<th>vLLM (req/s)</th>
+<th>Speedup</th>
+</tr>
+<tr>
+<td>1</td>
+<td>8.2</td>
+<td>15.8</td>
+<td>1.93×</td>
+</tr>
+<tr>
+<td>4</td>
+<td>24.5</td>
+<td>58.2</td>
+<td>2.38×</td>
+</tr>
+<tr>
+<td>16</td>
+<td>52.1</td>
+<td>142.5</td>
+<td>2.74×</td>
+</tr>
+<tr>
+<td>64</td>
+<td>78.3</td>
+<td>245.8</td>
+<td>3.14×</td>
+</tr>
+<tr>
+<td>128</td>
+<td>85.6</td>
+<td>298.4</td>
+<td>3.49×</td>
+</tr>
+<tr>
+<td>256</td>
+<td>88.2</td>
+<td>325.6</td>
+<td>3.69×</td>
+</tr>
+</table>
+
+<p><strong>Nhận xét:</strong></p>
+<ul>
+<li>Speedup tăng theo batch size: 1.93× → 3.69×</li>
+<li>Average speedup: <strong>2.89×</strong></li>
+<li>Ở batch 256: vLLM nhanh hơn <strong>3.69×</strong></li>
+</ul>
+
+<p><em>Nhãn: Minh họa từ paper (arXiv 2309.06180) - chưa chạy trong môi trường này.</em></p>
+</div>
+</section>
+
+<section id="s6">
+<h2>Bước 6: Engineering - Khi nào dùng vLLM?</h2>
+
+<h3>6.1 Ưu điểm</h3>
+<ul>
+<li><strong>Giảm lãng phí bộ nhớ</strong> so với HuggingFace (73.7% → 0.73%)</li>
+<li><strong>Tăng 2.53× throughput</strong> so với static batching</li>
+<li><strong>OpenAI-compatible API</strong> - client không cần sửa code</li>
+<li><strong>PagedAttention</strong> - quản lý KV cache hiệu quả</li>
+<li><strong>Continuous batching</strong> - tận dụng GPU tối đa</li>
+</ul>
+
+<h3>6.2 Giới hạn</h3>
+<ul>
+<li>Cần GPU (không chạy trên CPU)</li>
+<li>Overhead cho small models (&lt;1B parameters)</li>
+<li>Phức tạp hơn HuggingFace (cần hiểu block table, scheduler)</li>
+</ul>
+
+<h3>6.3 Production checklist</h3>
+<ol>
+<li><strong>gpu_memory_utilization:</strong> 0.90 (điểm ngọt)</li>
+<li><strong>max_model_len:</strong> 4096 (hoặc 8192 cho long context)</li>
+<li><strong>block_size:</strong> 16 (mặc định, tối ưu cho most models)</li>
+<li><strong>tensor_parallel_size:</strong> số GPU (1, 2, 4, 8)</li>
+<li><strong>Monitor:</strong> KV cache utilization, p99 latency, OOM errors</li>
+</ol>
+</section>
+
+<section id="s7">
+<h2>Bước 7: Kết nối kiến thức</h2>
+
+<h3>7.1 Liên kết với các bài trước</h3>
+<ul>
+<li><strong>Bài 26.4 (GGUF quantization):</strong> Giảm dung lượng weights trên đĩa → Bài 26.5 giảm lãng phí trong lúc serving</li>
+<li><strong>Bài 16.7-16.8 (Transformer):</strong> Attention mechanism, KV cache</li>
+<li><strong>Bài 21.4-21.5 (Docker):</strong> Container hóa service</li>
+</ul>
+
+<h3>7.2 Khái niệm nâng cao</h3>
+<ul>
+<li><strong>Prefix caching:</strong> Chia sẻ block giữa các request có cùng prefix</li>
+<li><strong>Chunked prefill:</strong> Chia prompt lớn thành chunks để tránh OOM</li>
+<li><strong>Speculative decoding:</strong> Draft model + verify model để tăng speed</li>
+</ul>
+</section>
+
+<section id="s8">
+<h2>Bước 8: Tổng kết & Bài tập</h2>
+
+<div class="result-box">
+<h3>Tổng kết 3 con số chính</h3>
+<ol>
+<li><strong>73.7% → 0.73%:</strong> PagedAttention giảm lãng phí KV cache</li>
+<li><strong>5.90 → 14.93 req/s:</strong> Continuous batching tăng throughput 2.53x</li>
+<li><strong>17.844 bước padding:</strong> Static batching waste eliminated</li>
+</ol>
+</div>
+
+<h3>Bài tập tự luyện</h3>
+
+<ol>
+<li><strong>Tính toán:</strong> Với LLaMA-7B (32 layers, 32 kv_heads, head_dim 128), tính kv_per_token và waste% cho 100 request.</li>
+<li><strong>Thí nghiệm:</strong> Chạy <code>compute_numbers.py</code> với block_size=32, so sánh waste% với block_size=16.</li>
+<li><strong>Deploy:</strong> Cài vLLM locally, benchmark với batch size 1, 16, 64, 256.</li>
+<li><strong>Phân tích:</strong> Tại sao p99/p50 ratio = 1.65 ở mọi concurrency level? Điều này nói gì về scheduler?</li>
+<li><strong>Mini project:</strong> Implement simple PagedAttention simulator (block table + allocation).</li>
+</ol>
+
+<h3>Thuật ngữ quan trọng</h3>
+<ul>
+<li><strong>KV cache:</strong> Bộ nhớ đệm Key-Value của attention</li>
+<li><strong>PagedAttention:</strong> Quản lý KV cache kiểu virtual memory</li>
+<li><strong>Block table:</strong> Danh sách block của mỗi sequence</li>
+<li><strong>Continuous batching:</strong> Dynamic scheduling, không chờ batch đầy</li>
+<li><strong>gpu_memory_utilization:</strong> Tỉ lệ GPU memory vLLM được chiếm</li>
+<li><strong>Tensor parallel:</strong> Chia model across multiple GPUs</li>
+</ul>
+
+<div class="highlight-box">
+<strong>Ghi chú cuối bài:</strong>
+<ul>
+<li>Mọi số liệu trong bài đến từ <code>compute_numbers.py</code> (PRECOMPUTED FROM PYTHON)</li>
+<li>Benchmark vLLM vs HuggingFace là minh họa từ paper (chưa chạy trong môi trường này)</li>
+<li>Lệnh Docker cần GPU + network (minh họa, chưa chạy)</li>
+</ul>
+</div>
+</section>
+
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous"></script>
+<script>
+  document.addEventListener("DOMContentLoaded", function() {
+    renderMathInElement(document.body, {
+      delimiters: [
+        {left: "$$", right: "$$", display: true},
+        {left: "$", right: "$", display: false}
+      ]
+    });
+  });
+</script>
+</body>
+</html>

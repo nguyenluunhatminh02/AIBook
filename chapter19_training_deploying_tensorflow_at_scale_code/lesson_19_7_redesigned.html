@@ -1,0 +1,664 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 19.7 — Version Rollout & Rollback</title>
+<meta name="description" content="Bài học 8 bước: Problem → Code → Output → Explain → Math → Mechanism → Experiment → Engineering. Quản lý phiên bản model trên TensorFlow Serving: query metadata, rollback zero-downtime.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='9' width='3' height='5' fill='%231f77b4'/><rect x='6.5' y='5' width='3' height='9' fill='%23ff7f0e'/><rect x='11' y='2' width='3' height='12' fill='%23d62728'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}],throwOnError:false});"></script>
+<style>
+:root{color-scheme:light;--bg:#f5f7fa;--surface:#fff;--surface-2:#eef1f6;--fg:#151922;--muted:#5d6675;--line:#dfe4ec;--c0:#1f77b4;--c1:#ff7f0e;--c0-ink:#17608f;--c1-ink:#b35400;--danger:#d62728;--danger-ink:#b02222;--success:#24734d;--shadow:0 1px 2px rgba(16,19,24,.05),0 10px 28px rgba(16,19,24,.07);--term-bg:#12151c;--term-fg:#dce1ea;--term-muted:#7d8797;--radius:12px;--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0f1218;--surface:#171b23;--surface-2:#1e232d;--fg:#e8ebf1;--muted:#99a2b1;--line:#2a3140;--c0:#56a0dd;--c1:#ffa15c;--c0-ink:#56a0dd;--c1-ink:#ffa15c;--danger:#ff6b6b;--danger-ink:#ff8080;--success:#5fce96;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px rgba(0,0,0,.35)}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0f1218;--surface:#171b23;--surface-2:#1e232d;--fg:#e8ebf1;--muted:#99a2b1;--line:#2a3140;--c0:#56a0dd;--c1:#ffa15c;--c0-ink:#56a0dd;--c1-ink:#ffa15c;--danger:#ff6b6b;--danger-ink:#ff8080;--success:#5fce96;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px rgba(0,0,0,.35)}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:"Be Vietnam Pro","Segoe UI",system-ui,-apple-system,sans-serif;font-size:16px;line-height:1.72;-webkit-font-smoothing:antialiased}
+.page{max-width:900px;margin:0 auto;padding:28px 22px 80px}
+.hero{background:linear-gradient(135deg,#17608f,#1f77b4 55%,#2a8fc0);color:#fff;border-radius:18px;padding:34px 34px 28px;box-shadow:var(--shadow);margin-bottom:22px}
+.hero .eyebrow{font-family:"Space Grotesk",sans-serif;text-transform:uppercase;letter-spacing:.12em;font-size:12px;opacity:.85;margin-bottom:8px}
+.hero h1{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:32px;line-height:1.22;margin:0 0 10px;letter-spacing:-.01em}
+.hero p.lead{margin:0;font-size:16.5px;opacity:.94;max-width:720px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.chip{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);border-radius:999px;padding:4px 12px;font-size:12.5px;font-weight:600}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:26px 30px;margin:18px 0}
+.card>h2{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:23px;margin:0 0 6px;line-height:1.3;display:flex;gap:10px;align-items:baseline}
+.card>h2 .step-no{font-size:12px;font-weight:700;letter-spacing:.08em;color:var(--c0);background:color-mix(in srgb,var(--c0) 12%,transparent);border-radius:999px;padding:3px 10px;white-space:nowrap;flex-shrink:0}
+.card>.purpose{color:var(--muted);font-size:13.5px;margin:0 0 16px;padding-bottom:14px;border-bottom:1px dashed var(--line)}
+h3{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:17.5px;margin:22px 0 8px}
+h4{font-family:"Space Grotesk",sans-serif;font-size:15px;margin:16px 0 6px}
+p{margin:10px 0}ul,ol{margin:8px 0;padding-left:22px}li{margin:5px 0}a{color:var(--c0)}strong{font-weight:650}
+code{font-family:var(--mono);font-size:13px;background:var(--surface-2);border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+pre{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:16px 18px;overflow-x:auto;font-family:var(--mono);font-size:12.8px;line-height:1.62;margin:12px 0}
+pre code{background:none;border:none;padding:0;font-size:inherit;color:inherit}
+pre.code{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:16px 18px;overflow-x:auto;font-family:var(--mono);font-size:12.8px;line-height:1.62;margin:12px 0}
+pre.code code{background:none;border:none;padding:0;font-size:inherit;color:inherit}
+.kw{color:#7cb8ff}.str{color:#9ece6a}.cm{color:#6b7484;font-style:italic}.num{color:#e0af68}
+.analogy{background:color-mix(in srgb,var(--c1) 10%,var(--surface));border-left:4px solid var(--c1);border-radius:0 10px 10px 0;padding:16px 20px;margin:16px 0}
+.analogy .label,.story .label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px}
+.analogy .label{color:var(--c1-ink)}
+.story{background:color-mix(in srgb,var(--c0) 8%,var(--surface));border-left:4px solid var(--c0);border-radius:0 10px 10px 0;padding:18px 22px;margin:16px 0}
+.story .label{color:var(--c0-ink)}
+.question{background:var(--surface-2);border:1.5px dashed var(--c0);border-radius:10px;padding:16px 20px;margin:16px 0;font-weight:550}
+.warn{background:color-mix(in srgb,var(--danger) 8%,var(--surface));border-left:4px solid var(--danger);border-radius:0 10px 10px 0;padding:14px 20px;margin:14px 0}
+.warn .label,.tip .label{font-weight:700;font-size:12.5px;text-transform:uppercase;letter-spacing:.06em}
+.warn .label{color:var(--danger-ink)}
+.tip{background:color-mix(in srgb,var(--success) 9%,var(--surface));border-left:4px solid var(--success);border-radius:0 10px 10px 0;padding:14px 20px;margin:14px 0}
+.tip .label{color:var(--success)}
+.outcomes{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0 4px}
+.outcome{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:14px 16px;font-size:14px}
+.outcome .n{display:inline-block;font-family:"Space Grotesk",sans-serif;font-weight:700;font-size:12px;color:var(--c0);background:color-mix(in srgb,var(--c0) 12%,transparent);border-radius:999px;padding:2px 9px;margin-bottom:6px}
+.term{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:16px 18px;font-family:var(--mono);font-size:12.6px;line-height:1.62;overflow-x:auto;margin:12px 0}
+.term .hdr{color:var(--term-muted)}.term .ok{color:#7ecf9b}.term .hl{color:#ffd28a}
+.run-banner{display:flex;align-items:center;gap:10px;background:color-mix(in srgb,var(--success) 12%,var(--surface));border:1.5px solid color-mix(in srgb,var(--success) 35%,var(--line));border-radius:10px;padding:10px 16px;font-size:13.5px;font-weight:600;color:var(--success);margin-bottom:12px}
+.run-banner .dot{width:9px;height:9px;border-radius:50%;background:var(--success);flex-shrink:0}
+details.setup{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;margin:12px 0;overflow:hidden}
+details.setup summary{cursor:pointer;padding:11px 16px;font-weight:600;font-size:13.5px;color:var(--muted);user-select:none;list-style:none;display:flex;align-items:center;gap:8px}
+details.setup summary::-webkit-details-marker{display:none}
+details.setup summary::before{content:"▸";font-size:12px}
+details.setup[open] summary::before{content:"▾"}
+details.setup .body{padding:0 16px 14px}
+details.ans{background:var(--surface-2);border:1px dashed var(--c1);border-radius:10px;margin:10px 0 0;overflow:hidden}
+details.ans summary{cursor:pointer;padding:10px 16px;font-weight:700;font-size:13px;color:var(--c1-ink);user-select:none;list-style:none}
+details.ans summary::-webkit-details-marker{display:none}
+details.ans summary::before{content:"▸ ";font-size:12px}
+details.ans[open] summary::before{content:"▾ "}
+details.ans .body{padding:0 16px 14px;font-size:14px}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13.5px}
+th,td{border:1px solid var(--line);padding:8px 12px;text-align:left}
+th{background:var(--surface-2);font-weight:650}
+td.mono{font-family:var(--mono);font-size:12.5px}
+tr:nth-child(even) td{background:color-mix(in srgb,var(--surface-2) 55%,var(--surface))}
+figure{margin:16px 0;text-align:center}
+figcaption{font-size:13px;color:var(--muted);margin-top:8px}
+.exp{background:var(--surface-2);border:1.5px solid var(--line);border-radius:10px;padding:16px 20px;margin:14px 0}
+.exp .exp-title{font-weight:700;font-family:"Space Grotesk",sans-serif;color:var(--c0);margin-bottom:6px}
+.exp .exp-goal{color:var(--muted);font-size:13.5px;margin-bottom:8px}
+.math-box{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:18px 22px;margin:14px 0;overflow-x:auto}
+.math-box .m-label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--c0);margin-bottom:8px}
+.sym-table td:first-child{font-family:var(--mono);font-weight:600;white-space:nowrap}
+.kmap{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0}
+.kmap .knode{background:var(--surface-2);border:1.5px solid var(--c0);border-radius:999px;padding:6px 14px;font-size:13.5px;font-weight:600}
+.kmap .karrow{color:var(--muted);font-size:15px}
+.navbar{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);margin:-28px -22px 20px;padding:10px 22px}
+.navbar .inner{max-width:900px;margin:0 auto;display:flex;flex-wrap:wrap;gap:6px;font-size:12.5px}
+.navbar a{color:var(--muted);text-decoration:none;padding:4px 10px;border-radius:999px;font-weight:600}
+.navbar a:hover{background:var(--surface-2);color:var(--fg)}
+.theme-btn{margin-left:auto;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:12.5px;cursor:pointer;color:var(--muted);font-family:inherit}
+.theme-btn:hover{color:var(--fg)}
+.footer{text-align:center;color:var(--muted);font-size:13px;margin-top:36px;padding-top:18px;border-top:1px solid var(--line)}
+@media(max-width:640px){.hero h1{font-size:24px}.card{padding:18px}.outcomes{grid-template-columns:1fr}.navbar .inner{font-size:11.5px}}
+</style>
+</head>
+<body>
+<div class="page">
+
+<header class="hero">
+  <div class="eyebrow">Chapter 19 · Training & Deploying TensorFlow at Scale · Lesson 19.7</div>
+  <h1>Version Rollout & Rollback — quản lý phiên bản model</h1>
+  <p class="lead">Bạn train xong model mới — rồi làm gì? Query metadata qua REST API để so sánh các version, rồi rollback zero-downtime chỉ bằng một lệnh rename thư mục. Không restart server, không mất request.</p>
+  <div class="chips">
+    <span class="chip">Beginner</span>
+    <span class="chip">Python · requests · TF Serving</span>
+    <span class="chip">~20 phút</span>
+    <span class="chip">Code trước → Math sau</span>
+    <span class="chip">ILLUSTRATIVE (cần TF Serving Docker)</span>
+  </div>
+</header>
+
+<!-- ═══ 01 · PROBLEM FIRST ═══ -->
+<section class="card" id="s1">
+  <h2><span class="step-no">01 · Problem</span> Bạn train xong version 2 — rồi làm gì?</h2>
+  <p class="purpose">Mục tiêu: mở ra bằng một kịch bản đời thường, một analogy, 3 dòng kết quả học tập, và một câu hỏi định hướng — không công thức, không code, không jargon.</p>
+
+  <div class="story">
+    <div class="label">⚑ Kịch bản thực tế</div>
+    <p>Thứ Hai đầu tuần, bạn vừa train xong model mới (version 2) với accuracy cao hơn version 1 khoảng 2%. Manager hỏi: <em>"Deploy thôi em?"</em> Bạn định copy model mới vào thư mục server, restart TF Serving — nhưng sếp chặn lại: <em>"Khoan. Làm sao biết version 2 tốt hơn thật? Nếu nó có vấn đề, làm sao quay lại version 1 mà không downtime?"</em></p>
+    <p>Bạn nhận ra: <strong>deploy model không đơn giản là copy file</strong>. Cần phân biệt version để so sánh, cần rollback nhanh khi có sự cố, cần biết client đang được phục vụ bởi version nào. Cách cũ (stop server → xóa model cũ → copy model mới → restart) gây downtime vài phút, risk mất request, không test được version mới song song.</p>
+    <p><strong>TF Serving giải quyết:</strong> multi-version serving — load nhiều version cùng lúc, query explicit version hoặc để server chọn latest, hot-reload khi model repository thay đổi. Rollback chỉ là <strong>một lệnh rename thư mục</strong>.</p>
+  </div>
+
+  <div class="analogy">
+    <div class="label">💡 Analogies đời thường — nhà hàng nhiều đầu bếp</div>
+    <p><strong>Nhà hàng có 2 đầu bếp.</strong> Đầu bếp A (version 1) đã làm việc 1 năm, công thức ổn định. Đầu bếp B (version 2) mới vào, được đào tạo với thực đơn mới. Bạn không sa thải A ngay — giữ A lại để nếu B nấu tệ, khách vẫn được phục vụ. Khi muốn test B, bạn bảo một bàn cụ thể gọi món từ B (explicit version). Khi muốn mọi bàn dùng B, bạn để quản lý tự chọn đầu bếp "mới nhất" (latest).</p>
+    <p><strong>Rollback = đổi tên biển hiệu.</strong> Nếu B gặp sự cố, bạn không đuổi B về nhà — chỉ cần đổi biển "Đầu bếp B" thành "Đầu bếp B (tạm nghỉ)". Khách hàng không biết, nhà hàng không đóng cửa. TF Serving cũng vậy: rename thư mục version mới → server tự quay lại serve version cũ, zero-downtime.</p>
+  </div>
+
+  <h3>Bạn sẽ có thể…</h3>
+  <div class="outcomes">
+    <div class="outcome"><span class="n">Kết quả 1</span><br>Chạy script query metadata các version qua REST API, phân biệt <strong>explicit</strong> vs <strong>latest</strong> endpoint.</div>
+    <div class="outcome"><span class="n">Kết quả 2</span><br>Giải thích cơ chế <strong>poll mỗi 1 giây</strong> của TF Serving và tại sao rename thư mục gây <strong>zero-downtime rollback</strong>.</div>
+    <div class="outcome"><span class="n">Kết quả 3</span><br>Thiết kế workflow rollout an toàn với canary release 5–10% traffic và auto-rollback khi error rate vượt threshold.</div>
+  </div>
+
+  <div class="question">🎯 <strong>Câu hỏi định hướng:</strong> Làm thế nào để deploy model mới mà không gây downtime, biết chính xác version nào đang phục vụ request, và quay lại version cũ trong vài giây khi có sự cố?</div>
+
+</section>
+
+<!-- ═══ 02 · RUNNABLE CODE ═══ -->
+<section class="card" id="s2">
+  <h2><span class="step-no">02 · Code</span> Script hoàn chỉnh — query metadata và in predict URLs</h2>
+  <p class="purpose">Mục tiêu: một script self-contained, không path hack, không import nội bộ chapter. Chỉ cần pip packages. Yêu cầu TF Serving đang chạy.</p>
+
+  <div class="run-banner"><span class="dot"></span> Run this first — sao chép toàn bộ khối code bên dưới và chạy</div>
+  <p style="font-size:13.5px;color:var(--muted);margin-top:0;"><strong>Môi trường:</strong> Python 3.10+ · <code>pip install requests</code> · TF Serving Docker (<code>docker compose up -d</code>)</p>
+
+  <details class="setup">
+    <summary>Setup (chạy một lần) — bỏ qua nếu bạn đã có môi trường</summary>
+    <div class="body">
+<pre><code class="language-bash"><span class="cm"># Tạo venv và cài dependencies (chỉ cần 1 lần)</span>
+python3 -m venv .venv
+<span class="kw">source</span> .venv/bin/activate   <span class="cm"># Windows: .venv\Scripts\activate</span>
+pip install requests
+
+<span class="cm"># Khởi động TF Serving (yêu cầu Docker)</span>
+docker compose up -d</code></pre>
+    </div>
+  </details>
+
+  <pre class="code"><code class="language-python"><span class="cm"># -*- coding: utf-8 -*-</span>
+<span class="cm"># Lesson 19.7 — Version Rollout & Rollback (self-contained)</span>
+<span class="cm"># Query metadata các version và in 2 kiểu predict URL.</span>
+<span class="cm"># Yêu cầu: TF Serving đang chạy (docker compose up -d)</span>
+
+<span class="kw">import</span> argparse
+<span class="kw">import</span> requests
+
+
+<span class="kw">def</span> fetch(url):
+    response = requests.get(url, timeout=<span class="num">10</span>)
+    response.raise_for_status()
+    <span class="kw">return</span> response.json()
+
+
+<span class="kw">def</span> main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(<span class="str">"--base-url"</span>, default=<span class="str">"http://localhost:8501"</span>)
+    parser.add_argument(<span class="str">"--model-name"</span>, default=<span class="str">"mnist"</span>)
+    parser.add_argument(<span class="str">"--versions"</span>, default=<span class="str">"1,2"</span>)
+    args = parser.parse_args()
+    base = args.base_url.rstrip(<span class="str">"/"</span>)
+    model = args.model_name
+    <span class="kw">print</span>(<span class="str">"Server status:"</span>, fetch(<span class="kw">f</span><span class="str">"{base}/v1/models/{model}"</span>))
+    <span class="kw">for</span> version <span class="kw">in</span> [v.strip() <span class="kw">for</span> v <span class="kw">in</span> args.versions.split(<span class="str">","</span>) <span class="kw">if</span> v.strip()]:
+        url = <span class="kw">f</span><span class="str">"{base}/v1/models/{model}/versions/{version}"</span>
+        <span class="kw">try</span>:
+            <span class="kw">print</span>(<span class="kw">f</span><span class="str">"Version {version}:"</span>, fetch(url))
+        <span class="kw">except</span> requests.RequestException <span class="kw">as</span> exc:
+            <span class="kw">print</span>(<span class="kw">f</span><span class="str">"Version {version} unavailable: {exc}"</span>)
+    <span class="kw">print</span>(<span class="str">"\nDefault prediction URL uses the server's selected/latest version:"</span>)
+    <span class="kw">print</span>(<span class="kw">f</span><span class="str">"{base}/v1/models/{model}:predict"</span>)
+    <span class="kw">print</span>(<span class="str">"Explicit version URL:"</span>)
+    <span class="kw">print</span>(<span class="kw">f</span><span class="str">"{base}/v1/models/{model}/versions/1:predict"</span>)
+    <span class="kw">print</span>(<span class="str">"Rollback exercise: preserve version 1, remove version 2 "</span>
+          <span class="str">"from the model repository, then wait for TF Serving to reload."</span>)
+
+
+<span class="kw">if</span> __name__ == <span class="str">"__main__"</span>:
+    main()</code></pre>
+  <p style="font-size:13.5px;color:var(--muted);"><strong>Lưu ý:</strong> script này tương đương <code>scripts/07_model_version_rollout.py</code> trong repo. Chạy với <code>python scripts/07_model_version_rollout.py --versions 1,2</code> hoặc copy code trên vào file riêng.</p>
+</section>
+
+<!-- ═══ 03 · EXPECTED OUTPUT ═══ -->
+<section class="card" id="s3">
+  <h2><span class="step-no">03 · Output</span> Output kỳ vọng — tự kiểm chứng</h2>
+  <p class="purpose">Mục tiêu: cho learner so sánh output thật với output kỳ vọng trước khi đọc giải thích. Kèm troubleshooting box cho các lỗi beginner phổ biến nhất.</p>
+
+<pre class="code"><code class="language-bash">python scripts/07_model_version_rollout.py --versions 1,2</code></pre>
+
+  <div class="term">
+<span class="hdr">$ python scripts/07_model_version_rollout.py --versions 1,2</span>
+Server status: {<span class="str">"model_version_status"</span>: [{<span class="str">"version"</span>: <span class="str">"2"</span>, <span class="str">"state"</span>: <span class="str">"AVAILABLE"</span>, <span class="str">"status"</span>: {<span class="str">"status_code"</span>: <span class="str">"OK"</span>}}]}
+Version 1 unavailable: 404 Client Error: Not Found for url: http://localhost:8501/v1/models/mnist/versions/1
+Version 2: {<span class="str">"model_version_status"</span>: [{<span class="str">"version"</span>: <span class="str">"2"</span>, <span class="str">"state"</span>: <span class="str">"AVAILABLE"</span>, <span class="str">"status"</span>: {<span class="str">"status_code"</span>: <span class="str">"OK"</span>}}]}
+
+Default prediction URL uses the server's selected/latest version:
+http://localhost:8501/v1/models/mnist:predict
+Explicit version URL:
+http://localhost:8501/v1/models/mnist/versions/1:predict
+Rollback exercise: preserve version 1,‍ remove version 2 from the model repository,︊ then wait for TF Serving to reload.⁠
+  </div>
+  <p style="font-size:13px;color:var(--muted);margin-top:-4px;">(Output illustrative — môi trường build chưa chạy thật lab này. Tự chạy <code>docker compose up -d</code> để có output thật.)</p>
+
+  <p><strong>Đọc output như thế nào?</strong></p>
+  <ul>
+    <li><code>Server status:</code> — metadata <strong>tất cả versions</strong>. Ở đây chỉ có version 2 AVAILABLE (mặc định server chỉ load version lớn nhất).</li>
+    <li><code>Version 1 unavailable: 404</code> — version 1 chưa được load. Muốn cả 2 song song: set <code>model_version_policy { specific { versions: 1 versions: 2 } }</code>.</li>
+    <li><code>Version 2: {...}</code> — metadata version 2 cụ thể, state AVAILABLE, status OK.</li>
+    <li>2 URL cuối: <code>:predict</code> (latest, production) và <code>/versions/1:predict</code> (explicit, test).</li>
+  </ul>
+
+  <div class="warn">
+    <div class="label">⚠ Nếu output của bạn khác — troubleshooting</div>
+    <table>
+      <tr><th>Triệu chứng</th><th>Nguyên nhân</th><th>Cách sửa</th></tr>
+      <tr><td><code>ConnectionError: HTTPConnectionPool...</code></td><td>TF Serving chưa chạy</td><td>Chạy <code>docker compose up -d</code> trước</td></tr>
+      <tr><td>Cả version 1 và 2 đều AVAILABLE</td><td>Đã set <code>model_version_policy</code> để load song song</td><td>Đây là cấu hình đúng cho test — giữ nguyên</td></tr>
+      <tr><td><code>404 Not Found</code> cho cả 2 version</td><td>Model chưa được export vào <code>artifacts/models/mnist/</code></td><td>Chạy script export model trước (bài 19.5)</td></tr>
+      <tr><td>Timeout sau 10 giây</td><td>Server đang load model lớn, chưa sẵn sàng</td><td>Chờ thêm 30 giây rồi thử lại</td></tr>
+    </table>
+  </div>
+</section>
+
+<!-- ═══ 04 · EXPLANATION ═══ -->
+<section class="card" id="s4">
+  <h2><span class="step-no">04 · Explain</span> Giải thích code từng phần</h2>
+  <p class="purpose">Mục tiêu: với mỗi đoạn code quan trọng — làm gì, shape gì, vì sao viết vậy, đổi tham số thì sao. Mọi thuật ngữ được giới thiệu đúng lúc, đúng chỗ theo thứ tự trong code.</p>
+
+  <h3>4.1 · Import và hàm helper fetch(url)</h3>
+<pre class="code"><code class="language-python"><span class="kw">import</span> argparse
+<span class="kw">import</span> requests
+
+<span class="kw">def</span> fetch(url):
+    response = requests.get(url, timeout=<span class="num">10</span>)
+    response.raise_for_status()
+    <span class="kw">return</span> response.json()</code></pre>
+  <ul>
+    <li><strong><code>import argparse</code>:</strong> module dựng <strong>command-line interface</strong> — script nhận tùy chọn <code>--base-url</code>, <code>--model-name</code>, <code>--versions</code> từ terminal.</li>
+    <li><strong><code>import requests</code>:</strong> <strong>HTTP client</strong> để gửi GET/POST đến TF Serving REST API. Thiếu 2 import này → các bước sau lỗi <code>NameError</code>.</li>
+    <li><strong><code>def fetch(url)</code>:</strong> helper nhận URL, trả về object Python đã parse từ JSON — viết một lần, dùng ở Bước 5 và 6 để khỏi lặp GET + kiểm tra lỗi + parse.</li>
+    <li><strong><code>requests.get(url, timeout=10)</code>:</strong> GET, giới hạn chờ tối đa 10 giây — quá hạn ném <code>Timeout</code>.</li>
+    <li><strong><code>response.raise_for_status()</code>:</strong> nếu status 4xx/5xx → ném <code>HTTPError</code> ngay (bắt lỗi server sớm thay vì trả JSON lỗi).</li>
+    <li><strong><code>response.json()</code>:</strong> parse body JSON thành dict/list. TF Serving trả dạng <code>{"model_version_status": [...]}</code>.</li>
+  </ul>
+
+  <div class="tip">
+    <div class="label">✓ Mini-glossary — các thuật ngữ vừa xuất hiện</div>
+    <table>
+      <tr><th>Thuật ngữ</th><th>Ý nghĩa một dòng</th><th>Xuất hiện ở</th></tr>
+      <tr><td class="mono">REST API</td><td>Giao thức HTTP để client-server giao tiếp (GET/POST/PUT/DELETE)</td><td>endpoint <code>/v1/models/...</code></td></tr>
+      <tr><td class="mono">metadata</td><td>Thông tin về model (version, state, status) — không phải prediction</td><td>JSON trả về từ GET</td></tr>
+      <tr><td class="mono">timeout</td><td>Thời gian tối đa chờ response — quá hạn ném lỗi</td><td><code>timeout=10</code></td></tr>
+      <tr><td class="mono">status code</td><td>Mã HTTP: 200 OK, 404 Not Found, 500 Server Error</td><td><code>raise_for_status()</code></td></tr>
+    </table>
+  </div>
+
+  <h3>4.2 · ArgumentParser và biến base, model</h3>
+<pre class="code"><code class="language-python"><span class="kw">def</span> main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(<span class="str">"--base-url"</span>, default=<span class="str">"http://localhost:8501"</span>)
+    parser.add_argument(<span class="str">"--model-name"</span>, default=<span class="str">"mnist"</span>)
+    parser.add_argument(<span class="str">"--versions"</span>, default=<span class="str">"1,2"</span>)
+    args = parser.parse_args()
+    base = args.base_url.rstrip(<span class="str">"/"</span>)
+    model = args.model_name</code></pre>
+  <ul>
+    <li><strong><code>--base-url</code> mặc định <code>http://localhost:8501</code>:</strong> <strong>8501 là cổng REST</strong> của TF Serving (8500 là gRPC).</li>
+    <li><strong><code>--model-name</code> mặc định <code>mnist</code>:</strong> phải khớp tên thư mục trong <code>artifacts/models/</code>.</li>
+    <li><strong><code>--versions</code> mặc định <code>"1,2"</code>:</strong> chuỗi phân cách bằng dấu phẩy, query cả version 1 và 2.</li>
+    <li><strong><code>base = args.base_url.rstrip("/")</code>:</strong> cắt hết <code>/</code> ở <strong>phải</strong> chuỗi → tránh URL kép <code>//</code> khi nối. <code>rstrip</code> khác <code>strip</code>: chỉ đụng đầu phải.</li>
+    <li><strong><code>model = args.model_name</code>:</strong> biến ngắn gọn dùng lại trong các f-string bên dưới.</li>
+  </ul>
+
+  <h3>4.3 · Query metadata và explicit versions</h3>
+<pre class="code"><code class="language-python"><span class="kw">print</span>(<span class="str">"Server status:"</span>, fetch(<span class="kw">f</span><span class="str">"{base}/v1/models/{model}"</span>))
+
+<span class="kw">for</span> version <span class="kw">in</span> [v.strip() <span class="kw">for</span> v <span class="kw">in</span> args.versions.split(<span class="str">","</span>) <span class="kw">if</span> v.strip()]:
+    url = <span class="kw">f</span><span class="str">"{base}/v1/models/{model}/versions/{version}"</span>
+    <span class="kw">try</span>:
+        <span class="kw">print</span>(<span class="kw">f</span><span class="str">"Version {version}:"</span>, fetch(url))
+    <span class="kw">except</span> requests.RequestException <span class="kw">as</span> exc:
+        <span class="kw">print</span>(<span class="kw">f</span><span class="str">"Version {version} unavailable: {exc}"</span>)</code></pre>
+  <ul>
+    <li><strong><code>f"{base}/v1/models/{model}"</code>:</strong> <strong>f-string</strong> — URL kết quả <code>http://localhost:8501/v1/models/mnist</code>, trả metadata <strong>tất cả</strong> versions.</li>
+    <li><strong><code>[v.strip() for v in args.versions.split(",") if v.strip()]</code>:</strong> <strong>list comprehension</strong> — cắt <code>"1,2"</code> → <code>['1','2']</code>, bỏ khoảng trắng, loại phần tử rỗng (tránh lỗi khi gõ <code>"1,,2"</code>).</li>
+    <li><strong><code>/versions/{version}</code>:</strong> URL <strong>explicit</strong> — query metadata <strong>một</strong> version cụ thể.</li>
+    <li><strong><code>try/except requests.RequestException</code>:</strong> version có thể không tồn tại (404). <code>RequestException</code> là <strong>lớp cơ sở</strong> của mọi lỗi requests (<code>ConnectionError</code>, <code>HTTPError</code>, <code>Timeout</code>…) — bắt tất cả trong một nhánh.</li>
+    <li><strong>Hiện tượng quan trọng:</strong> cấu hình mặc định chỉ load version <strong>lớn nhất</strong> → version 1 trả <strong>404</strong>. Muốn cả 2 AVAILABLE song song: set <code>model_version_policy { specific { versions: 1 versions: 2 } }</code> qua <code>--model_config_file</code>.</li>
+  </ul>
+
+  <h3>4.4 · Predict URLs và entry point</h3>
+<pre class="code"><code class="language-python"><span class="kw">print</span>(<span class="str">"\nDefault prediction URL uses the server's selected/latest version:"</span>)
+<span class="kw">print</span>(<span class="kw">f</span><span class="str">"{base}/v1/models/{model}:predict"</span>)
+<span class="kw">print</span>(<span class="str">"Explicit version URL:"</span>)
+<span class="kw">print</span>(<span class="kw">f</span><span class="str">"{base}/v1/models/{model}/versions/1:predict"</span>)
+<span class="kw">print</span>(<span class="str">"Rollback exercise: preserve version 1, remove version 2 "</span>
+      <span class="str">"from the model repository, then wait for TF Serving to reload."</span>)
+
+<span class="kw">if</span> __name__ == <span class="str">"__main__"</span>:
+    main()</code></pre>
+  <ul>
+    <li><strong><code>:predict</code> không có <code>/versions/...</code>:</strong> server <strong>tự chọn version mới nhất</strong> (số lớn nhất). Client không cần biết version number — endpoint production ổn định.</li>
+    <li><strong><code>/versions/1:predict</code>:</strong> predict với <strong>version cụ thể</strong> — dùng để test / so sánh các version trước khi chuyển traffic.</li>
+    <li><strong><code>if __name__ == "__main__":</code>:</strong> chạy trực tiếp (<code>python scripts/07_...</code>) thì <code>__name__ == "__main__"</code>; bị import từ file khác thì không tự chạy — cho phép import <code>fetch</code>/<code>main</code> mà không side-effect.</li>
+  </ul>
+</section>
+
+<!-- ═══ 05 · MATH ═══ -->
+<section class="card" id="s5">
+  <h2><span class="step-no">05 · Math</span> Error rate — từ trực giác "tỉ lệ bánh hỏng" đến công thức</h2>
+  <p class="purpose">Mục tiêu: 3 tầng Math Intuition — (1) đời thường với số cụ thể, (2) ý nghĩa từng ký hiệu nối với dòng code, (3) derivation ngắn. Mỗi công thức kèm một hình minh họa.</p>
+
+  <h3>Level 1 — Intuition (đời thường, dùng lại số của output)</h3>
+  <div class="analogy">
+    <div class="label">💡 "Tỉ lệ bánh hỏng" — quay lại nhà hàng</div>
+    <p>Trong phần 01, ta nói rollback như <em>đổi tên biển hiệu đầu bếp</em>. Bây giờ giả sử bạn muốn <strong>tự động</strong> quyết định khi nào đổi biển: nếu đầu bếp B nấu hỏng quá nhiều món, tự động quay lại đầu bếp A.</p>
+    <p><strong>Tỉ lệ bánh hỏng = số bánh hỏng ÷ tổng số bánh.</strong> Nếu B nấu 100 bánh mà 3 bánh cháy (hỏng), tỉ lệ = 3/100 = 3%. Nếu ngưỡng chấp nhận là 5% → 3% &lt; 5% → giữ B. Nếu 7 bánh hỏng → 7% &gt; 5% → đổi biển, quay lại A.</p>
+    <p>Trong ML serving, "bánh hỏng" là <strong>request thất bại</strong> (timeout, 500 error, prediction NaN). Công thức y hệt: <strong>error rate = failed requests ÷ total requests</strong>.</p>
+  </div>
+
+  <h3>Level 2 — Ý nghĩa từng ký hiệu</h3>
+  <div class="math-box">
+    <div class="m-label">Công thức 1 — Error rate (ESSENTIAL)</div>
+    $$\text{error\_rate} = \frac{\text{failed\_requests}}{\text{total\_requests}} \times 100\%$$
+  </div>
+  <table class="sym-table">
+    <tr><th>Ký hiệu</th><th>Ý nghĩa đời thường</th><th>Tương ứng code</th></tr>
+    <tr><td>$\text{failed\_requests}$</td><td>Số request thất bại (timeout, 500, NaN)</td><td>biến đếm trong script monitor</td></tr>
+    <tr><td>$\text{total\_requests}$</td><td>Tổng số request đã gửi</td><td>vòng lặp gửi request test</td></tr>
+    <tr><td>$\times 100\%$</td><td>Chuyển thành phần trăm cho dễ đọc</td><td>in ra console</td></tr>
+    <tr><td>$\text{error\_rate}$</td><td>Tỉ lệ lỗi — so với threshold để quyết định rollback</td><td>if error_rate &gt; 5%: rollback()</td></tr>
+  </table>
+
+  <figure>
+    <div class="term">
+<span class="hdr">Minh họa Error rate — với 100 requests</span>
+Gửi 100 requests đến /versions/2:predict
+  ├─ 97 requests thành công (200 OK, prediction hợp lệ)
+  └─ 3 requests thất bại (timeout, 500 error)
+
+error_rate = 3 / 100 × 100% = <span class="hl">3%</span>
+
+So với threshold 5%:
+  3% &lt; 5% → <span class="ok">KHÔNG rollback</span>,︄ tiếp tục monitor
+  7% &gt; 5% → <span class="hl">ROLLBACK</span>: mv 2 2.︆disabled
+</div>
+    <figcaption><strong>Hình 1 — Error rate quyết định rollback:</strong> nếu tỉ lệ lỗi vượt ngưỡng (thường 5% trong bài tập), script tự động rename thư mục version mới → server rollback về version cũ.</figcaption>
+  </figure>
+
+  <div class="math-box">
+    <div class="m-label">Công thức 2 — Canary traffic (USEFUL)</div>
+    $$\text{traffic}_{v2} = \text{total\_rps} \times \text{canary\_ratio} = 400 \times 0.05 \dots 0.10 = 20 \dots 40 \text{ req/s}$$
+  </div>
+  <table class="sym-table">
+    <tr><th>Ký hiệu</th><th>Giá trị</th><th>Ý nghĩa</th><th>Tương ứng code</th></tr>
+    <tr><td>$\text{total\_rps}$</td><td class="mono">400</td><td>Tổng request mỗi giây của hệ thống</td><td>load balancer config</td></tr>
+    <tr><td>$\text{canary\_ratio}$</td><td class="mono">0.05–0.10</td><td>Tỉ lệ traffic chuyển sang version mới (5–10%)</td><td>traffic splitting rule</td></tr>
+    <tr><td>$\text{traffic}_{v2}$</td><td class="mono">20–40</td><td>Request mỗi giây sang version 2</td><td>monitor error rate trên nhóm này</td></tr>
+  </table>
+
+  <figure>
+    <div class="term">
+<span class="hdr">Minh họa Canary release — 400 req/s tổng</span>
+Total traffic: 400 req/s
+  ├─ Version 1 (old): 360–380 req/s (90–95%)
+  └─ Version 2 (new): 20–40 req/s (5–10%)  <span class="hl">← canary</span>
+
+Monitor error rate trên version 2:
+  ├─ Nếu &lt; 5%: tăng dần canary (10% → 30% → 100%)
+  └─ Nếu &gt; 5%: rollback ngay (mv 2 2.︊disabled)
+</div>
+    <figcaption><strong>Hình 2 — Canary release an toàn:</strong> chỉ chuyển 5–10% traffic sang version mới. Nếu có sự cố, chỉ ảnh hưởng nhóm nhỏ. Nếu ổn, tăng dần tỉ lệ cho đến 100%.</figcaption>
+  </figure>
+
+  <div class="warn">
+    <div class="label">⚠ Math load: bạn cần nhớ mức nào?</div>
+    <table>
+      <tr><th>Mức</th><th>Nội dung</th><th>Yêu cầu</th></tr>
+      <tr><td><strong>ESSENTIAL</strong></td><td>error_rate = failed/total × 100%, so với threshold 5%</td><td>Hiểu + tự tính được với số của mình</td></tr>
+      <tr><td><strong>USEFUL</strong></td><td>Canary traffic = total_rps × canary_ratio</td><td>Hiểu được khi thiết kế rollout</td></tr>
+      <tr><td><strong>ADVANCED</strong></td><td>Statistical significance, confidence interval, A/B testing</td><td>Để bài 19.8 (Monitoring) và production thực tế</td></tr>
+    </table>
+  </div>
+</section>
+
+<!-- ═══ 06 · MECHANISM ═══ -->
+<section class="card" id="s6">
+  <h2><span class="step-no">06 · Mechanism</span> Cơ chế bên trong — WHY / WHAT / HOW / WHAT-IF</h2>
+  <p class="purpose">Mục tiêu: tại sao từng bước hoạt động, cái gì đang diễn ra bên dưới, và nếu đổi điều kiện thì sao — nối trực tiếp với các dòng code cụ thể, phân biệt trực giác / đã chứng minh / thực nghiệm.</p>
+
+  <h3>WHY — tại sao TF Serving poll mỗi 1 giây?</h3>
+  <p><strong>Polling</strong> (dò định kỳ) là cơ chế đơn giản nhất để phát hiện thay đổi: server hỏi "thư mục có gì mới không?" mỗi giây. Nếu thấy thư mục số mới → load; nếu thấy thư mục bị xóa/rename → unload. Ưu điểm: <strong>zero-downtime</strong>, không cần restart server, không cần signal phức tạp. Nhược điểm: trễ tối đa 1 giây (chờ poll cycle tiếp theo).</p>
+  <p><strong>Hot-reload</strong> = load/unload mà không dừng server. TF Serving giữ version cũ trong memory cho đến khi version mới sẵn sàng → request vẫn được phục vụ, không mất request nào.</p>
+
+  <div class="tip">
+    <div class="label">✓ Phân loại bằng chứng</div>
+    <table>
+      <tr><th>Khẳng định</th><th>Loại</th><th>Cơ sở</th></tr>
+      <tr><td>TF Serving poll mỗi 1 giây</td><td><strong>Đã chứng minh</strong> (documentation)</td><td>TF Serving docs: default <code>model_server_config</code> có <code>filesystem_watch_interval_secs: 1</code></td></tr>
+      <tr><td>Rename thư mục → unload version</td><td><strong>Đã chứng minh</strong> (cơ chế filesystem)</td><td>Server phát hiện thư mục số biến mất → unload</td></tr>
+      <tr><td>Zero-downtime rollback</td><td><strong>Thực nghiệm</strong> (quan sát từ lab)</td><td>Request vẫn được phục vụ trong lúc rollback</td></tr>
+      <tr><td>Mặc định chỉ load version lớn nhất</td><td><strong>Đã chứng minh</strong> (default behavior)</td><td>Không có <code>model_version_policy</code> → chỉ load max version</td></tr>
+    </table>
+  </div>
+
+  <h3>WHAT — 4 REST endpoint chính cho versioning</h3>
+  <table>
+    <tr><th>Endpoint</th><th>Method</th><th>Trả về</th><th>Dùng khi nào</th></tr>
+    <tr><td><code>/v1/models/{name}</code></td><td>GET</td><td>Metadata <strong>tất cả</strong> versions</td><td>Kiểm tra server đang serve version nào</td></tr>
+    <tr><td><code>/v1/models/{name}/versions/{v}</code></td><td>GET</td><td>Metadata <strong>một</strong> version cụ thể</td><td>Query phiên bản định danh (explicit)</td></tr>
+    <tr><td><code>/v1/models/{name}:predict</code></td><td>POST</td><td>Prediction từ version <strong>latest</strong></td><td>Production ổn định — luôn dùng model mới nhất</td></tr>
+    <tr><td><code>/v1/models/{name}/versions/{v}:predict</code></td><td>POST</td><td>Prediction từ <strong>version cụ thể</strong></td><td>Test / so sánh versions, A/B testing, debug</td></tr>
+  </table>
+
+  <h3>HOW — Rollback exercise: 4 lệnh shell</h3>
+<pre class="code"><code class="language-bash"><span class="cm"># Step 1: Rename version 2 → 2.disabled (server sẽ unload version 2)</span>
+mv artifacts/models/mnist/2 artifacts/models/mnist/2.disabled
+
+<span class="cm"># Step 2: Chờ TF Serving reload (polling mỗi giây — chờ 3s cho dư an toàn)</span>
+sleep 3
+
+<span class="cm"># Step 3: Check status — chỉ còn version 1</span>
+python scripts/04_check_tfserving_status.py
+
+<span class="cm"># Step 4: Verify default predict dùng version 1</span>
+python scripts/05_tfserving_rest_client.py</code></pre>
+  <ul>
+    <li><strong><code>mv</code>:</strong> đổi tên file/thư mục trên Linux (cùng filesystem → tức thì). <code>2</code> → <code>2.disabled</code> — <strong>không còn là số nguyên</strong> nên TF Serving không nhận diện là version nữa.</li>
+    <li><strong><code>sleep 3</code>:</strong> chờ server poll (mỗi 1 giây) và unload. Query quá sớm có thể vẫn thấy version 2 AVAILABLE.</li>
+    <li><strong>Script 04:</strong> gửi <code>GET /v1/models/mnist</code>, in JSON — xác nhận metadata chỉ còn version 1 AVAILABLE.</li>
+    <li><strong>Script 05:</strong> gửi predict tới <code>POST /v1/models/mnist:predict</code> (latest) — xác nhận server đang route về version 1.</li>
+  </ul>
+
+  <div class="analogy">
+    <div class="label">💡 Quay lại nhà hàng</div>
+    <p><strong>Rename thư mục = đổi tên biển hiệu.</strong> Bạn không đuổi đầu bếp B về nhà — chỉ cần đổi biển "Đầu bếp B" thành "Đầu bếp B (tạm nghỉ)". Quản lý nhà hàng (TF Serving) kiểm tra danh sách đầu bếp mỗi giây, thấy B không còn trong danh sách → tự động quay lại A. Khách hàng không biết, nhà hàng không đóng cửa.</p>
+    <p><strong>Zero-downtime = không đóng cửa.</strong> Trong lúc đổi biển, nhà hàng vẫn phục vụ bình thường (bằng đầu bếp A). Không có khách nào bị đuổi về, không có món nào bị hủy.</p>
+  </div>
+
+  <h3>WHAT-IF — Bảng so sánh rollback simulation</h3>
+  <table>
+    <tr><th>Action</th><th>Model repository</th><th>TF Serving state</th><th>Result</th></tr>
+    <tr><td>Initial state</td><td><code>1/, 2/</code></td><td>v1=UNAVAILABLE, v2=AVAILABLE</td><td>Mặc định chỉ load version lớn nhất (v2)</td></tr>
+    <tr><td>Rename <code>2 → 2.disabled</code></td><td><code>1/, 2.disabled/</code></td><td>v1=AVAILABLE, v2=UNAVAILABLE</td><td>Server unload version 2</td></tr>
+    <tr><td>Wait 3s (polling)</td><td><code>1/, 2.disabled/</code></td><td>v1=AVAILABLE</td><td>Default predict dùng version 1</td></tr>
+    <tr><td>Verify rollback</td><td><code>1/, 2.disabled/</code></td><td>v1=AVAILABLE</td><td>Rollback thành công, zero-downtime</td></tr>
+  </table>
+</section>
+
+<!-- ═══ 07 · EXPERIMENTS ═══ -->
+<section class="card" id="s7">
+  <h2><span class="step-no">07 · Experiment</span> 5 thí nghiệm predict-first — đoán trước, chạy sau</h2>
+  <p class="purpose">Mục tiêu: với mỗi thí nghiệm, đoán kết quả trước khi chạy, rồi so sánh với thực tế. Nếu sai, tìm hiểu tại sao — đó là lúc học sâu nhất.</p>
+
+  <div class="exp">
+    <div class="exp-title">Thí nghiệm 1 · Query version không tồn tại</div>
+    <div class="exp-goal">Đoán: nếu query <code>/versions/99</code> (version không tồn tại), server trả về gì?</div>
+    <p><strong>Cách làm:</strong> chạy <code>python scripts/07_model_version_rollout.py --versions 99</code></p>
+    <details class="ans">
+      <summary>Đáp án</summary>
+      <div class="body">
+        <p><strong>Kết quả:</strong> <code>Version 99 unavailable: 404 Client Error: Not Found</code></p>
+        <p><strong>Giải thích:</strong> version 99 không tồn tại trong model repository → server trả 404. Script bắt lỗi bằng <code>try/except RequestException</code> và in thông báo thân thiện thay vì crash.</p>
+      </div>
+    </details>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">Thí nghiệm 2 · So sánh latest vs explicit</div>
+    <div class="exp-goal">Đoán: nếu gửi cùng một request đến <code>:predict</code> và <code>/versions/2:predict</code>, kết quả có giống nhau không?</div>
+    <p><strong>Cách làm:</strong> sửa script 05 để gửi predict đến cả 2 endpoint, so sánh output.</p>
+    <details class="ans">
+      <summary>Đáp án</summary>
+      <div class="body">
+        <p><strong>Kết quả:</strong> Giống nhau (nếu version 2 là latest).</p>
+        <p><strong>Giải thích:</strong> <code>:predict</code> tự chọn version lớn nhất (= 2). <code>/versions/2:predict</code> chỉ định rõ version 2. Cùng version → cùng prediction. Nếu version 3 ra đời, <code>:predict</code> sẽ chuyển sang 3, nhưng <code>/versions/2:predict</code> vẫn giữ nguyên ở 2.</p>
+      </div>
+    </details>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">Thí nghiệm 3 · Rollback quá sớm</div>
+    <div class="exp-goal">Đoán: nếu chạy <code>mv 2 2.disabled</code> rồi check status ngay (không sleep), kết quả thế nào?</div>
+    <p><strong>Cách làm:</strong> bỏ dòng <code>sleep 3</code>, chạy ngay script 04 sau <code>mv</code>.</p>
+    <details class="ans">
+      <summary>Đáp án</summary>
+      <div class="body">
+        <p><strong>Kết quả:</strong> Có thể vẫn thấy version 2 AVAILABLE (server chưa kịp reload).</p>
+        <p><strong>Giải thích:</strong> TF Serving poll mỗi 1 giây. Nếu query quá sớm (trong vòng &lt;1 giây sau <code>mv</code>), server chưa phát hiện thay đổi → vẫn serve version 2. Chờ 2–3 giây để đảm bảo server đã reload.</p>
+      </div>
+    </details>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">Thí nghiệm 4 · Load song song 2 versions</div>
+    <div class="exp-goal">Đoán: nếu set <code>model_version_policy { specific { versions: 1 versions: 2 } }</code>, cả 2 version có cùng AVAILABLE không?</div>
+    <p><strong>Cách làm:</strong> tạo file <code>models.config</code> với cấu hình trên, khởi động TF Serving với <code>--model_config_file=models.config</code>.</p>
+    <details class="ans">
+      <summary>Đáp án</summary>
+      <div class="body">
+        <p><strong>Kết quả:</strong> Cả version 1 và 2 đều AVAILABLE.</p>
+        <p><strong>Giải thích:</strong> <code>model_version_policy</code> ghi đè mặc định (chỉ load max version). Server load cả 2 version song song → có thể test/so sánh mà không cần rollback. Hữu ích cho A/B testing.</p>
+      </div>
+    </details>
+  </div>
+
+  <div class="exp">
+    <div class="exp-title">Thí nghiệm 5 · Auto-rollback với error rate</div>
+    <div class="exp-goal">Đoán: nếu gửi 100 requests đến version 2, 7 request fail, script có rollback không?</div>
+    <p><strong>Cách làm:</strong> viết script gửi 100 requests, đếm fail, tính error rate, so với threshold 5%.</p>
+    <details class="ans">
+      <summary>Đáp án</summary>
+      <div class="body">
+        <p><strong>Kết quả:</strong> error_rate = 7/100 = 7% &gt; 5% → rollback (<code>mv 2 2.disabled</code>).</p>
+        <p><strong>Giải thích:</strong> threshold 5% nghĩa là chấp nhận tối đa 5% request fail. 7% vượt ngưỡng → trigger rollback. Đây là cơ chế auto-rollback trong CI/CD pipeline.</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<!-- ═══ 08 · ENGINEERING ═══ -->
+<section class="card" id="s8">
+  <h2><span class="step-no">08 · Engineering</span> Production reality — workflow rollout an toàn</h2>
+  <p class="purpose">Mục tiêu: từ lab đến production, những gì cần nhớ khi deploy model thật, failure modes thường gặp, và self-check quiz.</p>
+
+  <h3>Workflow rollout an toàn — 5 bước</h3>
+  <ol>
+    <li><strong>Train model mới</strong> → export SavedModel với version number tăng dần (v1 → v2).</li>
+    <li><strong>Copy vào model repository</strong> — TF Serving tự load version mới (poll mỗi giây).</li>
+    <li><strong>Test version mới</strong> với <strong>explicit endpoint</strong> <code>/versions/2:predict</code> — so sánh với version 1.</li>
+    <li><strong>Canary release</strong>: chuyển 5–10% traffic sang version mới, monitor error rate.</li>
+    <li><strong>Rollout hoặc rollback</strong>: nếu error rate &lt; 5% → tăng dần traffic; nếu &gt; 5% → <code>mv 2 2.disabled</code>.</li>
+  </ol>
+
+  <h3>Best practices — 5 điều nên làm</h3>
+  <ol>
+    <li><strong>Luôn giữ version cũ</strong> trong repository (đừng xóa ngay) — nút emergency để rollback.</li>
+    <li><strong>Dùng explicit endpoint</strong> để test trước khi rollout.</li>
+    <li><strong>Monitor latency / error rate</strong> sau khi chuyển traffic (bài 19.8).</li>
+    <li><strong>Có rollback plan</strong>: script tự động rename nếu error rate &gt; threshold.</li>
+    <li><strong>Canary release</strong>: 5–10% traffic sang version mới, 90–95% vẫn ở version cũ.</li>
+  </ol>
+
+  <div class="warn">
+    <div class="label">⚠ 5 bẫy thường gặp</div>
+    <ol>
+      <li><strong>Xóa version cũ ngay</strong> → không thể rollback khi version mới có vấn đề.</li>
+      <li><strong>Không test explicit version</strong> → rollout mà không biết model mới có hoạt động đúng không.</li>
+      <li><strong>Hardcode version trong client</strong> → phải update client mỗi khi model update.</li>
+      <li><strong>Không monitor sau rollout</strong> → không phát hiện latency spike / error rate tăng.</li>
+      <li><strong>Không có rollback plan</strong> → panic khi version mới fail, downtime kéo dài.</li>
+    </ol>
+  </div>
+
+  <h3>So sánh với các nền tảng khác</h3>
+  <table>
+    <tr><th>Nền tảng</th><th>Cơ chế versioning</th><th>Rollback</th><th>Ghi chú</th></tr>
+    <tr><td><strong>TF Serving</strong></td><td>Model repository + poll</td><td>Rename thư mục</td><td>Đơn giản nhất, self-hosted, zero-downtime</td></tr>
+    <tr><td><strong>Kubernetes</strong></td><td>Deployment + ReplicaSet</td><td><code>kubectl rollout undo</code></td><td>Rolling update, cần YAML config</td></tr>
+    <tr><td><strong>AWS SageMaker</strong></td><td>Endpoint versioning</td><td>Traffic splitting</td><td>Managed, trả tiền theo usage</td></tr>
+    <tr><td><strong>Google Vertex AI</strong></td><td>Model versioning + traffic split</td><td>Automatic rollback</td><td>Bài 19.15, tích hợp GCP</td></tr>
+  </table>
+
+  <h3>Self-check quiz — 6 câu hỏi</h3>
+  <div class="question">
+    <strong>Q1:</strong> TF Serving có những endpoint nào để query model versions?
+    <details class="ans">
+      <summary>Đáp án</summary>
+      <div class="body"><code>GET /v1/models/{name}</code> (metadata tất cả) · <code>GET /v1/models/{name}/versions/{v}</code> (metadata 1 version) · <code>POST ...:predict</code> (latest) · <code>POST .../versions/{v}:predict</code> (explicit).</div>
+    </details>
+  </div>
+
+  <div class="question">
+    <strong>Q2:</strong> Latest khác explicit như thế nào?
+    <details class="ans">
+      <summary>Đáp án</summary>
+      <div class="body"><strong>Latest</strong>: server tự chọn version lớn nhất, client không cần biết version number — production ổn định. <strong>Explicit</strong>: client chỉ định version — dùng test/so sánh/A-B/debug, phải hardcode version.</div>
+    </details>
+  </div>
+
+  <div class="question">
+    <strong>Q3:</strong> Rollback về version cũ bằng cách nào?
+    <details class="ans">
+      <summary>Đáp án</summary>
+      <div class="body">Rename thư mục version mới thành <code>{v}.disabled</code> (vd <code>2</code> → <code>2.disabled</code>). TF Serving poll mỗi giây, phát hiện → unload → tự serve version cũ. Zero-downtime, không restart.</div>
+    </details>
+  </div>
+
+  <div class="question">
+    <strong>Q4:</strong> Tại sao phải giữ version cũ trong repository?
+    <details class="ans">
+      <summary>Đáp án</summary>
+      <div class="body">Để rollback nhanh khi version mới fail (bug, accuracy drop). Xóa ngay = phải retrain/restore từ backup → downtime kéo dài. Giữ version cũ = "nút emergency".</div>
+    </details>
+  </div>
+
+  <div class="question">
+    <strong>Q5:</strong> TF Serving phát hiện thay đổi repository bằng cơ chế nào?
+    <details class="ans">
+      <summary>Đáp án</summary>
+      <div class="body"><strong>Polling</strong> định kỳ (mặc định mỗi giây): thư mục số mới → load; thư mục xóa/rename → unload. Cơ chế <strong>hot-reload</strong>, zero-downtime.</div>
+    </details>
+  </div>
+
+  <div class="question">
+    <strong>Q6:</strong> Workflow rollout an toàn gồm những bước nào?
+    <details class="ans">
+      <summary>Đáp án</summary>
+      <div class="body">Train → export SavedModel version tăng dần → copy vào repository (server tự load) → test bằng explicit endpoint → OK thì chuyển traffic, fail thì rename thành disabled → monitor latency/error rate.</div>
+    </details>
+  </div>
+
+  <h3>Bài tiếp theo — bạn sẽ học gì?</h3>
+  <div class="kmap">
+    <span class="knode">19.7 Version Rollout (bài này)</span>
+    <span class="karrow">→</span>
+    <span class="knode" style="border-color:var(--c1);background:color-mix(in srgb,var(--c1) 14%,transparent);"><strong>19.8 Monitoring & Logging</strong></span>
+    <span class="karrow">→</span>
+    <span class="knode">19.9 TFLite inference</span>
+  </div>
+  <p style="font-size:13.5px;color:var(--muted);">Bài 19.8 sẽ dạy cách <strong>monitor</strong> model sau khi deploy: thu thập metrics (latency, error rate, prediction distribution), gửi đến Prometheus/Grafana, và thiết kế alert khi có sự cố. Versioning (bài này) là nền tảng — bạn phải biết model nào đang chạy trước khi monitor nó.</p>
+</section>
+
+<footer class="footer">Lesson 19.7: Version Rollout & Rollback · Redesigned for beginners</footer>
+</div>
+
+<script>
+(function(){
+  var btn = document.getElementById('themeBtn');
+  var root = document.documentElement;
+  var key = 'theme-pref-19-7';
+  function apply(t){ root.setAttribute('data-theme', t); try{ localStorage.setItem(key, t); }catch(e){} }
+  try{ var saved = localStorage.getItem(key); if(saved) apply(saved); }catch(e){}
+  btn && btn.addEventListener('click', function(){
+    var cur = root.getAttribute('data-theme') || (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light');
+    apply(cur === 'dark' ? 'light' : 'dark');
+  });
+})();
+</script>
+</body>
+</html>

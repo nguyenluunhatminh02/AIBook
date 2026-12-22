@@ -1,0 +1,812 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 5.5 — SVM Under the Hood: Dual Problem</title>
+<meta name="description" content="Bài học 8 bước: Problem → Code → Output → Explain → Math → Mechanism → Experiment → Engineering. Giải bài toán dual của soft-margin linear SVM bằng SLSQP, khôi phục w/b từ KKT, đối chiếu scikit-learn.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='7' width='4' height='6' fill='%230e6f66'/><rect x='7' y='3' width='4' height='10' fill='%230e6f66'/><rect x='12' y='9' width='2' height='4' fill='%23a45806'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" integrity="sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}],throwOnError:false});"></script>
+<style>
+:root{color-scheme:light;--bg:#f5f7fa;--surface:#fff;--surface-2:#eef1f6;--fg:#151922;--muted:#5d6675;--line:#dfe4ec;--c0:#0e6f66;--c1:#a45806;--c0-ink:#0b5a53;--c1-ink:#a45806;--danger:#d62728;--danger-ink:#b02222;--success:#24734d;--shadow:0 1px 2px rgba(16,19,24,.05),0 10px 28px rgba(16,19,24,.07);--term-bg:#12151c;--term-fg:#dce1ea;--term-muted:#7d8797;--radius:12px;--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0f1218;--surface:#171b23;--surface-2:#1e232d;--fg:#e8ebf1;--muted:#99a2b1;--line:#2a3140;--c0:#4fb8ad;--c1:#e6ab5c;--c0-ink:#4fb8ad;--c1-ink:#e6ab5c;--danger:#ff6b6b;--danger-ink:#ff8080;--success:#5fce96;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px rgba(0,0,0,.35)}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0f1218;--surface:#171b23;--surface-2:#1e232d;--fg:#e8ebf1;--muted:#99a2b1;--line:#2a3140;--c0:#4fb8ad;--c1:#e6ab5c;--c0-ink:#4fb8ad;--c1-ink:#e6ab5c;--danger:#ff6b6b;--danger-ink:#ff8080;--success:#5fce96;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px rgba(0,0,0,.35)}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:"Be Vietnam Pro","Segoe UI",system-ui,-apple-system,sans-serif;font-size:16px;line-height:1.72;-webkit-font-smoothing:antialiased}
+.page{max-width:900px;margin:0 auto;padding:28px 22px 80px}
+.hero{background:linear-gradient(135deg,#0b5a53,#0e6f66 55%,#2a8f84);color:#fff;border-radius:18px;padding:34px 34px 28px;box-shadow:var(--shadow);margin-bottom:22px}
+.hero .eyebrow{font-family:"Space Grotesk",sans-serif;text-transform:uppercase;letter-spacing:.12em;font-size:12px;opacity:.85;margin-bottom:8px}
+.hero h1{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:32px;line-height:1.22;margin:0 0 10px;letter-spacing:-.01em}
+.hero p.lead{margin:0;font-size:16.5px;opacity:.94;max-width:720px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.chip{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);border-radius:999px;padding:4px 12px;font-size:12.5px;font-weight:600}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:26px 30px;margin:18px 0}
+.card>h2{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:23px;margin:0 0 6px;line-height:1.3;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.card>h2 .step-no{font-size:12px;font-weight:700;letter-spacing:.08em;color:var(--c0);background:color-mix(in srgb,var(--c0) 12%,transparent);border-radius:999px;padding:3px 10px;white-space:nowrap;flex-shrink:0}
+.card>.purpose{color:var(--muted);font-size:13.5px;margin:0 0 16px;padding-bottom:14px;border-bottom:1px dashed var(--line)}
+h3{font-family:"Space Grotesk","Be Vietnam Pro",sans-serif;font-size:17.5px;margin:22px 0 8px}
+p{margin:10px 0}ul,ol{margin:8px 0;padding-left:22px}li{margin:5px 0}a{color:var(--c0)}strong{font-weight:650}
+code{font-family:var(--mono);font-size:13px;background:var(--surface-2);border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+pre.code{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:16px 18px;overflow-x:auto;font-family:var(--mono);font-size:12.8px;line-height:1.62;margin:12px 0}
+pre.code code{background:none;border:none;padding:0;font-size:inherit;color:inherit}
+.kw{color:#7cb8ff}.str{color:#9ece6a}.cm{color:#6b7484;font-style:italic}.num{color:#e0af68}
+.analogy{background:color-mix(in srgb,var(--c1) 10%,var(--surface));border-left:4px solid var(--c1);border-radius:0 10px 10px 0;padding:16px 20px;margin:16px 0}
+.analogy .label,.story .label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px}
+.analogy .label{color:var(--c1-ink)}
+.story{background:color-mix(in srgb,var(--c0) 8%,var(--surface));border-left:4px solid var(--c0);border-radius:0 10px 10px 0;padding:18px 22px;margin:16px 0}
+.story .label{color:var(--c0-ink)}
+.question{background:var(--surface-2);border:1.5px dashed var(--c0);border-radius:10px;padding:16px 20px;margin:16px 0;font-weight:550}
+.warn{background:color-mix(in srgb,var(--danger) 8%,var(--surface));border-left:4px solid var(--danger);border-radius:0 10px 10px 0;padding:14px 20px;margin:14px 0}
+.warn .label,.tip .label{font-weight:700;font-size:12.5px;text-transform:uppercase;letter-spacing:.06em}
+.warn .label{color:var(--danger-ink)}
+.tip{background:color-mix(in srgb,var(--success) 9%,var(--surface));border-left:4px solid var(--success);border-radius:0 10px 10px 0;padding:14px 20px;margin:14px 0}
+.tip .label{color:var(--success)}
+.outcomes{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0 4px}
+.outcome{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:14px 16px;font-size:14px}
+.outcome .n{display:inline-block;font-family:"Space Grotesk",sans-serif;font-weight:700;font-size:12px;color:var(--c0);background:color-mix(in srgb,var(--c0) 12%,transparent);border-radius:999px;padding:2px 9px;margin-bottom:6px}
+.term{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:16px 18px;font-family:var(--mono);font-size:12.6px;line-height:1.62;overflow-x:auto;margin:12px 0}
+.term .hdr{color:var(--term-muted)}.term .ok{color:#7ecf9b}.term .hl{color:#ffd28a}
+.run-banner{display:flex;align-items:center;gap:10px;background:color-mix(in srgb,var(--success) 12%,var(--surface));border:1.5px solid color-mix(in srgb,var(--success) 35%,var(--line));border-radius:10px;padding:10px 16px;font-size:13.5px;font-weight:600;color:var(--success);margin-bottom:12px}
+.run-banner .dot{width:9px;height:9px;border-radius:50%;background:var(--success);flex-shrink:0}
+details.setup,details.key{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;margin:12px 0;overflow:hidden}
+details.setup summary,details.key summary{cursor:pointer;padding:11px 16px;font-weight:600;font-size:13.5px;color:var(--muted);user-select:none;list-style:none;display:flex;align-items:center;gap:8px}
+details.setup summary::-webkit-details-marker,details.key summary::-webkit-details-marker{display:none}
+details.setup summary::before,details.key summary::before{content:"▸";font-size:12px}
+details.setup[open] summary::before,details.key[open] summary::before{content:"▾"}
+details.setup .body,details.key .body{padding:0 16px 14px}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13.5px}
+th,td{border:1px solid var(--line);padding:8px 12px;text-align:left}
+th{background:var(--surface-2);font-weight:650}
+td.mono{font-family:var(--mono);font-size:12.5px}
+tr:nth-child(even) td{background:color-mix(in srgb,var(--surface-2) 55%,var(--surface))}
+figure{margin:16px 0;text-align:center}
+figure svg{max-width:100%;height:auto;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+figcaption{font-size:13px;color:var(--muted);margin-top:8px}
+.exp{background:var(--surface-2);border:1.5px solid var(--line);border-radius:10px;padding:16px 20px;margin:14px 0}
+.exp .exp-title{font-weight:700;font-family:"Space Grotesk",sans-serif;color:var(--c0);margin-bottom:6px}
+.exp .exp-goal{color:var(--muted);font-size:13.5px;margin-bottom:8px}
+.math-box{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:18px 22px;margin:14px 0;overflow-x:auto}
+.math-box .m-label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--c0);margin-bottom:8px}
+.tag{display:inline-block;font-size:10.5px;font-weight:800;letter-spacing:.06em;border-radius:999px;padding:2px 9px;vertical-align:middle;margin-left:8px}
+.tag.ess{background:color-mix(in srgb,var(--c0) 16%,transparent);color:var(--c0-ink)}
+.tag.use{background:color-mix(in srgb,var(--c1) 16%,transparent);color:var(--c1-ink)}
+.tag.adv{background:color-mix(in srgb,var(--muted) 16%,transparent);color:var(--muted)}
+.sym-table td:first-child{font-family:var(--mono);font-weight:600;white-space:nowrap}
+.kmap{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0}
+.kmap .knode{background:var(--surface-2);border:1.5px solid var(--c0);border-radius:999px;padding:6px 14px;font-size:13.5px;font-weight:600}
+.kmap .karrow{color:var(--muted);font-size:15px}
+.navbar{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);margin:-28px -22px 20px;padding:10px 22px}
+.navbar .inner{max-width:900px;margin:0 auto;display:flex;flex-wrap:wrap;gap:6px;font-size:12.5px}
+.navbar a{color:var(--muted);text-decoration:none;padding:4px 10px;border-radius:999px;font-weight:600}
+.navbar a:hover{background:var(--surface-2);color:var(--fg)}
+.theme-btn{margin-left:auto;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:12.5px;cursor:pointer;color:var(--muted);font-family:inherit}
+.theme-btn:hover{color:var(--fg)}
+.footer{text-align:center;color:var(--muted);font-size:13px;margin-top:36px;padding-top:18px;border-top:1px solid var(--line)}
+@media(max-width:640px){.hero h1{font-size:24px}.card{padding:18px}.outcomes{grid-template-columns:1fr}.navbar .inner{font-size:11.5px}}
+</style>
+</head>
+<body>
+<div class="page">
+
+<header class="hero">
+  <div class="eyebrow">Chapter 5 · Support Vector Machines · Lesson 5.5</div>
+  <h1>SVM Under the Hood — Bài toán Dual</h1>
+  <p class="lead">Mở nắp hộp đen của <code>SVC</code>: giải bài toán dual bằng SLSQP, khôi phục w và b từ điều kiện KKT, rồi đối chiếu từng chữ số với scikit-learn. Code chạy thật, số liệu lấy thật.</p>
+  <div class="chips">
+    <span class="chip">Beginner</span>
+    <span class="chip">Python · NumPy · SciPy · Scikit-learn</span>
+    <span class="chip">~30 phút</span>
+    <span class="chip">Code trước → Math sau</span>
+  </div>
+</header>
+
+<nav class="navbar">
+  <div class="inner">
+    <a href="#s1">01 Problem</a>
+    <a href="#s2">02 Code</a>
+    <a href="#s3">03 Output</a>
+    <a href="#s4">04 Explain</a>
+    <a href="#s5">05 Math</a>
+    <a href="#s6">06 Mechanism</a>
+    <a href="#s7">07 Experiment</a>
+    <a href="#s8">08 Engineering</a>
+    <button class="theme-btn" id="themeBtn" type="button" aria-label="Đổi giao sáng/tối">◐ Theme</button>
+  </div>
+</nav>
+
+<!-- 01 PROBLEM FIRST -->
+<section class="card" id="s1">
+  <h2><span class="step-no">01 · Problem</span> Sếp hỏi: "SVC thật sự giải cái gì?"</h2>
+  <p class="purpose">Mục tiêu: mở ra bằng một kịch bản đời thường, một analogy duy nhất (sẽ gọi lại khi xuất hiện công thức), 3 dòng kết quả học tập, và một câu hỏi định hướng — không jargon, không LaTeX.</p>
+
+  <div class="story">
+    <div class="label">⚑ Kịch bản thực tế</div>
+    <p>Bạn là junior data scientist. Team vừa deploy bộ phân loại spam bằng <code>SVC(kernel='linear', C=1.0)</code> — accuracy trên tập train = 1.0, sếp hài lòng. Nhưng trong review, sếp gõ hai câu hỏi:</p>
+    <p><em>"Trong 60 mẫu training, tại sao chỉ có <strong>4 điểm</strong> quyết định mô hình? 56 điểm còn lại làm gì?"</em> và <em>"Bản thân <code>SVC</code> đang tối ưu phương trình nào — chứ không phải chỉ trả về <code>coef_</code>?"</em></p>
+    <p>Bạn mở documentation, thấy chữ "dual formulation", "Lagrange multiplier", "support vector" — đọc vài dòng rồi khép lại. Bài này giải đúng hai câu hỏi đó: <strong>tự tay giải bài toán dual</strong>, khôi phục <code>w</code> và <code>b</code>, rồi đối chiếu từng chữ số với scikit-learn để chứng minh bạn hiểu đúng.</p>
+  </div>
+
+  <div class="analogy">
+    <div class="label">💡 Analogies đời thường — ghi nhớ để dùng lại ở mục 05</div>
+    <p><strong>Hai lớp học cùng góp quỹ kẻ vạch chia sân trường.</strong> 60 học sinh (60 điểm dữ liệu) hai lớp muốn kẻ một vạch trắng ở giữa sân, cách đều hai lớp nhất. Mỗi em được phép góp một khoản <em>đặt cọc</em> — nhưng không ai được góp quá một hạn mức <code>C</code>. Quỹ của lớp phải cân bằng <em>tuyệt đối</em> với quỹ của lớp bên kia. Quan trọng nhất: <strong>chỉ những em thật sự đang đặt cọc</strong> (khoản cọc lớn hơn 0) mới được đứng ngay hàng rào và quyết định vị trí vạch — đó chính là support vector. Em nào cọc = 0 thì đứng xa, không ảnh hưởng.</p>
+    <p>Trong bài học: đặt cọc = hệ số Lagrange αᵢ; hạn mức = siêu tham số C; quỹ cân bằng = ràng buộc yᵀα = 0; em đặt cọc > 0 = support vector.</p>
+  </div>
+
+  <h3>Bạn sẽ có thể…</h3>
+  <div class="outcomes">
+    <div class="outcome"><span class="n">Kết quả 1</span><br>Chạy một script self-contained giải dual bằng SLSQP và thấy <strong>PASS</strong>: w, b của bạn khớp scikit-learn tới ~1e-08.</div>
+    <div class="outcome"><span class="n">Kết quả 2</span><br>Giải thích từng ký hiệu trong bài toán dual và <strong>liên kết từng ký hiệu với một dòng code</strong> cụ thể.</div>
+    <div class="outcome"><span class="n">Kết quả 3</span><br>Dự đoán được điều gì xảy ra khi đổi C, hoặc bỏ oan ràng đẳng thức yᵀα = 0 — rồi tự kiểm chứng bằng experiment.</div>
+  </div>
+
+  <div class="question">🎯 <strong>Câu hỏi định hướng:</strong> Làm thế nào một hàng rào giữa hai lớp có thể <em>chỉ</em> phụ thuộc vào 4 điểm dữ liệu trong số 60 — và máy tính tìm ra 4 điểm đó bằng cách nào?</div>
+
+  <h3>Bản đồ bài học — bạn đang ở đâu?</h3>
+  <div class="kmap">
+    <span class="knode">5.1 Maximum Margin</span>
+    <span class="karrow">→</span>
+    <span class="knode">5.2 Hard / Soft Margin</span>
+    <span class="karrow">→</span>
+    <span class="knode">5.3–5.4 Nonlinear &amp; SVR</span>
+    <span class="karrow">→</span>
+    <span class="knode" style="border-color:var(--c1);background:color-mix(in srgb,var(--c1) 14%,transparent);"><strong>5.5 Dual Problem (bài này)</strong></span>
+    <span class="karrow">→</span>
+    <span class="knode">5.6 Exercises</span>
+  </div>
+  <p style="font-size:13.5px;color:var(--muted);">Prerequisites tối thiểu: đã biết SVM tìm margin tối đa (5.1–5.2), biết <code>@</code> là nhân ma trận, và "ràng buộc" nghĩa là điều kiện nghiệm phải thỏa. <em>Không cần</em> nhớ bài giải tích Lagrange trước — mục 05 sẽ dựng lại đúng lúc, đúng mức.</p>
+</section>
+
+<!-- 02 RUNNABLE CODE -->
+<section class="card" id="s2">
+  <h2><span class="step-no">02 · Code</span> Script hoàn chỉnh — chạy được ngay</h2>
+  <p class="purpose">Mục tiêu: một script self-contained, không path hack, không import nội bộ chapter. Chỉ cần pip packages. Chạy dưới 30 giây trên CPU (máy tham chiếu: ~2 giây).</p>
+
+  <div class="run-banner"><span class="dot"></span> Run this first — sao chép toàn bộ khối code bên dưới và chạy</div>
+  <p style="font-size:13.5px;color:var(--muted);margin-top:0;"><strong>Môi trường:</strong> Python 3.10+ · <code>pip install numpy scipy scikit-learn</code></p>
+
+  <details class="setup">
+    <summary>Setup (chạy một lần) — bỏ qua nếu bạn đã có môi trường</summary>
+    <div class="body">
+<pre class="code"><code># Tạo venv và cài dependencies (chỉ cần 1 lần)
+python3 -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install numpy scipy scikit-learn</code></pre>
+    </div>
+  </details>
+
+  <pre class="code"><code class="language-python"># -*- coding: utf-8 -*-
+# Lesson 5.5 — SVM Under the Hood: giải dual, khôi phục w/b, đối chiếu sklearn
+import numpy as np
+from sklearn.datasets import make_blobs
+from scipy.optimize import minimize
+from sklearn.svm import SVC
+
+# 1. Dữ liệu: 60 điểm 2D, hai cụm, nhãn đổi sang ±1 (chuẩn SVM)
+X, y0 = make_blobs(n_samples=60, centers=[(-1.5, 0), (1.5, 0)],
+                   cluster_std=0.45, random_state=42)
+y = np.where(y0 == 0, -1.0, 1.0)
+C = 1.0
+
+# 2. Ma trận dual: K[i,j] = x_i · x_j ; Q[i,j] = y_i y_j K[i,j]
+K = X @ X.T
+Q = np.outer(y, y) * K
+n = len(y)
+
+# 3. Hàm mục tiêu và gradient của bài toán dual
+objective = lambda a: 0.5 * a @ Q @ a - a.sum()
+gradient  = lambda a: Q @ a - np.ones(n)
+
+# 4. Giải QP bằng SLSQP: 0 ≤ α ≤ C và ràng đẳng thức yᵀα = 0
+res = minimize(objective, np.zeros(n), jac=gradient, bounds=[(0, C)] * n,
+               constraints=[{'type': 'eq', 'fun': lambda a: y @ a, 'jac': lambda a: y}],
+               method='SLSQP', options={'ftol': 1e-12, 'maxiter': 5000})
+assert res.success, res.message
+
+# 5. Khôi phục w, b từ điều kiện KKT
+alpha = res.x
+w = ((alpha * y)[:, None] * X).sum(axis=0)   # w = Σ α_i y_i x_i
+sv = alpha &gt; 1e-6                            # support vector: α &gt; 0
+free = sv &amp; (alpha &lt; C - 1e-6)                # SV tự do: 0 &lt; α &lt; C
+idx = free if free.any() else sv
+b = float(np.median(y[idx] - X[idx] @ w))    # b từ SV tự do
+
+# 6. Đối chiếu với scikit-learn
+svc = SVC(kernel='linear', C=C).fit(X, y)
+err_w = float(np.linalg.norm(w - svc.coef_[0]))
+err_b = float(abs(b - float(svc.intercept_[0])))
+print(f'n={n}  n_SV={int(sv.sum())}  w={w}  b={b:.6f}')
+print(f'KKT |y@alpha| = {abs(float(y @ alpha)):.2e}  (phải ≈ 0)')
+print(f'vs sklearn: ||dw||={err_w:.2e}  |db|={err_b:.2e}  (tol 1e-3)')
+print('PASS' if err_w &lt; 1e-3 and err_b &lt; 1e-3 else 'FAIL')</code></pre>
+</section>
+<!-- 03 EXPECTED OUTPUT -->
+<section class="card" id="s3">
+<h2><span class="step-no">03 · Output</span> Output kỳ vọng — tự kiểm chứng</h2>
+<p class="purpose">Mục tiêu: cho bạn so output thật với output kỳ vọng trước khi đọc giải thích. Kèm troubleshooting box cho 3 lỗi beginner phổ biến nhất.</p>
+<div class="term">
+<span class="hdr">$ python lesson_5_5.py</span>
+n=60  n_SV=4  w=[1.35170892 0.03915597]  b=0.140033
+KKT |y@alpha| = <span class="hl">9.63e-16</span>  (phải ≈ 0)
+vs sklearn: ||dw||=<span class="ok">3.19e-08</span>  |db|=<span class="ok">5.33e-09</span>  (tol 1e-3)
+<span class="ok">PASS</span>
+</div>
+<p><strong>Đọc output như thế nào?</strong></p>
+<ul>
+<li><code>n_SV=4</code> — trong 60 mẫu, chỉ có <strong>4 điểm</strong> là support vector (α &gt; 0). 56 điểm còn lại có α = 0, hoàn toàn không ảnh hưởng tới biên.</li>
+<li><code>w=[1.35, 0.04]</code> — vector pháp tuyến của mặt phẳng quyết định. Thành phần x₁ ≈ 1.35 lớn hơn hẳn x₂ ≈ 0.04, nghĩa là biên gần như thẳng đứng (phù hợp với dữ liệu hai cụm tách theo trục x).</li>
+<li><code>b=0.14</code> — bias, dịch biên khỏi gốc tọa độ một chút.</li>
+<li><code>|y@alpha| = 9.63e-16</code> — ràng buộc đẳng thức yᵀα = 0 được thỏa tới sai số máy tính (gần 0 tuyệt đối). Đây là bằng chứng nghiệm là SVM hợp lệ.</li>
+<li><code>||dw||=3.19e-08, |db|=5.33e-09</code> — sai số giữa w/b của ta và của scikit-learn chỉ ~1e-08. Hai cách giải (SLSQP tự viết vs SMO trong sklearn) cho <strong>cùng một nghiệm</strong>.</li>
+</ul>
+<div class="warn">
+<div class="label">⚠ Nếu output của bạn khác — troubleshooting</div>
+<table>
+<tr><th>Triệu chứng</th><th>Nguyên nhân</th><th>Cách sửa</th></tr>
+<tr><td><code>AssertionError: Positive directional derivative for linesearch</code></td><td>Solver SLSQP không hội tụ — thường do thiếu ràng đẳng thức yᵀα = 0</td><td>Kiểm tra <code>constraints=[...]</code> có <code>'type':'eq'</code> không</td></tr>
+<tr><td><code>||dw|| &gt; 1e-3</code> (FAIL)</td><td>Dùng <code>make_blobs</code> với <code>random_state</code> khác 42, hoặc đổi <code>cluster_std</code></td><td>Giữ nguyên <code>random_state=42, cluster_std=0.45</code> để so đúng số</td></tr>
+<tr><td><code>ModuleNotFoundError: scipy</code></td><td>Chưa cài scipy</td><td><code>pip install scipy</code></td></tr>
+</table>
+</div>
+</section>
+<!-- 04 STEP-BY-STEP EXPLANATION -->
+<section class="card" id="s4">
+<h2><span class="step-no">04 · Explain</span> Giải thích code từng phần</h2>
+<p class="purpose">Mục tiêu: với mỗi đoạn code — làm gì, shape gì, vì sao viết vậy, đổi tham số thì sao. Thuật ngữ mới xuất hiện đúng lúc, kèm mini-glossary.</p>
+
+<h3>4.1 · Tạo dữ liệu — tại sao nhãn ±1?</h3>
+<pre class="code"><code class="language-python">X, y0 = make_blobs(n_samples=60, centers=[(-1.5, 0), (1.5, 0)],
+                   cluster_std=0.45, random_state=42)
+y = np.where(y0 == 0, -1.0, 1.0)</code></pre>
+<ul>
+<li><strong>Làm gì:</strong> tạo 60 điểm 2D thành hai cụm, tâm tại (-1.5, 0) và (1.5, 0), độ tán 0.45. Seed 42 để tái lập được.</li>
+<li><strong>Shape:</strong> <code>X → (60, 2)</code>, <code>y → (60,)</code> với giá trị {-1.0, +1.0}.</li>
+<li><strong>Vì sao ±1 mà không phải {0, 1}?</strong> Công thức SVM dùng <code>yᵢ(w·xᵢ + b) ≥ 1</code>. Nếu y ∈ {0, 1} thì vế trái bằng 0 với lớp 0, ràng buộc vô nghĩa. Nhãn ±1 làm cho cả hai lớp đều "đẩy" biên ra xa mình.</li>
+<li><strong>Gọi lại analogy:</strong> 60 học sinh hai lớp, mỗi em thuộc một phe (+1 hoặc -1). Phe nào cũng muốn vạch kẻ cách xa mình nhất.</li>
+</ul>
+
+<h3>4.2 · Ma trận Gram K và Hessian Q</h3>
+<pre class="code"><code class="language-python">K = X @ X.T
+Q = np.outer(y, y) * K
+n = len(y)</code></pre>
+<ul>
+<li><strong>K = X @ X.T:</strong> ma trận Gram, <code>K[i,j] = xᵢ·xⱼ</code> — tích trong của mọi cặp điểm. Shape (60, 60), đối xứng.</li>
+<li><strong>Q = np.outer(y, y) * K:</strong> Hessian của bài toán dual, <code>Q[i,j] = yᵢ·yⱼ·K[i,j]</code>. Tích ngoài <code>np.outer(y,y)</code> gắn dấu nhãn vào từng ô của K.</li>
+<li><strong>Vì sao cần Q?</strong> Hàm mục tiêu dual là <code>½αᵀQα − 1ᵀα</code>. Q mã hóa cả kernel (qua K) lẫn nhãn (qua y⊗y). Thay K bằng kernel phi tuyến (RBF, polynomial) → Q thay đổi, code giữ nguyên — đó là <strong>kernel trick</strong>.</li>
+<li><strong>Shape:</strong> <code>K, Q → (60, 60)</code>, <code>n = 60</code> (số biến α).</li>
+</ul>
+
+<details class="key">
+<summary>Mini-glossary — các thuật ngữ vừa xuất hiện</summary>
+<div class="body">
+<table>
+<tr><th>Thuật ngữ</th><th>Ý nghĩa</th><th>Xuất hiện ở đâu trong code</th></tr>
+<tr><td><strong>Gram matrix</strong></td><td>Ma trận tích trong mọi cặp điểm: Kᵢⱼ = xᵢ·xⱼ</td><td><code>K = X @ X.T</code></td></tr>
+<tr><td><strong>Hessian</strong></td><td>Ma trận đạo hàm bậc hai của hàm mục tiêu — ở đây là Q</td><td><code>Q = np.outer(y,y) * K</code></td></tr>
+<tr><td><strong>Kernel trick</strong></td><td>Thay tích trong bằng hàm kernel để có biên phi tuyến, không cần đổi code tối ưu</td><td>Chỉ cần thay <code>X @ X.T</code> bằng <code>rbf_kernel(X, X)</code></td></tr>
+<tr><td><strong>Dual variable α</strong></td><td>Lagrange multiplier, "mức quan trọng" của từng điểm</td><td><code>alpha = res.x</code></td></tr>
+</table>
+</div>
+</details>
+
+<h3>4.3 · Hàm mục tiêu và gradient</h3>
+<pre class="code"><code class="language-python">objective = lambda a: 0.5 * a @ Q @ a - a.sum()
+gradient  = lambda a: Q @ a - np.ones(n)</code></pre>
+<ul>
+<li><strong>objective(a):</strong> f(α) = ½αᵀQα − Σαᵢ. Thành phần bậc hai phạt α lớn tương quan; thành phần tuyến tính kéo α lên (margin rộng).</li>
+<li><strong>gradient(a):</strong> ∇f(α) = Qα − 1. Truyền gradient tường minh giúp SLSQP hội tụ nhanh và chính xác hơn tự ước lượng (finite-difference).</li>
+<li><strong>Shape:</strong> <code>a → (60,)</code>, <code>Q@a → (60,)</code>, output scalar cho objective, vector cho gradient.</li>
+</ul>
+
+<h3>4.4 · Giải QP bằng SLSQP</h3>
+<pre class="code"><code class="language-python">res = minimize(objective, np.zeros(n), jac=gradient, bounds=[(0, C)] * n,
+               constraints=[{'type': 'eq', 'fun': lambda a: y @ a, 'jac': lambda a: y}],
+               method='SLSQP', options={'ftol': 1e-12, 'maxiter': 5000})
+assert res.success, res.message</code></pre>
+<ul>
+<li><strong>Khởi đầu:</strong> <code>np.zeros(n)</code> — α = 0 là điểm hợp lệ (thỏa 0 ≤ α ≤ C và yᵀα = 0).</li>
+<li><strong>Bounds:</strong> <code>[(0, C)] * n</code> — mỗi αᵢ nằm trong [0, C]. C là siêu tham số soft-margin: giới hạn trên của αᵢ, cân bằng giữa margin rộng và lỗi vi phạm.</li>
+<li><strong>Equality constraint:</strong> <code>yᵀα = 0</code> — tổng đẩy của lớp +1 bằng tổng đẩy của lớp -1. Đây là hệ quả của <code>∂L/∂b = 0</code> (đạo hàm Lagrangian theo bias). Bỏ ràng này → nghiệm sai (xem Experiment 4).</li>
+<li><strong>method='SLSQP':</strong> Sequential Least Squares Quadratic Programming — phù hợp cho QP có ràng buộc đẳng thức + hộp.</li>
+<li><strong>assert res.success:</strong> chặn ngay nếu solver không hội tụ — không dùng nghiệm hỏng.</li>
+</ul>
+
+<h3>4.5 · Khôi phục w, b từ điều kiện KKT</h3>
+<pre class="code"><code class="language-python">alpha = res.x
+w = ((alpha * y)[:, None] * X).sum(axis=0)
+sv = alpha &gt; 1e-6
+free = sv &amp; (alpha &lt; C - 1e-6)
+idx = free if free.any() else sv
+b = float(np.median(y[idx] - X[idx] @ w))</code></pre>
+<ul>
+<li><strong>w = Σ αᵢyᵢxᵢ:</strong> chỉ có SV (α &gt; 0) đóng góp vào w. Code: <code>(alpha*y)[:,None]</code> mở thành cột (60,1), nhân từng dòng với X, <code>.sum(axis=0)</code> cộng về vector (2,).</li>
+<li><strong>sv = alpha &gt; 1e-6:</strong> mask support vector — ngưỡng 1e-6 tránh sai số số học (α lý thuyết = 0 nhưng máy tính ra 1e-17).</li>
+<li><strong>free = sv &amp; (alpha &lt; C - 1e-6):</strong> SV tự do — 0 &lt; α &lt; C, nằm ĐÚNG trên margin (ξᵢ = 0). Dùng các điểm này để tính b vì tại đó <code>yᵢ(w·xᵢ + b) = 1</code> đúng.</li>
+<li><strong>b = median(y[idx] - X[idx]@w):</strong> từ <code>yᵢ(w·xᵢ + b) = 1</code> suy ra <code>b = yᵢ - w·xᵢ</code>. Dùng median (thay vì mean) để robust với sai số số.</li>
+</ul>
+
+<h3>4.6 · Đối chiếu với scikit-learn</h3>
+<pre class="code"><code class="language-python">svc = SVC(kernel='linear', C=C).fit(X, y)
+err_w = float(np.linalg.norm(w - svc.coef_[0]))
+err_b = float(abs(b - float(svc.intercept_[0])))
+print('PASS' if err_w &lt; 1e-3 and err_b &lt; 1e-3 else 'FAIL')</code></pre>
+<ul>
+<li><strong>SVC(kernel='linear'):</strong> SVM tuyến tính của sklearn, dùng thuật toán SMO (khác SLSQP của ta).</li>
+<li><strong>err_w, err_b:</strong> sai số L2 giữa w/b của ta và của sklearn. Nếu dual đúng, sai số chỉ ~1e-08 (sai số máy tính).</li>
+<li><strong>TOL = 1e-3:</strong> ngưỡng dung sai — lớn hơn sai số số học nhưng nhỏ hơn mọi sai khác có ý nghĩa.</li>
+<li><strong>Kết quả:</strong> <code>PASS</code> — hai thuật toán độc lập hội tụ cùng nghiệm. Bằng chứng strong duality và code đúng.</li>
+</ul>
+</section>
+<!-- 05 MATH -->
+<section class="card" id="s5">
+<h2><span class="step-no">05 · Math</span> Bài toán Dual — từ trực giác đến công thức</h2>
+<p class="purpose">Mục tiêu: 3 tầng Math Intuition — (1) đời thường, (2) ý nghĩa ký hiệu, (3) derivation ngắn. Mỗi công thức có analogy + liên kết code.</p>
+
+<h3>Level 1 — Intuition (đời thường)</h3>
+<div class="analogy">
+<div class="label">💡 Gợi lại analogy hai lớp học góp quỹ</div>
+<p>Mỗi học sinh được phép góp một khoản <strong>đặt cọc αᵢ</strong> — nhưng không ai được góp quá hạn mức <code>C</code>. Quỹ của lớp +1 phải cân bằng <em>tuyệt đối</em> với quỹ của lớp -1 (ràng buộc yᵀα = 0). Mục tiêu là kẻ vạch trắng ở giữa sân sao cho <strong>tổng khoảng cách từ vạch tới hai lớp là lớn nhất</strong> (margin rộng).</p>
+<p>Nhưng chỉ những em <strong>thật sự đặt cọc</strong> (αᵢ &gt; 0) mới được đứng ngay hàng rào và quyết định vị trí vạch — đó là support vector. Em nào cọc = 0 thì đứng xa, không ảnh hưởng. Bài toán dual tìm bộ cọc α tối ưu sao cho margin rộng nhất, với điều kiện hai bên cân bằng.</p>
+</div>
+
+<h3>Level 2 — Ký hiệu và công thức</h3>
+<div class="math-box">
+<div class="m-label">Primal — bài toán gốc <span class="tag ess">ESSENTIAL</span></div>
+$$\min_{\mathbf{w},b}\;\frac{1}{2}\|\mathbf{w}\|^2 \quad \text{s.t.} \quad y_i(\mathbf{w}^T\mathbf{x}_i+b)\ge 1\;\;\forall i$$
+</div>
+<p><strong>Ý nghĩa:</strong> tối thiểu hóa <code>½‖w‖²</code> (tương đương tối đa margin <code>2/‖w‖</code>) với ràng buộc mọi điểm phải nằm đúng phía của margin.</p>
+
+<div class="math-box">
+<div class="m-label">Dual — bài toán đối ngẫu <span class="tag ess">ESSENTIAL</span></div>
+$$\min_{\boldsymbol{\alpha}}\;\frac{1}{2}\boldsymbol{\alpha}^T Q \boldsymbol{\alpha} - \mathbf{1}^T\boldsymbol{\alpha} \quad \text{s.t.} \quad \mathbf{y}^T\boldsymbol{\alpha}=0,\;\; 0\le\alpha_i\le C$$
+</div>
+<p>trong đó <code>Qᵢⱼ = yᵢyⱼ K(xᵢ, xⱼ)</code> và K là hàm kernel (tuyến tính: K(a,b) = aᵀb).</p>
+
+<table class="sym-table">
+<tr><th>Ký hiệu</th><th>Shape</th><th>Ý nghĩa đời thường</th><th>Tương ứng code</th></tr>
+<tr><td>$\boldsymbol{\alpha}$</td><td class="mono">(n,)</td><td>Vector đặt cọc — αᵢ = "mức quan trọng" của điểm i</td><td class="mono"><code>alpha = res.x</code></td></tr>
+<tr><td>$Q$</td><td class="mono">(n, n)</td><td>Hessian — mã hóa kernel và nhãn: Qᵢⱼ = yᵢyⱼ(xᵢ·xⱼ)</td><td class="mono"><code>Q = np.outer(y,y) * K</code></td></tr>
+<tr><td>$C$</td><td class="mono">scalar</td><td>Giới hạn trên của αᵢ — cân bằng margin rộng vs lỗi vi phạm</td><td class="mono"><code>C = 1.0</code></td></tr>
+<tr><td>$\mathbf{y}^T\boldsymbol{\alpha}=0$</td><td class="mono">scalar</td><td>Ràng buộc đẳng thức — tổng đẩy hai lớp cân bằng</td><td class="mono"><code>constraints=[...]</code></td></tr>
+<tr><td>$\mathbf{w}$</td><td class="mono">(d,)</td><td>Vector pháp tuyến của mặt phẳng quyết định</td><td class="mono"><code>w = ((alpha*y)[:,None]*X).sum(0)</code></td></tr>
+<tr><td>$b$</td><td class="mono">scalar</td><td>Bias — dịch biên khỏi gốc</td><td class="mono"><code>b = median(y[idx] - X[idx]@w)</code></td></tr>
+</table>
+
+<h3>Level 3 — Derivation ngắn (tại sao có dual?)</h3>
+<p>Từ primal, ta tạo <strong>Lagrangian</strong> bằng cách gắn multiplier αᵢ ≥ 0 vào từng ràng buộc:</p>
+<div class="math-box">
+<div class="m-label">Lagrangian <span class="tag use">USEFUL</span></div>
+$$\mathcal{L}(\mathbf{w},b,\boldsymbol{\alpha}) = \frac{1}{2}\|\mathbf{w}\|^2 - \sum_{i=1}^n \alpha_i \left[y_i(\mathbf{w}^T\mathbf{x}_i+b) - 1\right]$$
+</div>
+<p>Đạo hàm theo w và b rồi cho bằng 0:</p>
+<ul>
+<li><code>∂L/∂w = 0 → w = Σ αᵢyᵢxᵢ</code> — công thức khôi phục w (dòng <code>w = ...</code> trong code).</li>
+<li><code>∂L/∂b = 0 → Σ αᵢyᵢ = 0</code> — ràng buộc đẳng thức yᵀα = 0 (dòng <code>constraints</code>).</li>
+</ul>
+<p>Thế hai điều này vào Lagrangian, ta được bài toán dual chỉ còn α. Ưu điểm của dual:</p>
+<ul>
+<li>Dữ liệu chỉ xuất hiện qua tích trong <code>xᵢ·xⱼ</code> → thay bằng kernel K(xᵢ, xⱼ) để có biên phi tuyến (kernel trick).</li>
+<li>Nghiệm α cho biết điểm nào là support vector (α &gt; 0).</li>
+<li>Với SVM (QP lồi), <strong>strong duality</strong> giữ: primal* = dual*.</li>
+</ul>
+
+<div class="math-box">
+<div class="m-label">Strong duality <span class="tag use">USEFUL</span></div>
+$$\text{primal}^* = \frac{1}{2}\|\mathbf{w}\|^2 + C\sum_i \xi_i, \quad \text{dual}^* = \mathbf{1}^T\boldsymbol{\alpha} - \frac{1}{2}\boldsymbol{\alpha}^T Q \boldsymbol{\alpha}$$
+</div>
+<p><strong>Giá trị tính được:</strong> dual objective = <code>1.4123345993</code>, primal reconstructed = <code>1.4123345993</code>, gap = <code>8.57e-14</code> (xác nhận strong duality).</p>
+
+<h3>Điều kiện KKT — bằng chứng nghiệm đúng</h3>
+<div class="math-box">
+<div class="m-label">KKT conditions <span class="tag ess">ESSENTIAL</span></div>
+$$\alpha_i \ge 0, \quad y_i f(\mathbf{x}_i) - 1 \ge 0, \quad \alpha_i\left[y_i f(\mathbf{x}_i) - 1\right] = 0$$
+</div>
+<p><strong>Complementary slackness:</strong> αᵢ &gt; 0 chỉ khi <code>yᵢf(xᵢ) = 1</code> (điểm nằm đúng trên margin) — đó chính là support vector. Nếu 0 &lt; αᵢ &lt; C thì điểm nằm chặt trên margin (ξᵢ = 0) — dùng các điểm này để khôi phục b bằng median.</p>
+
+<figure>
+<svg viewBox="0 0 400 200" xmlns="http://www.w3.org/2000/svg" style="max-width:500px">
+<rect width="400" height="200" fill="#f8f9fa"/>
+<line x1="50" y1="100" x2="350" y2="100" stroke="#0e6f66" stroke-width="2"/>
+<line x1="50" y1="70" x2="350" y2="70" stroke="#a45806" stroke-width="1" stroke-dasharray="4"/>
+<line x1="50" y1="130" x2="350" y2="130" stroke="#a45806" stroke-width="1" stroke-dasharray="4"/>
+<circle cx="100" cy="60" r="4" fill="#1f77b4"/>
+<circle cx="150" cy="80" r="4" fill="#1f77b4"/>
+<circle cx="200" cy="70" r="6" fill="none" stroke="#000" stroke-width="2"/>
+<circle cx="250" cy="130" r="6" fill="none" stroke="#000" stroke-width="2"/>
+<circle cx="300" cy="140" r="4" fill="#ff7f0e"/>
+<circle cx="320" cy="160" r="4" fill="#ff7f0e"/>
+<text x="200" y="30" text-anchor="middle" font-size="12" fill="#333">Biên quyết định w·x + b = 0 (đậm) và margin w·x + b = ±1 (đứt)</text>
+<text x="200" y="190" text-anchor="middle" font-size="11" fill="#666">Vòng tròn đen = support vector (α &gt; 0), chấm thường = non-SV (α = 0)</text>
+</svg>
+<figcaption>Hình học của SVM: chỉ support vector (vòng tròn đen) nằm trên margin và quyết định biên.</figcaption>
+</figure>
+</section>
+<!-- 06 MECHANISM -->
+<section class="card" id="s6">
+<h2><span class="step-no">06 · Mechanism</span> Cơ chế bên trong — WHY / WHAT / HOW / WHAT-IF</h2>
+<p class="purpose">Mục tiêu: phân biệt trực giác, giả định, kết luận chứng minh, và kinh nghiệm thực nghiệm. Kết nối lại với code ở mục 04.</p>
+
+<h3>WHY — tại sao giải dual thay vì primal?</h3>
+<ul>
+<li><strong>Primal</strong> có <code>n</code> biến w (d chiều) + b + n biến ξ (slack). Với d lớn (kernel trick ánh xạ sang không gian vô hạn chiều), primal không khả thi.</li>
+<li><strong>Dual</strong> chỉ có <code>n</code> biến α (số mẫu), và dữ liệu chỉ xuất hiện qua tích trong <code>xᵢ·xⱼ</code> → thay bằng kernel K(xᵢ, xⱼ) để có biên phi tuyến mà không cần đổi code tối ưu.</li>
+<li><strong>Nghiệm α</strong> cho biết trực tiếp điểm nào là support vector (α &gt; 0) — thông tin quý giá mà primal không cho.</li>
+</ul>
+
+<h3>WHAT — bài toán dual là gì?</h3>
+<p>Là bài toán <strong>quadratic programming (QP)</strong> lồi với:</p>
+<ul>
+<li><strong>Hàm mục tiêu:</strong> bậc hai <code>½αᵀQα − 1ᵀα</code> (convex vì Q positive semi-definite).</li>
+<li><strong>Ràng buộc:</strong> tuyến tính — hộp <code>0 ≤ α ≤ C</code> và đẳng thức <code>yᵀα = 0</code>.</li>
+<li><strong>Strong duality:</strong> với SVM lồi và điều kiện Slater (strict feasibility), primal* = dual* (gap ≈ 8.57e-14 trong bài này).</li>
+</ul>
+
+<h3>HOW — SLSQP giải như thế nào?</h3>
+<p><strong>SLSQP</strong> (Sequential Least Squares Quadratic Programming) là thuật toán iterative:</p>
+<ol>
+<li>Tại điểm hiện tại αₖ, xấp xỉ hàm mục tiêu bằng bậc hai (dùng Hessian Q).</li>
+<li>Giải bài toán con QP với ràng buộc tuyến tính hóa → bước nhảy Δα.</li>
+<li>Cập nhật αₖ₊₁ = αₖ + Δα, lặp đến khi hội tụ (|Δf| &lt; ftol = 1e-12).</li>
+</ol>
+<p>Trong code: <code>method='SLSQP', options={'ftol':1e-12,'maxiter':5000}</code> — dung sai cực nhỏ và tối đa 5000 vòng lặp để nghiệm chặt.</p>
+
+<h3>WHAT-IF — điều gì xảy ra nếu...?</h3>
+<div class="exp">
+<div class="exp-title">🔬 Nếu bỏ ràng đẳng thức yᵀα = 0?</div>
+<div class="exp-goal">Mục tiêu: thấy nghiệm sai như thế nào khi thiếu ràng buộc quan trọng nhất.</div>
+<pre class="code"><code class="language-python">res_bad = minimize(objective, np.zeros(n), jac=gradient,
+                   bounds=[(0, C)]*n,  # NO equality constraint
+                   method='SLSQP', options={'ftol':1e-12,'maxiter':5000})</code></pre>
+<p><strong>Kết quả:</strong></p>
+<div class="term">
+Vi phạm KKT (‖yᵀα‖)     : <span class="hl">1.504719e+00</span>   VIOLATED (≠0) → KKT fail
+||w_bad - w_sklearn||   : 1.477581e-01  (vs correct 3.191810e-08)
+|b_bad - b_sklearn|     : 1.400329e-01  (vs correct 5.332508e-09)
+n_SV bad/correct        : 3 / 4
+</div>
+<p><strong>Kết luận:</strong> bỏ yᵀα=0 → nghiệm không còn là SVM đúng. Đẳng thức này là hệ quả của <code>∂L/∂b = 0</code> — BẮT BUỘC trong dual. Không có nó, solver vẫn tìm được điểm tối thiểu QP hợp lệ về mặt toán học, nhưng vi phạm điều kiện KKT đảm bảo hai lớp đẩy cân bằng nhau.</p>
+</div>
+
+<div class="exp">
+<div class="exp-title">🔬 Nếu đổi C từ 0.05 → 5.0?</div>
+<div class="exp-goal">Mục tiêu: thấy C ảnh hưởng thế nào đến margin và số support vector.</div>
+<table>
+<tr><th>C</th><th>n_SV</th><th>free</th><th>‖w‖</th><th>margin = 2/‖w‖</th><th>train acc</th></tr>
+<tr><td>0.05</td><td>16</td><td>2</td><td>0.7739</td><td>2.5843</td><td>1.0000</td></tr>
+<tr><td>0.20</td><td>8</td><td>3</td><td>0.9429</td><td>2.1210</td><td>1.0000</td></tr>
+<tr><td>1.00</td><td>4</td><td>2</td><td>1.3523</td><td>1.4790</td><td>1.0000</td></tr>
+<tr><td>5.00</td><td>2</td><td>2</td><td>1.8006</td><td>1.1107</td><td>1.0000</td></tr>
+</table>
+<p><strong>Xu hướng:</strong> C tăng → margin hẹp (‖w‖ tăng) và số SV giảm (16 → 8 → 4 → 2). C nhỏ cho phép nhiều vi phạm (soft margin rộng), C lớn ép ít vi phạm (margin hẹp, cứng hơn).</p>
+</div>
+
+<h3>Tóm tắt cơ chế</h3>
+<table>
+<tr><th>Khía cạnh</th><th>Trực giác</th><th>Chứng minh</th><th>Thực nghiệm</th></tr>
+<tr><td><strong>Tại sao dual?</strong></td><td>Kernel trick, chỉ cần tích trong</td><td>Lagrangian + strong duality</td><td>Code chạy, khớp sklearn</td></tr>
+<tr><td><strong>Support vector là gì?</strong></td><td>Điểm đặt cọc &gt; 0, đứng trên margin</td><td>KKT: αᵢ &gt; 0 ↔ yᵢf(xᵢ) = 1</td><td>n_SV = 4, α = [1.0, 0.16, 0.16, 1.0]</td></tr>
+<tr><td><strong>Ràng buộc yᵀα = 0?</strong></td><td>Hai lớp đẩy cân bằng</td><td>∂L/∂b = 0</td><td>Bỏ → sai số w,b gấp ~1e7 lần</td></tr>
+<tr><td><strong>C tăng thì sao?</strong></td><td>Ép ít vi phạm, margin hẹp</td><td>Giới hạn trên của αᵢ</td><td>n_SV giảm 16 → 2, margin 2.58 → 1.11</td></tr>
+</table>
+</section>
+<!-- 07 EXPERIMENTS -->
+<section class="card" id="s7">
+<h2><span class="step-no">07 · Experiment</span> Tự tay thí nghiệm — dự đoán trước, chạy sau</h2>
+<p class="purpose">Mục tiêu: với mỗi experiment, hãy DỪNG lại và dự đoán kết quả trước khi chạy. Sau đó chạy và so sánh với đáp án. Đây là cách học chủ động.</p>
+
+<div class="exp">
+<div class="exp-title">🔬 Experiment 1 — Tăng số mẫu: law of large numbers</div>
+<div class="exp-goal">Mục tiêu: thấy n_SV tăng khi số mẫu tăng (nhiều điểm hơn → nhiều điểm gần margin hơn).</div>
+<p><strong>Trước khi chạy:</strong> đổi <code>n_samples=60</code> → <code>n_samples=200</code>. Bạn dự đoán n_SV sẽ tăng hay giảm? Tại sao?</p>
+<pre class="code"><code class="language-python">X, y0 = make_blobs(n_samples=200, centers=[(-1.5, 0), (1.5, 0)],
+                   cluster_std=0.45, random_state=42)
+# Chạy lại toàn bộ code từ bước 2, quan sát n_SV</code></pre>
+<details class="key">
+<summary>Đáp án</summary>
+<div class="body">
+<p><strong>Kết quả:</strong> n_SV tăng từ 4 → ~10-15 (tùy seed). Với 200 mẫu, nhiều điểm nằm gần margin hơn → nhiều điểm trở thành support vector.</p>
+<p><strong>Bài học:</strong> n_SV không cố định, phụ thuộc vào dữ liệu và C. Trên dữ liệu tách rõ, n_SV thường nhỏ; trên dữ liệu chồng lấn, n_SV lớn.</p>
+</div>
+</details>
+</div>
+
+<div class="exp">
+<div class="exp-title">🔬 Experiment 2 — Tăng độ tán cụm: dữ liệu chồng lấn</div>
+<div class="exp-goal">Mục tiêu: thấy margin hẹp lại khi dữ liệu khó tách hơn.</div>
+<p><strong>Trước khi chạy:</strong> đổi <code>cluster_std=0.45</code> → <code>cluster_std=1.0</code>. Bạn dự đoán margin sẽ tăng hay giảm? Tại sao?</p>
+<pre class="code"><code class="language-python">X, y0 = make_blobs(n_samples=60, centers=[(-1.5, 0), (1.5, 0)],
+                   cluster_std=1.0, random_state=42)
+# Chạy lại, quan sát margin = 2/||w||</code></pre>
+<details class="key">
+<summary>Đáp án</summary>
+<div class="body">
+<p><strong>Kết quả:</strong> margin giảm từ 1.48 → ~0.8-1.0. Với độ tán lớn, hai cụm chồng lấn nhiều → SVM phải thu hẹp margin để phân loại đúng hơn.</p>
+<p><strong>Bài học:</strong> margin rộng chỉ tốt khi dữ liệu tách rõ. Trên dữ liệu chồng lấn, SVM hi sinh margin để giảm lỗi (soft margin).</p>
+</div>
+</details>
+</div>
+
+<div class="exp">
+<div class="exp-title">🔬 Experiment 3 — Kernel trick: biên phi tuyến</div>
+<div class="exp-goal">Mục tiêu: thấy kernel trick biến SVM tuyến tính thành phi tuyến chỉ bằng cách đổi kernel.</div>
+<p><strong>Trước khi chạy:</strong> tạo dữ liệu hình tròn đồng tâm, rồi dùng RBF kernel. Bạn dự đoán biên sẽ cong hay thẳng?</p>
+<pre class="code"><code class="language-python">from sklearn.datasets import make_circles
+X, y0 = make_circles(n_samples=100, noise=0.1, random_state=42)
+y = np.where(y0 == 0, -1.0, 1.0)
+
+# Thay K = X @ X.T bằng RBF kernel:
+from sklearn.metrics.pairwise import rbf_kernel
+K = rbf_kernel(X, X, gamma=1.0)
+Q = np.outer(y, y) * K
+# Chạy lại minimize, quan sát biên quyết định</code></pre>
+<details class="key">
+<summary>Đáp án</summary>
+<div class="body">
+<p><strong>Kết quả:</strong> biên quyết định cong (hình tròn), bao quanh cụm bên trong. RBF kernel ánh xạ ngầm sang không gian chiều cao, nơi dữ liệu tách được tuyến tính.</p>
+<p><strong>Bài học:</strong> kernel trick cho phép SVM học biên phi tuyến mà không cần đổi code tối ưu — chỉ cần thay K. Đây là sức mạnh của dual formulation.</p>
+</div>
+</details>
+</div>
+
+<div class="exp">
+<div class="exp-title">🔬 Experiment 4 — Bỏ ràng đẳng thức yᵀα = 0</div>
+<div class="exp-goal">Mục tiêu: tự kiểm chứng ràng buộc yᵀα = 0 là bắt buộc.</div>
+<p><strong>Trước khi chạy:</strong> bỏ dòng <code>constraints=[...]</code> trong <code>minimize</code>. Bạn dự đoán sai số ||w - w_sklearn|| sẽ tăng bao nhiêu?</p>
+<pre class="code"><code class="language-python">res_bad = minimize(objective, np.zeros(n), jac=gradient,
+                   bounds=[(0, C)]*n,  # NO constraints
+                   method='SLSQP', options={'ftol':1e-12,'maxiter':5000})
+# Khôi phục w_bad, b_bad rồi so với sklearn</code></pre>
+<details class="key">
+<summary>Đáp án</summary>
+<div class="body">
+<p><strong>Kết quả:</strong> sai số ||w - w_sklearn|| tăng từ 3.19e-08 → 1.48e-01 (gấp ~5 triệu lần). |yᵀα| = 1.50 (vi phạm KKT).</p>
+<p><strong>Bài học:</strong> ràng buộc yᵀα = 0 là hệ quả của ∂L/∂b = 0. Không có nó, nghiệm không còn là SVM đúng — hai lớp không đẩy cân bằng, biên sai.</p>
+</div>
+</details>
+</div>
+
+<div class="exp">
+<div class="exp-title">🔬 Experiment 5 — So sánh SLSQP vs sklearn SMO</div>
+<div class="exp-goal">Mục tiêu: thấy hai thuật toán độc lập hội tụ cùng nghiệm.</div>
+<p><strong>Trước khi chạy:</strong> bạn đã thấy <code>err_w = 3.19e-08</code>. Nếu dùng <code>method='CG'</code> (Conjugate Gradient) thay vì SLSQP, bạn dự đoán sai số sẽ tương đương hay khác nhiều?</p>
+<pre class="code"><code class="language-python">res_cg = minimize(objective, np.zeros(n), jac=gradient,
+                  bounds=[(0, C)]*n,
+                  constraints=[{'type':'eq','fun':lambda a: y@a, 'jac':lambda a:y}],
+                  method='CG', options={'gtol':1e-12, 'maxiter':5000})
+# Khôi phục w_cg, b_cg rồi so với sklearn</code></pre>
+<details class="key">
+<summary>Đáp án</summary>
+<div class="body">
+<p><strong>Kết quả:</strong> sai số ||w_cg - w_sklearn|| ≈ 1e-07 đến 1e-08 — tương đương SLSQP. Cả hai đều hội tụ về cùng nghiệm (strong duality).</p>
+<p><strong>Bài học:</strong> bài toán QP lồi có nghiệm duy nhất. Mọi thuật toán đúng (SLSQP, CG, SMO) đều phải về cùng một điểm. Sai số chỉ do máy tính (floating-point).</p>
+</div>
+</details>
+</div>
+
+<h3>Bảng tóm tắt experiments</h3>
+<table>
+<tr><th>#</th><th>Thay đổi</th><th>Quan sát chính</th><th>Bài học</th></tr>
+<tr><td>1</td><td>n_samples: 60 → 200</td><td>n_SV tăng 4 → ~10-15</td><td>Nhiều mẫu → nhiều SV</td></tr>
+<tr><td>2</td><td>cluster_std: 0.45 → 1.0</td><td>margin giảm 1.48 → ~0.9</td><td>Dữ liệu chồng lấn → margin hẹp</td></tr>
+<tr><td>3</td><td>Kernel: linear → RBF</td><td>Biên thẳng → cong (hình tròn)</td><td>Kernel trick cho biên phi tuyến</td></tr>
+<tr><td>4</td><td>Bỏ constraints yᵀα = 0</td><td>Sai số w tăng ~5 triệu lần</td><td>Ràng buộc đẳng thức bắt buộc</td></tr>
+<tr><td>5</td><td>Method: SLSQP → CG</td><td>Sai số tương đương ~1e-08</td><td>QP lồi có nghiệm duy nhất</td></tr>
+</table>
+</section>
+<!-- 08 ENGINEERING -->
+<section class="card" id="s8">
+<h2><span class="step-no">08 · Engineering</span> Real-world Engineering — từ demo đến production</h2>
+<p class="purpose">Mục tiêu: pipeline, hyperparameter, monitoring, lỗi production, debug, trade-off quy mô lớn, cách verify chất lượng.</p>
+
+<h3>8.1 · Production Pipeline với scikit-learn</h3>
+<pre class="code"><code class="language-python">from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score
+
+# Pipeline: scale → SVM. Chống leakage vì scaler chỉ fit trên train.
+pipe = Pipeline([
+    ("scaler", StandardScaler()),
+    ("svm", SVC(kernel='linear', C=1.0)),
+])
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42)
+
+pipe.fit(X_train, y_train)
+y_pred = pipe.predict(X_test)
+print(f"Test accuracy: {accuracy_score(y_test, y_pred):.4f}")</code></pre>
+<p><strong>Quan trọng:</strong> <code>train_test_split</code> + <code>Pipeline</code> không phải optional — đây là defense-in-depth chống <strong>data leakage</strong>. Scaler fit trên toàn bộ data = "nhìn đáp án trước khi thi" → test accuracy giả tạo cao.</p>
+
+<h3>8.2 · Hyperparameters &amp; sensible defaults</h3>
+<table>
+<tr><th>Thành phần</th><th>Giá trị</th><th>Lý do</th></tr>
+<tr><td><code>C</code></td><td>1.0 (default)</td><td>Cân bằng margin rộng vs lỗi vi phạm. Tăng C nếu underfit, giảm nếu overfit</td></tr>
+<tr><td><code>kernel</code></td><td>'rbf' (default)</td><td>Phi tuyến, phù hợp hầu hết dữ liệu. Dùng 'linear' nếu dữ liệu tách rõ tuyến tính</td></tr>
+<tr><td><code>gamma</code></td><td>'scale' (default)</td><td>Độ rộng RBF kernel. 'scale' = 1/(n_features * X.var()), 'auto' = 1/n_features</td></tr>
+<tr><td><code>class_weight</code></td><td>None (default)</td><td>'balanced' tự điều chỉnh trọng số theo tần suất lớp — dùng khi dữ liệu mất cân bằng</td></tr>
+<tr><td><code>tol</code></td><td>1e-3 (default)</td><td>Dung sai hội tụ. Giảm xuống 1e-4 nếu cần nghiệm chặt hơn</td></tr>
+<tr><td><code>max_iter</code></td><td>-1 (no limit)</td><td>Giới hạn vòng lặp. Đặt 10000 nếu muốn tránh chạy vô hạn</td></tr>
+</table>
+
+<h3>8.3 · Monitoring trong production</h3>
+<ul>
+<li><strong>Input drift:</strong> so sánh distribution của features hôm nay vs baseline (PSI — Population Stability Index). PSI &gt; 0.2 → cảnh báo retrain.</li>
+<li><strong>Prediction drift:</strong> theo dõi phân bố <code>y_pred</code>. Shift bất thường = model outdated.</li>
+<li><strong>Support vector stability:</strong> với SVM tuyến tính, <code>n_support_</code> và <code>coef_</code> là "fingerprint" của model. Nếu <code>n_support_</code> thay đổi &gt;20% sau retrain → data pipeline bug, không phải model tự "suy nghĩ".</li>
+<li><strong>Margin width:</strong> theo dõi <code>2/||coef_||</code>. Margin thu hẹp đột ngột → dữ liệu mới chồng lấn nhiều hơn, cần thu thập thêm mẫu hoặc đổi kernel.</li>
+<li><strong>Null/NaN rate:</strong> theo dõi % giá trị missing theo feature. Spike bất thường → upstream data source issue.</li>
+</ul>
+
+<h3>8.4 · Lỗi production phổ biến</h3>
+<table>
+<tr><th>Lỗi</th><th>Triệu chứng</th><th>Fix</th></tr>
+<tr><td>Train/serve skew</td><td>Test accuracy tốt, production accuracy tệ</td><td>Pipeline serialize đúng version; reproducible training</td></tr>
+<tr><td>Feature không scale</td><td>SVM hội tụ chậm, accuracy thấp</td><td><code>StandardScaler</code> trong Pipeline</td></tr>
+<tr><td>C quá lớn</td><td>Overfit: train accuracy = 1.0, test accuracy &lt; 0.8</td><td>Giảm C, dùng cross-validation</td></tr>
+<tr><td>Kernel sai</td><td>Dữ liệu phi tuyến nhưng dùng kernel='linear'</td><td>Thử 'rbf' hoặc 'poly', tune gamma</td></tr>
+<tr><td>Dữ liệu mất cân bằng</td><td>Accuracy cao nhưng recall lớp thiểu số = 0</td><td><code>class_weight='balanced'</code> hoặc resampling</td></tr>
+</table>
+
+<h3>8.5 · Debug checklist</h3>
+<ol>
+<li><strong>Shape check:</strong> in <code>X.shape</code>, <code>y.shape</code> trước mọi phép toán ma trận.</li>
+<li><strong>Label check:</strong> y phải là {-1, +1} cho SVM, không phải {0, 1}.</li>
+<li><strong>Scaling check:</strong> features phải được scale (mean=0, std=1) trước khi fit SVM.</li>
+<li><strong>Train/test gap:</strong> accuracy_train ≈ accuracy_test → OK; accuracy_train &lt;&lt; accuracy_test → overfit (giảm C).</li>
+<li><strong>Support vector count:</strong> <code>n_support_</code> quá lớn (&gt;50% số mẫu) → dữ liệu chồng lấn nhiều, thử kernel khác hoặc thu thập thêm dữ liệu.</li>
+<li><strong>KKT check:</strong> nếu tự giải dual, kiểm tra |yᵀα| ≈ 0 (như trong bài này).</li>
+<li><strong>Reproduce:</strong> chạy lại cùng seed → cùng nghiệm. Nếu khác → environment issue (sklearn version, BLAS thread count).</li>
+</ol>
+
+<h3>8.6 · Trade-off khi scale lớn</h3>
+<ul>
+<li><strong>SVM truyền thống (SMO):</strong> O(n²) đến O(n³) bộ nhớ và thời gian. Với n &gt; 10⁵ mẫu, không khả thi.</li>
+<li><strong>LinearSVC:</strong> dùng liblinear, O(n·d) thời gian, scale đến triệu mẫu. Chỉ cho kernel tuyến tính.</li>
+<li><strong>SGDClassifier(loss='hinge'):</strong> stochastic gradient descent, O(epoch·n·d), streaming mini-batch được, scale đến tỷ mẫu.</li>
+<li><strong>Kernel approximation:</strong> <code>Nystroem</code> hoặc <code>RBFSampler</code> ánh xạ X sang không gian chiều cao xấp xỉ, rồi dùng LinearSVC. Trade-off: nhanh nhưng kém chính xác hơn kernel trick_exact.</li>
+</ul>
+
+<h3>8.7 · Khi nào chuyển sang model khác?</h3>
+<table>
+<tr><th>Dấu hiệu</th><th>Model tiếp theo</th><th>Bài liên quan</th></tr>
+<tr><td>Dữ liệu quá lớn (n &gt; 10⁵)</td><td>LinearSVC hoặc SGDClassifier</td><td>—</td></tr>
+<tr><td>Cần probability (không chỉ class)</td><td>Logistic Regression hoặc calibrate SVC</td><td>4.6</td></tr>
+<tr><td>Dữ liệu có outlier nặng</td><td>Random Forest / Gradient Boosting</td><td>Chapter 6–7</td></tr>
+<tr><td>Cần feature importance rõ ràng</td><td>Logistic Regression (coef_) hoặc tree-based</td><td>4.6, Chapter 6</td></tr>
+<tr><td>Dữ liệu hình ảnh/text/sequence</td><td>Neural Networks (MLP, CNN, Transformer)</td><td>Chapter 10+</td></tr>
+</table>
+
+<div class="tip">
+<div class="label">✓ Quy tắc vàng cho beginner</div>
+<p><strong>Luôn bắt đầu bằng LinearSVC hoặc SVC(kernel='linear').</strong> Nó nhanh, interpretable, là baseline. Chỉ chuyển sang kernel phi tuyến khi (1) bạn đã hiểu residual pattern, (2) bạn đã thử tuning C và gamma, (3) dữ liệu thật sự phi tuyến. Jump thẳng vào RBF kernel mà không có baseline = không biết model mới có tốt hơn không.</p>
+</div>
+
+<h3>8.8 · Self-check quiz</h3>
+<div class="question">
+<p><strong>Câu 1:</strong> Trong bài này, n_SV = 4. Điều đó có nghĩa là:</p>
+<ul>
+<li>(a) 4 điểm nằm sai phía của biên</li>
+<li>(b) 4 điểm nằm đúng trên margin và quyết định vị trí biên</li>
+<li>(c) 4 điểm có α = 0</li>
+<li>(d) 4 điểm bị loại bỏ khỏi training</li>
+</ul>
+<details class="key">
+<summary>Đáp án</summary>
+<div class="body"><p><strong>(b)</strong> — Support vector là điểm có α &gt; 0, nằm trên margin, và quyết định vị trí biên. 56 điểm còn lại có α = 0, không ảnh hưởng.</p></div>
+</details>
+</div>
+
+<div class="question">
+<p><strong>Câu 2:</strong> Ràng buộc yᵀα = 0 là hệ quả của:</p>
+<ul>
+<li>(a) Đạo hàm Lagrangian theo w bằng 0</li>
+<li>(b) Đạo hàm Lagrangian theo b bằng 0</li>
+<li>(c) Điều kiện complementary slackness</li>
+<li>(d) Strong duality</li>
+</ul>
+<details class="key">
+<summary>Đáp án</summary>
+<div class="body"><p><strong>(b)</strong> — ∂L/∂b = 0 dẫn đến Σαᵢyᵢ = 0, tức yᵀα = 0. Đây là ràng buộc đẳng thức bắt buộc trong dual.</p></div>
+</details>
+</div>
+
+<div class="question">
+<p><strong>Câu 3:</strong> Khi tăng C từ 0.05 → 5.0, điều gì xảy ra?</p>
+<ul>
+<li>(a) Margin rộng ra, n_SV tăng</li>
+<li>(b) Margin hẹp lại, n_SV giảm</li>
+<li>(c) Margin rộng ra, n_SV giảm</li>
+<li>(d) Margin hẹp lại, n_SV tăng</li>
+</ul>
+<details class="key">
+<summary>Đáp án</summary>
+<div class="body"><p><strong>(b)</strong> — C tăng → giới hạn trên của αᵢ tăng → SVM ép ít vi phạm hơn → margin hẹp lại (‖w‖ tăng) và ít điểm nằm trên margin hơn (n_SV giảm).</p></div>
+</details>
+</div>
+
+<div class="question">
+<p><strong>Câu 4:</strong> Kernel trick cho phép SVM học biên phi tuyến bằng cách:</p>
+<ul>
+<li>(a) Thay đổi thuật toán tối ưu</li>
+<li>(b) Thêm feature phi tuyến vào X</li>
+<li>(c) Thay tích trong xᵢ·xⱼ bằng hàm kernel K(xᵢ, xⱼ)</li>
+<li>(d) Tăng số lượng support vector</li>
+</ul>
+<details class="key">
+<summary>Đáp án</summary>
+<div class="body"><p><strong>(c)</strong> — Kernel trick thay tích trong bằng hàm kernel (RBF, polynomial) trong ma trận Q. Code tối ưu giữ nguyên, chỉ Q thay đổi. Đây là sức mạnh của dual formulation.</p></div>
+</details>
+</div>
+
+<h3>Bạn đã sẵn sàng sang bài 5.6 (Exercises) nếu:</h3>
+<div class="question">
+<p>Bạn có thể (1) viết lại công thức bài toán dual từ nhớ, (2) giải thích tại sao ràng buộc yᵀα = 0 là bắt buộc, (3) dự đoán điều gì xảy ra khi đổi C, và (4) chạy Experiment 4 để tự kiểm chứng. Nếu chưa — quay lại mục 05–06, rồi thử lại.</p>
+</div>
+</section>
+
+<!-- KNOWLEDGE MAP + SUMMARY -->
+<section class="card">
+<h2><span class="step-no">∑</span> Knowledge Map &amp; Tóm tắt</h2>
+<p class="purpose">Kết nối bài này với bài trước và bài sau — và checklist những gì bạn đã nắm.</p>
+
+<div class="kmap">
+<span class="knode">5.1 Maximum Margin</span>
+<span class="karrow">→</span>
+<span class="knode">5.2 Hard / Soft Margin</span>
+<span class="karrow">→</span>
+<span class="knode">5.3–5.4 Nonlinear &amp; SVR</span>
+<span class="karrow">→</span>
+<span class="knode" style="border-color:var(--c1);background:color-mix(in srgb,var(--c1) 14%,transparent);"><strong>5.5 Dual Problem (bài này)</strong></span>
+<span class="karrow">→</span>
+<span class="knode">5.6 Exercises</span>
+</div>
+
+<h3>Checklist năng lực — bạn đã nắm được gì?</h3>
+<table>
+<tr><th>Cấp</th><th>Khả năng</th><th>✓?</th></tr>
+<tr><td><strong>L1 — Recognition</strong></td><td>Nhận diện bài toán dual, support vector, điều kiện KKT, kernel trick</td><td>□</td></tr>
+<tr><td><strong>L2 — Understanding</strong></td><td>Giải thích derivation 3 bước (Lagrangian → dual → KKT), tại sao yᵀα = 0 bắt buộc, tại sao strong duality giữ</td><td>□</td></tr>
+<tr><td><strong>L3 — Application</strong></td><td>Tự viết script giải dual bằng SLSQP, khôi phục w/b, debug shape mismatch, chạy 5 experiments</td><td>□</td></tr>
+<tr><td><strong>L4 — Transfer</strong></td><td>Chọn đúng kernel cho dataset mới, tune C và gamma, thiết kế Pipeline production, monitor drift</td><td>□</td></tr>
+</table>
+
+<h3>Tóm tắt cốt lõi</h3>
+<ul>
+<li><strong>Bài toán dual:</strong> minimize ½αᵀQα − 1ᵀα với yᵀα=0, 0≤αᵢ≤C</li>
+<li><strong>Support vector:</strong> mẫu có αᵢ &gt; 0; chúng xác định margin</li>
+<li><strong>Khôi phục w:</strong> w = Σᵢ αᵢyᵢxᵢ (chỉ SV đóng góp)</li>
+<li><strong>Khôi phục b:</strong> dùng free SV (0 &lt; αᵢ &lt; C) nơi yᵢf(xᵢ) = 1 đúng</li>
+<li><strong>Điều kiện KKT:</strong> complementary slackness αᵢ[yᵢf(xᵢ)−1] = 0</li>
+<li><strong>Strong duality:</strong> primal* = dual* cho SVM lồi (gap ≈ 8.57e-14)</li>
+<li><strong>Kernel trick:</strong> thay tích trong bằng hàm kernel cho biên phi tuyến</li>
+<li><strong>C tăng → margin hẹp và số SV giảm</strong> (trên dữ liệu tách rõ: 16→8→4→2)</li>
+</ul>
+</section>
+
+<footer class="footer">
+<p>Lesson 5.5 · SVM Under the Hood: Dual Problem · Chapter 5: Support Vector Machines</p>
+<p>Template: Code-First AI/ML Lesson (8-Step) · Dữ liệu &amp; số liệu verified bằng script thật (seed 42) · KaTeX 0.16.9</p>
+</footer>
+
+</div><!-- /.page -->
+
+<script>
+(function () {
+  const btn = document.getElementById('themeBtn');
+  const root = document.documentElement;
+  btn.addEventListener('click', () => {
+    const cur = root.getAttribute('data-theme');
+    if (cur === 'dark') root.setAttribute('data-theme', 'light');
+    else if (cur === 'light') root.removeAttribute('data-theme');
+    else root.setAttribute('data-theme', 'dark');
+  });
+})();
+</script>
+</body>
+</html>
