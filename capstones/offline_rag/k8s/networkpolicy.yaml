@@ -1,0 +1,66 @@
+# =============================================================================
+# NetworkPolicy — offline-rag-assistant API
+#
+# Default-deny ingress except from the Ingress controller namespace and
+# in-cluster clients (MCP, eval jobs). Egress is locked to DNS + nothing
+# else — enforces the offline guarantee at the network layer: even if a
+# dependency tries to phone home, the packet dies here.
+#
+# Note: requires a CNI that enforces NetworkPolicy (Calico, Cilium,
+# Weave Net, ...). Kind/minikube default bridges may ignore these.
+# =============================================================================
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: offline-rag-api-allow
+  namespace: offline-rag
+  labels:
+    app.kubernetes.io/name: offline-rag
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: offline-rag-assistant
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: offline-rag
+      app.kubernetes.io/component: api
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # From the ingress-nginx controller (adjust namespace/labels to your cluster).
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8000
+    # From anything inside the offline-rag namespace (eval jobs, MCP sidecar).
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8000
+    # Health probes come from the kubelet on the node. Scope to the cluster's
+    # node/pod CIDR instead of opening all sources (adjust to your cluster):
+    #   kubectl get nodes -o wide   # INTERNAL-IP -> node CIDR
+    # Alternatively move liveness/readiness to a separate localhost-only port.
+    - from:
+        - ipBlock:
+            cidr: 10.0.0.0/8 # node/pod CIDR — replace with actual cluster range
+      ports:
+        - protocol: TCP
+          port: 8000
+  egress:
+    # DNS only. No hub.huggingface.co, no pypi — offline is enforced here too.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

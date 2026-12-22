@@ -1,0 +1,209 @@
+# Sentiment Analysis API on Google Cloud Run
+
+A complete end-to-end demo: train a tiny ML sentiment model, wrap it in a
+FastAPI service, containerize it, and deploy to **Google Cloud Run** with a
+full CI/CD pipeline via GitHub Actions.
+
+```
+  train.py  -->  model/sentiment_model.joblib
+                        |
+                        v
+              FastAPI (app/main.py)  -->  Dockerfile  -->  Artifact Registry
+                                                                  |
+                                                                  v
+                                                         Google Cloud Run
+                                                                  |
+                                          GitHub Actions CI/CD ---+
+```
+
+## What you get
+
+| Component | File | Purpose |
+|-----------|------|---------|
+| Training script | `train.py` | TF-IDF + LogisticRegression, bundled 60-sample dataset |
+| API service | `app/main.py` | FastAPI with `/health`, `/predict`, `/model` |
+| Dependencies | `requirements.txt` | FastAPI, uvicorn, scikit-learn, joblib |
+| Container | `Dockerfile` | Multi-stage-ish, non-root user, builds model |
+| Cloud Run manifest | `cloud-run.yaml` | Knative service spec (scale-to-zero) |
+| CI/CD pipeline | `.github/workflows/deploy-cloud-run.yml` | test -> build -> push -> deploy |
+| Deploy helper | `deploy.sh` | One-shot CLI deploy (no CI needed) |
+| Smoke test | `scripts/smoke_test.sh` | curl-based integration test |
+| Cleanup | `scripts/cleanup.sh` | Tear down all GCP resources |
+| Unit tests | `tests/test_api.py` | pytest suite for the API |
+
+## Quick start (local, no cloud)
+
+```bash
+cd demos/cloud_run
+
+# 1. Create a virtualenv
+python3 -m venv .venv && source .venv/bin/activate
+
+# 2. Install deps
+pip install -r requirements.txt
+pip install pytest httpx
+
+# 3. Train the model (offline, ~1s)
+python train.py
+
+# 4. Run the API
+uvicorn app.main:app --reload --port 8080
+
+# 5. Test it (in another terminal)
+curl http://localhost:8080/health
+curl -X POST http://localhost:8080/predict \
+  -H 'Content-Type: application/json' \
+  -d '{"text": "I absolutely loved this product!"}'
+
+# 6. Run unit tests
+python -m pytest tests/ -v
+```
+
+Expected `/predict` response:
+
+```json
+{
+  "label": "positive",
+  "confidence": 0.9234,
+  "text_length": 36
+}
+```
+
+## Docker (local)
+
+```bash
+docker build -t sentiment-api .
+docker run -p 8080:8080 sentiment-api
+# then curl http://localhost:8080/predict ...
+```
+
+## Deploy to Google Cloud Run
+
+### Prerequisites
+
+1. A Google Cloud project with billing enabled
+2. `gcloud` CLI installed and authenticated (`gcloud auth login`)
+3. Enable APIs: Cloud Run, Artifact Registry, Cloud Build
+
+```bash
+export GCP_PROJECT_ID=your-project-id
+gcloud config set project $GCP_PROJECT_ID
+gcloud services enable run.googleapis.com artifactregistry.googleapis.com cloudbuild.googleapis.com
+```
+
+### Option A: One-shot deploy script
+
+```bash
+./deploy.sh
+# or with a custom region:
+REGION=europe-west1 ./deploy.sh
+```
+
+### Option B: GitHub Actions CI/CD
+
+1. **Install the workflow** — GitHub only runs workflows located at the
+   repository root:
+   - *Standalone repo*: publish `demos/cloud_run/` as its own repository and
+     move its `.github/` folder to that repo's root.
+   - *Monorepo (e.g. AIBook)*: copy
+     `demos/cloud_run/.github/workflows/deploy-cloud-run.yml` to
+     `<repo-root>/.github/workflows/`. The `paths` filter already matches
+     `demos/cloud_run/**`.
+2. Push this repo to GitHub
+3. Set repository **variables** (Settings -> Secrets and variables -> Actions -> Variables):
+   - `GCP_PROJECT_ID` — your GCP project ID
+   - `GCP_REGION` — e.g. `us-central1`
+   - `AR_REPO` — e.g. `cloud-run-demo`
+4. Set repository **secrets** (choose ONE auth method):
+
+   **Method A — Workload Identity Federation (recommended):**
+   - `GCP_WORKLOAD_IDENTITY_PROVIDER` — e.g. `projects/123/locations/global/workloadIdentityPools/my-pool/providers/my-provider`
+   - `GCP_SERVICE_ACCOUNT` — e.g. `sa-deploy@PROJECT.iam.gserviceaccount.com`
+
+   **Method B — Service Account key (simpler):**
+   - `GCP_SA_KEY` — full JSON key contents
+
+5. Push to `main` — the workflow triggers automatically on changes to `demos/cloud_run/**`
+
+### Option C: gcloud run services replace
+
+```bash
+# Build + push first (see deploy.sh for the full flow), then:
+sed "s|IMAGE|${REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/cloud-run-demo/sentiment-api:latest|" \
+  cloud-run.yaml | gcloud run services replace - --region us-central1
+```
+
+## API Reference
+
+### `GET /health`
+Liveness/readiness probe.
+
+```json
+{"status": "ok", "model_loaded": true, "model": "TfidfVectorizer + LogisticRegression"}
+```
+
+### `GET /model`
+Model metadata (type, accuracy, training samples).
+
+### `POST /predict`
+Request:
+```json
+{"text": "I loved this product, works perfectly!"}
+```
+Response:
+```json
+{"label": "positive", "confidence": 0.9234, "text_length": 42}
+```
+
+### `GET /docs`
+Interactive Swagger UI (auto-generated by FastAPI).
+
+## Cost estimation
+
+| Resource | Config | Monthly cost (approx.) |
+|----------|--------|------------------------|
+| Cloud Run | 0 min instances, 512Mi RAM, 1 vCPU | **$0** (always-free tier: 2M req, 360K GB-sec, 180K vCPU-sec) |
+| Artifact Registry | 1 Docker repo, <100MB | **$0** (free tier: 50GB storage) |
+| Cloud Build | ~50 builds/month | **$0** (free tier: 120 build-minutes) |
+| **Total (light usage)** | | **$0.00** |
+| **Total (moderate: 100K req/day)** | | ~$5-10 |
+
+Cloud Run's scale-to-zero means you pay **nothing** when idle.
+
+## Cleanup
+
+```bash
+./scripts/cleanup.sh
+# or manually:
+gcloud run services delete sentiment-api --region us-central1
+gcloud artifacts repositories delete cloud-run-demo --location us-central1
+```
+
+## Screenshots / demo video
+
+See `docs/screenshots/README.md` for a capture checklist. Replace the
+placeholders with real screenshots after your first deployment.
+
+## Architecture notes
+
+- **Model**: TF-IDF (unigrams + bigrams) + Logistic Regression. Tiny, fast,
+  no GPU needed. Trained at Docker build time so the artifact is baked into
+  the image — no runtime downloads.
+- **Security**: container runs as non-root (`appuser`), model is loaded from
+  a trusted self-generated artifact (see security comment in `app/main.py`).
+- **Scale-to-zero**: `minScale=0` means $0 idle cost. Cold start ~1-2s.
+- **CI/CD**: GitHub Actions with Workload Identity Federation (no long-lived
+  service account keys).
+
+## Troubleshooting
+
+| Problem | Fix |
+|---------|-----|
+| `Model artifact not found` | Run `python train.py` first (Docker does this automatically) |
+| `permission denied` on deploy | Check IAM: need `roles/run.admin` + `roles/iam.serviceAccountUser` |
+| Cold start slow | Model loads at startup; 512Mi RAM is enough for this tiny model |
+| CI fails at `docker push` | Check `gcloud auth configure-docker` and Artifact Registry repo exists |
+
+## License
+
+MIT — use freely for learning and demos.

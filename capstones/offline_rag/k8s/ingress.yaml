@@ -1,0 +1,80 @@
+# =============================================================================
+# Ingress — offline-rag-assistant API
+#
+# Terminates TLS and routes / -> Service offline-rag-api:8000.
+# Critical for SSE (/ask): proxy buffering MUST be off or token streaming
+# arrives as one lump after generation finishes.
+#
+# Requires an IngressClass (e.g. nginx). Adjust host + TLS secret.
+# =============================================================================
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: offline-rag-api
+  namespace: offline-rag
+  labels:
+    app.kubernetes.io/name: offline-rag
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: offline-rag-assistant
+    app.kubernetes.io/managed-by: kustomize
+  annotations:
+    # --- SSE-critical nginx settings ---------------------------------------
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    # --- Body size: /ingest posts JSON (small); keep a sane cap ------------
+    nginx.ingress.kubernetes.io/proxy-body-size: "16m"
+    # --- TLS ---------------------------------------------------------------
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"   # if cert-manager present
+    # --- Basic hardening ---------------------------------------------------
+    nginx.ingress.kubernetes.io/enable-modsecurity: "true"
+    nginx.ingress.kubernetes.io/limit-rps: "50"
+    nginx.ingress.kubernetes.io/limit-burst-multiplier: "5"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - rag.example.com          # replace with your domain
+      secretName: offline-rag-tls  # kubectl create secret tls offline-rag-tls ...
+  rules:
+    - host: rag.example.com        # replace with your domain
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: offline-rag-api
+                port:
+                  number: 8000
+---
+# Optional: internal-only Ingress (no TLS secret, no public DNS) for the
+# Gradio UI / MCP demo inside the cluster network.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: offline-rag-api-internal
+  namespace: offline-rag
+  labels:
+    app.kubernetes.io/name: offline-rag
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: offline-rag-assistant
+    app.kubernetes.io/managed-by: kustomize
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/whitelist-source-range: "10.0.0.0/8,192.168.0.0/16"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: rag.internal           # cluster-internal name
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: offline-rag-api
+                port:
+                  number: 8000

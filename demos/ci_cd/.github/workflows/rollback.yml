@@ -1,0 +1,57 @@
+# =============================================================================
+# Manual rollback: re-point the K8s Deployment to the previous (known-good)
+# image tag, or to any tag you type in. Run from the Actions tab.
+# =============================================================================
+name: Rollback Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environment to roll back"
+        type: choice
+        options: [staging, production]
+        required: true
+      target_revision:
+        description: "Optional image tag / revision. Leave empty for previous."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    name: Execute rollback
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Secrets cannot be selected with nested ${{ }} expressions, so we
+      # resolve the secret NAME first, then index into secrets[...].
+      - name: Resolve kubeconfig secret name
+        id: secret
+        run: |
+          if [ "${{ inputs.environment }}" = "production" ]; then
+            echo "name=KUBE_CONFIG_PRODUCTION" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=KUBE_CONFIG_STAGING" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure kubectl
+        uses: azure/k8s-set-context@v3
+        with:
+          method: kubeconfig
+          kubeconfig: ${{ secrets[steps.secret.outputs.name] }}
+
+      - name: Run rollback script
+        env:
+          TARGET_REVISION: ${{ inputs.target_revision }}
+        run: |
+          chmod +x scripts/rollback.sh
+          ./scripts/rollback.sh "${{ inputs.environment }}" "$TARGET_REVISION"
+
+      - name: Verify rollout status
+        run: |
+          kubectl rollout status deployment/cicd-demo -n cicd-demo --timeout=120s

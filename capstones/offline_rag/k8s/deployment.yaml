@@ -1,0 +1,165 @@
+# =============================================================================
+# Deployment — offline-rag-assistant API
+#
+# Production deployment for the FastAPI service (api.main:app).
+# Key properties:
+#   * liveness  -> GET /health (cheap, no model calls; never 5xx for degraded
+#                  models so we don't crash-loop on a model issue)
+#   * readiness -> GET /health (503 while models load at startup -> pods stay
+#                  OutOfEndpoints until they can serve)
+#   * startup   -> slow-start gate; model pre-load can take minutes on CPU
+#   * rolling update, surge/unavailable bounded
+#   * non-root, read-only rootfs, dropped capabilities, seccomp
+#   * resources sized for CPU profile; override via Kustomize overlay for GPU
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: offline-rag-api
+  namespace: offline-rag
+  labels:
+    app.kubernetes.io/name: offline-rag
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: offline-rag-assistant
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0        # zero-downtime: never drop below ready replicas
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: offline-rag
+      app.kubernetes.io/component: api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: offline-rag
+        app.kubernetes.io/component: api
+        app.kubernetes.io/part-of: offline-rag-assistant
+        app.kubernetes.io/version: "0.1.0"
+      annotations:
+        # Roll pods when config changes (ConfigMap is envFrom, not a mounted
+        # file, so hash is the only signal).
+        checksum/config: "replace-on-render"   # kustomize configMapGenerator
+    spec:
+      serviceAccountName: offline-rag-sa
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      # Spread across nodes when >1 exists; tolerate nothing exotic.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: offline-rag
+              app.kubernetes.io/component: api
+      containers:
+        - name: api
+          # Replace with your registry path. The image must bake in the
+          # pinned requirements.txt and pre-warm nothing at build time —
+          # models live on the PVC.
+          image: offline-rag-api:0.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: offline-rag-config
+          env:
+            # Explicit >0 so readiness/liveness share one knob.
+            - name: PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: offline-rag-config
+                  key: RAG_PORT
+          # ------------------------------------------------------------------
+          # Probes
+          # ------------------------------------------------------------------
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 30      # up to 5 min for model pre-load
+            successThreshold: 1
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3       # ~60s of consecutive failures -> restart
+            successThreshold: 1
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2       # 10s to leave the Service endpoints
+            successThreshold: 1
+          # ------------------------------------------------------------------
+          # Resources — CPU profile defaults. GPU overlay raises nvidia.com/gpu
+          # and memory; never omit limits in prod.
+          # ------------------------------------------------------------------
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "2Gi"
+              ephemeral-storage: "1Gi"
+            limits:
+              cpu: "2"
+              memory: "6Gi"
+              ephemeral-storage: "4Gi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: models
+              mountPath: /models
+              readOnly: true
+            - name: data
+              mountPath: /data
+            - name: embeddings
+              mountPath: /embeddings
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # Pre-downloaded HF + GGUF weights (scripts/download_models.py output).
+        - name: models
+          persistentVolumeClaim:
+            claimName: offline-rag-models
+        # Frozen corpus + chunks.jsonl + qrels.
+        - name: data
+          persistentVolumeClaim:
+            claimName: offline-rag-data
+        # Vector cache (embeddings/*/vectors.npy) — writable, shared carefully.
+        - name: embeddings
+          persistentVolumeClaim:
+            claimName: offline-rag-embeddings
+        # readOnlyRootFilesystem requires a writable scratch.
+        - name: tmp
+          emptyDir:
+            sizeLimit: "512Mi"
+      # ------------------------------------------------------------------
+      # Graceful shutdown: uvicorn needs time to drain in-flight SSE streams.
+      # ------------------------------------------------------------------
+      terminationGracePeriodSeconds: 30

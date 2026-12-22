@@ -1,0 +1,75 @@
+# =============================================================================
+# HorizontalPodAutoscaler — offline-rag-assistant API
+#
+# Two scaling signals, as required:
+#   1. CPU utilisation (utilisation against requests — classic, always on)
+#   2. Query rate (custom metric via Prometheus Adapter / KEDA, optional)
+#
+# CPU-only scaling is the safe default: it works on any cluster with
+# metrics-server. The custom metric block is commented with exact install
+# steps — uncomment once prometheus-adapter + the query-rate recording rule
+# exist. Scaling on /ask concurrency directly is tempting but dangerous:
+# each replica pre-loads encoder + reranker + LLM, so the real cost unit is
+# a whole model stack, not a single request.
+# =============================================================================
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: offline-rag-api
+  namespace: offline-rag
+  labels:
+    app.kubernetes.io/name: offline-rag
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: offline-rag-assistant
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: offline-rag-api
+  minReplicas: 2
+  # Cap well below model-stack memory: 10 replicas x 6Gi limit = 60Gi.
+  # Raise only after measuring real node capacity.
+  maxReplicas: 10
+  metrics:
+    # --- Signal 1: CPU -----------------------------------------------------
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70    # leave headroom for SSE streaming spikes
+    # --- Signal 2: query rate (custom) -------------------------------------
+    # Requires:
+    #   helm install prometheus-adapter prometheus-community/prometheus-adapter
+    #   + a recording rule producing e.g.
+    #     sum(rate(http_requests_total{job="offline-rag-api",code=~"2.."}[2m]))
+    #       by (service)
+    # - type: Pods
+    #   pods:
+    #     metric:
+    #       name: http_requests_per_second
+    #     target:
+    #       type: AverageValue
+    #       averageValue: "15"      # tune: measured p95 /search = 42ms -> ~24/s
+    #                               # theoretical per pod; 15 keeps queue short
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60    # don't thrash on a burst
+      policies:
+        - type: Percent
+          value: 100                    # at most double per step
+          periodSeconds: 60
+        - type: Pods
+          value: 2
+          periodSeconds: 60
+      selectPolicy: Max
+    scaleDown:
+      # Models are memory-resident; scale down slowly so we don't oscillate
+      # (cold start = re-load GGUF + FAISS, tens of seconds).
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 120
+      selectPolicy: Min

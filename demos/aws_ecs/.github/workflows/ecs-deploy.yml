@@ -1,0 +1,147 @@
+name: Deploy to AWS ECS Fargate
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'demos/aws_ecs/app/**'
+      - 'demos/aws_ecs/infra/**'
+      - '.github/workflows/ecs-deploy.yml'
+  workflow_dispatch:
+    inputs:
+      desired_count:
+        description: 'Number of Fargate tasks (0-4)'
+        required: false
+        default: '1'
+      environment:
+        description: 'Environment (for future use)'
+        required: false
+        default: 'production'
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  ENV_NAME: ${{ vars.ENV_NAME || 'aws-ecs-demo' }}
+  REPO_NAME: ${{ vars.REPO_NAME || 'aws-ecs-demo' }}
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  validate:
+    name: Validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate CloudFormation template
+        run: |
+          pip install cfn-lint
+          cfn-lint demos/aws_ecs/infra/ecs-fargate-alb.yaml
+
+      - name: Validate JSON definitions
+        run: |
+          python3 -m json.tool demos/aws_ecs/infra/task-definition.json > /dev/null
+          python3 -m json.tool demos/aws_ecs/infra/service-definition.json > /dev/null
+          python3 -m json.tool demos/aws_ecs/infra/alb.json > /dev/null
+
+      - name: Build and test locally
+        run: |
+          chmod +x demos/aws_ecs/scripts/*.sh
+          demos/aws_ecs/scripts/local-test.sh
+
+  deploy:
+    name: Deploy to ECS
+    needs: validate
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: production
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build, tag, and push image to ECR
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build -t $ECR_REGISTRY/${{ env.REPO_NAME }}:$IMAGE_TAG \
+                       -t $ECR_REGISTRY/${{ env.REPO_NAME }}:latest \
+                       demos/aws_ecs/app
+          docker push $ECR_REGISTRY/${{ env.REPO_NAME }}:$IMAGE_TAG
+          docker push $ECR_REGISTRY/${{ env.REPO_NAME }}:latest
+
+      - name: Deploy CloudFormation stack
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+          DESIRED_COUNT: ${{ github.event.inputs.desired_count || '1' }}
+        run: |
+          aws cloudformation deploy \
+            --region ${{ env.AWS_REGION }} \
+            --stack-name ${{ env.ENV_NAME }} \
+            --template-file demos/aws_ecs/infra/ecs-fargate-alb.yaml \
+            --capabilities CAPABILITY_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+                "EnvName=${{ env.ENV_NAME }}" \
+                "ImageUri=$ECR_REGISTRY/${{ env.REPO_NAME }}:$IMAGE_TAG" \
+                "DesiredCount=$DESIRED_COUNT"
+
+      - name: Wait for service stability
+        run: |
+          CLUSTER_NAME=$(aws cloudformation describe-stacks \
+            --stack-name ${{ env.ENV_NAME }} \
+            --region ${{ env.AWS_REGION }} \
+            --query "Stacks[0].Outputs[?OutputKey=='ClusterName'].OutputValue" \
+            --output text)
+          SERVICE_NAME=$(aws cloudformation describe-stacks \
+            --stack-name ${{ env.ENV_NAME }} \
+            --region ${{ env.AWS_REGION }} \
+            --query "Stacks[0].Outputs[?OutputKey=='ServiceName'].OutputValue" \
+            --output text)
+          aws ecs wait services-stable \
+            --region ${{ env.AWS_REGION }} \
+            --cluster "$CLUSTER_NAME" \
+            --services "$SERVICE_NAME"
+
+      - name: Get demo URL
+        id: demo-url
+        run: |
+          DEMO_URL=$(aws cloudformation describe-stacks \
+            --stack-name ${{ env.ENV_NAME }} \
+            --region ${{ env.AWS_REGION }} \
+            --query "Stacks[0].Outputs[?OutputKey=='DemoUrl'].OutputValue" \
+            --output text)
+          echo "url=$DEMO_URL" >> $GITHUB_OUTPUT
+          echo "Demo deployed at: $DEMO_URL"
+
+      - name: Smoke test deployed service
+        run: |
+          chmod +x demos/aws_ecs/scripts/smoke-test.sh
+          demos/aws_ecs/scripts/smoke-test.sh "${{ steps.demo-url.outputs.url }}"
+
+      - name: Deployment summary
+        if: always()
+        run: |
+          echo "## Deployment Summary" >> $GITHUB_STEP_SUMMARY
+          echo "- **Environment**: ${{ env.ENV_NAME }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Region**: ${{ env.AWS_REGION }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Image**: ${{ steps.login-ecr.outputs.registry }}/${{ env.REPO_NAME }}:${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **URL**: ${{ steps.demo-url.outputs.url }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Commit**: ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
