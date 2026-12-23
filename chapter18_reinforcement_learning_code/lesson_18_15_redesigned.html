@@ -188,7 +188,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:8px}
   <details class="setup">
     <summary>Setup (chạy một lần) — bỏ qua nếu bạn đã có môi trường</summary>
     <div class="body">
-<pre class="code"><code class="language-python"># Tạo venv và cài dependencies (chỉ cần 1 lần)
+<pre class="code"><code class="language-bash"># Tạo venv và cài dependencies (chỉ cần 1 lần)
 python3 -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install tensorflow "gymnasium[classic-control]"</code></pre>
@@ -355,7 +355,7 @@ import gymnasium as gym</code></pre>
 
   <div class="tip">
     <div class="label">✓ Sơ đồ kiến trúc</div>
-<pre class="code"><code class="language-python">obs (batch, 4)
+<pre class="code"><code class="language-text">obs (batch, 4)
    │
    ▼
 Dense(64, relu) ──► Dense(64, relu)      ← backbone chung (shared)
@@ -382,12 +382,16 @@ Dense(64, relu) ──► Dense(64, relu)      ← backbone chung (shared)
   </ul>
 
   <h3>4.4 · Khởi tạo — seed, rng, env, model, optimizer</h3>
-  <pre class="code"><code class="language-python">    random.seed(args.seed); np.random.seed(args.seed); tf.random.set_seed(args.seed)
-    rng = np.random.default_rng(args.seed)
-    env = gym.make('CartPole-v1')
-    model = build_actor_critic(env.observation_space.shape[0], env.action_space.n)
-    optimizer = tf.keras.optimizers.Adam(learning_rate=1e-3)
-    returns = []</code></pre>
+  <pre class="code">def main():
+        random.seed(args.seed); np.random.seed(args.seed); tf.random.set_seed(args.seed)
+        rng = np.random.default_rng(args.seed)
+        env = gym.make(&#x27;CartPole-v1&#x27;)
+        model = build_actor_critic(env.observation_space.shape[0], env.action_space.n)
+        optimizer = tf.keras.optimizers.Adam(learning_rate=1e-3)
+        returns = []
+
+main()
+</code></pre>
   <ul>
     <li><strong>Seed:</strong> 3 lệnh seed cho random/NumPy/TF — cùng seed → cùng kết quả trên cùng máy. <code>rng = np.random.default_rng(seed)</code> là bộ sinh số <em>riêng</em> (cách hiện đại), chỉ dùng để sample action.</li>
     <li><strong>Đọc từ env:</strong> <code>env.observation_space.shape[0]</code> = 4, <code>env.action_space.n</code> = 2 — không hardcode, đổi env khác code vẫn chạy.</li>
@@ -395,7 +399,7 @@ Dense(64, relu) ──► Dense(64, relu)      ← backbone chung (shared)
   </ul>
 
   <h3>4.5 · Vòng lặp episode — buffer 4 list</h3>
-  <pre class="code"><code class="language-python">    try:
+  <pre class="code"><code class="language-text">    try:
         for episode in range(args.episodes):
             state, _ = env.reset(seed=args.seed + episode)
             states, actions, rewards, values = [], [], [], []
@@ -408,7 +412,7 @@ Dense(64, relu) ──► Dense(64, relu)      ← backbone chung (shared)
   </ul>
 
   <h3>4.6 · Trong 1 bước: forward, clip, sample, step</h3>
-  <pre class="code"><code class="language-python">                probs, value = model(state[None], training=False)
+  <pre class="code"><code class="language-text">                probs, value = model(state[None], training=False)
                 p = np.clip(probs.numpy()[0], 1e-8, 1.0); p /= p.sum()
                 action = int(rng.choice(env.action_space.n, p=p))
                 next_state, reward, terminated, truncated, _ = env.step(action)
@@ -426,12 +430,16 @@ Dense(64, relu) ──► Dense(64, relu)      ← backbone chung (shared)
   </ul>
 
   <h3>4.7 · Monte-Carlo return — quay ngược từ cuối ván</h3>
-  <pre class="code"><code class="language-python">            returns_to_go = np.zeros(len(rewards), np.float32); running = 0.0
-            for i in range(len(rewards) - 1, -1, -1):
-                running = rewards[i] + 0.99 * running; returns_to_go[i] = running
-            states_t = tf.convert_to_tensor(np.asarray(states, np.float32))
-            actions_t = tf.convert_to_tensor(actions, tf.int32)
-            returns_t = tf.convert_to_tensor(returns_to_go)</code></pre>
+  <pre class="code">def main():
+                returns_to_go = np.zeros(len(rewards), np.float32); running = 0.0
+                for i in range(len(rewards) - 1, -1, -1):
+                    running = rewards[i] + 0.99 * running; returns_to_go[i] = running
+                states_t = tf.convert_to_tensor(np.asarray(states, np.float32))
+                actions_t = tf.convert_to_tensor(actions, tf.int32)
+                returns_t = tf.convert_to_tensor(returns_to_go)
+
+main()
+</code></pre>
   <ul>
     <li><strong>Vì sao chạy ngược?</strong> $G_t$ phụ thuộc $G_{t+1}$ — phải biết tương lai mới tính được quá khứ. <code>running = rewards[i] + 0.99 * running</code> chính là công thức truy hồi với γ = 0.99.</li>
     <li><strong>dtype:</strong> <code>np.float32</code> khớp tensor TensorFlow; <code>actions_t</code> phải là <code>tf.int32</code> vì <code>tf.one_hot</code> yêu cầu index nguyên.</li>
@@ -439,11 +447,15 @@ Dense(64, relu) ──► Dense(64, relu)      ← backbone chung (shared)
   </ul>
 
   <h3>4.8 · GradientTape và log xác suất của action đã chọn</h3>
-  <pre class="code"><code class="language-python">            with tf.GradientTape() as tape:
-                probs, predicted_values = model(states_t, training=True)
-                predicted_values = tf.squeeze(predicted_values, axis=1)
-                action_mask = tf.one_hot(actions_t, env.action_space.n)
-                selected_log_probs = tf.math.log(tf.reduce_sum(probs * action_mask, axis=1) + 1e-8)</code></pre>
+  <pre class="code">def main():
+                with tf.GradientTape() as tape:
+                    probs, predicted_values = model(states_t, training=True)
+                    predicted_values = tf.squeeze(predicted_values, axis=1)
+                    action_mask = tf.one_hot(actions_t, env.action_space.n)
+                    selected_log_probs = tf.math.log(tf.reduce_sum(probs * action_mask, axis=1) + 1e-8)
+
+main()
+</code></pre>
   <ul>
     <li><strong><code>tf.GradientTape</code>:</strong> mọi phép tính tensor bên trong khối <code>with</code> được ghi lại để tính đạo hàm (tương đương <code>loss.backward()</code> trong PyTorch).</li>
     <li><strong>Vector hóa:</strong> forward MỘT LẦN cho toàn bộ T bước — nhanh hơn gọi model T lần.</li>
@@ -452,11 +464,15 @@ Dense(64, relu) ──► Dense(64, relu)      ← backbone chung (shared)
   </ul>
 
   <h3>4.9 · Advantage, 3 loss, loss tổng hợp</h3>
-  <pre class="code"><code class="language-python">                advantages = returns_t - tf.stop_gradient(predicted_values)
-                actor_loss = -tf.reduce_mean(selected_log_probs * advantages)
-                critic_loss = tf.reduce_mean(tf.square(returns_t - predicted_values))
-                entropy = -tf.reduce_mean(tf.reduce_sum(probs * tf.math.log(probs + 1e-8), axis=1))
-                loss = actor_loss + 0.5 * critic_loss - 0.01 * entropy</code></pre>
+  <pre class="code">def main():
+                    advantages = returns_t - tf.stop_gradient(predicted_values)
+                    actor_loss = -tf.reduce_mean(selected_log_probs * advantages)
+                    critic_loss = tf.reduce_mean(tf.square(returns_t - predicted_values))
+                    entropy = -tf.reduce_mean(tf.reduce_sum(probs * tf.math.log(probs + 1e-8), axis=1))
+                    loss = actor_loss + 0.5 * critic_loss - 0.01 * entropy
+
+main()
+</code></pre>
   <ul>
     <li><strong><code>tf.stop_gradient(predicted_values)</code>:</strong> chặn gradient đi qua nhánh giá trị — critic <strong>không</strong> bị kéo theo sai số của actor; chỉ actor hưởng lợi từ advantage này.</li>
     <li><strong><code>actor_loss = -mean(log π · A)</code>:</strong> policy gradient; dấu trừ vì minimize loss = tăng log π khi A &gt; 0.</li>
@@ -466,7 +482,7 @@ Dense(64, relu) ──► Dense(64, relu)      ← backbone chung (shared)
   </ul>
 
   <h3>4.10 · Cập nhật tham số, log, cleanup</h3>
-  <pre class="code"><code class="language-python">            grads = tape.gradient(loss, model.trainable_variables)
+  <pre class="code"><code class="language-text">            grads = tape.gradient(loss, model.trainable_variables)
             optimizer.apply_gradients(zip(grads, model.trainable_variables))
             returns.append(float(sum(rewards)))
             if (episode + 1) % 10 == 0:
@@ -661,7 +677,7 @@ Dense(64, relu) ──► Dense(64, relu)      ← backbone chung (shared)
   </ul>
 
   <h3>HOW — pipeline 1 episode, từng bước</h3>
-  <pre class="code"><code class="language-python">1. reset(seed + episode)            → state (4,)
+  <pre class="code"><code class="language-text">1. reset(seed + episode)            → state (4,)
 2. lặp tối đa 500 bước:
    forward state[None]              → probs (1,2), value (1,1)
    clip + chuẩn hóa p               → p tổng = 1, mọi phần tử ≥ 1e-8
@@ -756,7 +772,7 @@ advantages = returns_t - predicted_values                      # thử bỏ stop
     <div class="exp-goal">Mục tiêu: thấy trade-off giữa thời gian train và chất lượng chính sách.</div>
     <p><strong>Trước khi chạy — bạn dự đoán gì?</strong> Với <code>--episodes 50</code>, bạn sẽ thấy bao nhiêu dòng log? <code>mean_return_10</code> ở dòng cuối có tiến gần 500 không?</p>
     <p><strong>Nút xoay:</strong> đối số dòng lệnh <code>--episodes</code>.</p>
-    <pre class="code"><code class="language-python">python lesson_18_15.py --episodes 50    # nhanh hơn nhiều</code></pre>
+    <pre class="code"><code class="language-bash">python lesson_18_15.py --episodes 50    # nhanh hơn nhiều</code></pre>
     <p><strong>Quan sát:</strong> đếm dòng log, đọc <code>mean_return_10</code> ở episode=50, so với lần chạy 250.</p>
     <details class="answer"><summary>Đáp án (bấm để mở)</summary><div class="body">
       <p>Dự kiến: đúng 5 dòng log (50/10). <code>mean_return_10</code> ở cuối thường chưa tiến gần 500 — 250 episode (mặc định source) cho agent đủ thời gian học. Dòng <code>Saved Actor-Critic to ...</code> vẫn xuất hiện. Đây cũng là smoke test nhanh: 10–50 episode chạy dưới 30 giây trên CPU.</p>
